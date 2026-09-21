@@ -1,0 +1,306 @@
+> **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
+
+# RFed Link Protocol — `rfed.link`
+
+> **Scope**: The single bidirectional endpoint that carries every RFed operation — the `rfed.link` Reticulum destination.
+> **Status**: Server implemented in RFed-rust. No client has migrated yet; every legacy destination below still runs unchanged.
+
+---
+
+## Overview
+
+Before `rfed.link`, every RFed operation had its own Reticulum destination:
+`rfed.channel.subscribe`, `rfed.channel.pull`, `rfed.notify.register`,
+`rfed.distro.list`, and a dozen more. A client that wanted to subscribe, pull
+backlog, register for push, and receive live messages had to resolve a path,
+establish a Link, and identify on it **once per aspect** — four path races,
+four handshakes, four keepalive budgets, four things to get wedged.
+
+`rfed.link` collapses that to one destination and one Link. The operation that
+used to be identified by *which destination you connected to* is now identified
+by the **request path** on the single link.
+
+The mapping is mechanical:
+
+> **The rfed.link request path is the destination's aspect chain with `.`
+> replaced by `/`, and the operation verb appended when the aspect chain does
+> not already name it.**
+
+`rfed.channel.pull` → `/channel/pull`. `rfed.notify.register` →
+`/notify/register`. `rfed.distro.list` → `/distro/list`.
+
+The link is **bidirectional**: the same established link that carries a
+client's `/channel/subscribe` also carries the node's `/delivery` push back to
+that client. A node no longer needs a path to the subscriber, or an inbound
+destination on the client, to deliver a message.
+
+---
+
+## Reticulum Destination
+
+| Name        | App name | Aspect | Purpose |
+|-------------|----------|--------|---------|
+| `rfed.link` | `rfed`   | `link` | Every RFed operation, both directions, over one Link. |
+
+The hash is derived exactly like every other rfed destination:
+`Destination::hash(node_identity_hash, "rfed", ["link"])`. It is announced on
+the same 15-minute service refresh as the other service destinations, and its
+announce carries the node app_data (`[display_name, stamp_cost]`) so a client
+that has learned **only** `rfed.link` still gets the stamp policy it needs
+before its first publish.
+
+---
+
+## Link lifecycle
+
+```
+Client                                   RFed node
+  │──── path request (rfed.link) ────────►│
+  │◄─── path response ────────────────────│
+  │──── LINKREQUEST ─────────────────────►│
+  │◄─── LINKPROOF ────────────────────────│
+  │──── LINKIDENTIFY ────────────────────►│   (required — see below)
+  │                                        │
+  │──── REQUEST /channel/subscribe ──────►│
+  │◄─── RESPONSE [true, stamp_cost] ──────│
+  │                                        │
+  │──── REQUEST /channel/stream/open ────►│   binds this link for push
+  │◄─── RESPONSE [true, nil] ─────────────│
+  │                                        │
+  │◄─── REQUEST /delivery ────────────────│   node → client, same link
+  │──── RESPONSE true ───────────────────►│
+```
+
+One link. One identify. Everything after that is a request in whichever
+direction has something to say.
+
+### Identify
+
+Clients MUST send LINKIDENTIFY before any request that authenticates by link
+identity (`/channel/pull`, `/distro/pull`). LINKIDENTIFY is fire-and-forget, so
+a request can still overtake it; a node that cannot resolve the caller answers
+`ERROR_NO_IDENTITY` (`0xF0`) rather than staying silent, and the client tears
+the link down and re-identifies on a fresh one. This is the same contract as
+the legacy destinations — see [LXMFProp.md](LXMFProp.md).
+
+Requests that carry their own Ed25519 signature (`/channel/subscribe`,
+`/notify/register`, `/channel/stream/open`, …) do not depend on identify.
+
+### Both directions on one link
+
+RNS request dispatch is symmetric: a REQUEST packet is matched against the
+request handlers of the `Destination` object bound to the receiving side of the
+link. The node registers handlers on its inbound `rfed.link` destination; a
+client that wants node-initiated pushes registers handlers on its **outbound**
+`rfed.link` destination object *before* it creates the link.
+
+**This is the one implementation detail a client must get right.** Handlers
+registered after the link exists are not visible to it — the link captured the
+destination at creation. Register `/delivery`, `/lxmf/delivery`, and `/notify`
+handlers first, then link.
+
+---
+
+## Path map — client → node
+
+Every payload and response below is **byte-identical** to the legacy endpoint
+it replaces. Only the routing changed. The linked spec section remains the
+normative description of each payload.
+
+| rfed.link path | Replaces destination + path | Payload / response |
+|----------------|-----------------------------|--------------------|
+| `/node/offer` | `rfed.node` `/rfed/offer` | peer sync offer |
+| `/node/get` | `rfed.node` `/rfed/get` | peer sync fetch |
+| `/node/backup/push` | `rfed.node` `/rfed/backup/push` | backup handoff |
+| `/node/capabilities` | `rfed.node` `/rfed/capabilities` | capability map |
+| `/channel/subscribe` | `rfed.channel.subscribe` `/rfed/subscribe` | [Channel.md](Channel.md#rfedsubscribe) |
+| `/channel/unsubscribe` | `rfed.channel.unsubscribe` `/rfed/unsubscribe` | [Channel.md](Channel.md#rfedunsubscribe) |
+| `/channel/publish` | `rfed.channel.publish` DATA packet | [Channel.md](Channel.md#wire-format--channel-message) — plus a response, see below |
+| `/channel/pull` | `rfed.channel.pull` `/rfed/pull` | [Channel.md](Channel.md#rfedpull) |
+| `/channel/stream/open` | `rfed.channel.stream` `/rfed/channel/stream/open` | [Channel.md](Channel.md#rfedchannelstreamopen) |
+| `/propagation/stream/open` | `rfed.propagation.stream` `/rfed/propagation/stream/open` | [LXMFProp.md](LXMFProp.md) |
+| `/notify/register` | `rfed.notify.register` `/rfed/notify/register` | [Notify.md](Notify.md#rfednotifyregister) |
+| `/notify/unregister` | `rfed.notify.unregister` `/rfed/notify/unregister` | [Notify.md](Notify.md#rfednotifyunregister) |
+| `/notify/clear` | `rfed.notify` `/rfed/notify/clear` | signed payload, msgpack `bool` |
+| `/distro/register` | `rfed.distro.register` `/rfed/distro/register` | distro registration |
+| `/distro/announce` | `rfed.distro.register` `/rfed/distro/announce` | pre-signed distro announce |
+| `/distro/pull` | `rfed.distro.register` `/rfed/pull` | distro-scoped backlog pull |
+| `/distro/unregister` | `rfed.distro.unregister` `/rfed/distro/unregister` | distro deregistration |
+| `/distro/list` | `rfed.distro.list` `/rfed/distro/list` | device list |
+
+### Deliberately not carried over
+
+| Legacy | Why not |
+|--------|---------|
+| `rfed.channel` `/rfed/subscribe`, `/rfed/unsubscribe` | The coarse pre-split aspect. `rfed.link` exposes the split intents only. |
+| `rfed.delivery` `/rfed/pull` | Subscriber-scoped legacy pull, kept alive only for pre-split clients. New clients use `/channel/pull`, which is channel-scoped and pages. |
+| `rfed.notify` register/unregister | Same reason — the split paths are the ones carried. |
+
+Those destinations keep running for the clients that still use them. They are
+not reachable through `rfed.link`, and a client migrating to `rfed.link`
+migrates to the split intents at the same time.
+
+### `/channel/publish` — the one behavior change
+
+Publishing over the legacy `rfed.channel.publish` destination is a
+fire-and-forget DATA packet. A rejected stamp, a malformed envelope, and a
+node that never received the packet are all indistinguishable to the sender:
+the message simply never appears. That silence is the single most expensive
+failure mode in this protocol.
+
+As a request, publish gets an answer:
+
+**Payload**: identical to the legacy SEND packet —
+`channel_hash(16) | inner_blob(*) [| stamp(32)]`.
+
+**Response**: msgpack array `[bool, str|nil]`
+
+```
+[true, nil]                  # accepted, stored, fanned out
+[false, "too_short"]         # payload shorter than 17 bytes
+[false, "stamp_too_short"]   # stamp required, payload cannot contain one
+[false, "stamp_invalid"]     # PoW does not meet the required cost
+[false, "stamp_legacy"]      # pre-parity stamp workblock — client needs updating
+[false, "store_failed"]      # node could not store the blob
+```
+
+The stamp contract itself is unchanged — see
+[Channel.md](Channel.md#stamp-contract). `stamp_legacy` reports the case that
+used to be a log line only.
+
+**Size**: a publish larger than the link MDU (431 B) is still a request. RNS
+carries a request that does not fit one packet as a Resource flagged as a
+request (`RNS/Link.py` `request()`), the node reassembles it into the same
+handler, and the client gets its `[ok, reason]` answer either way. This is the
+RNS stack's job, not the client's: Python RNS does it, Reticulum-rust does it
+from `7cb0517`, and a client on a stack that does not must treat that as a
+defect in the stack.
+
+A *bare* Resource on `rfed.link` — not flagged as a request — is also accepted
+(`ACCEPT_APP`) and ingested exactly as on `rfed.channel.publish`. It is correct
+but gets no accept/reject answer, so prefer the request.
+
+**Bare DATA on `rfed.link` means publish.** A link carries one packet callback,
+and on `rfed.link` it is the channel ingest. Anything that is not a publish —
+subscribe, notify registration, distro, pull — MUST be sent as a request on its
+path. There is no in-band opcode; the path is the only thing that names the
+operation.
+
+---
+
+## Path map — node → client
+
+The same rule, applied to the destination the traffic *used* to be addressed
+to: a push that would have gone to the client's `rfed.delivery` destination is
+a request to `/delivery` on the established link.
+
+| rfed.link path | Replaces | Payload | Response |
+|----------------|----------|---------|----------|
+| `/delivery` | packet to subscriber's `rfed.delivery`, and `rfed.channel.stream` link DATA | `channel_hash(16) \| inner_blob(*)` | msgpack `bool` |
+| `/lxmf/delivery` | `rfed.propagation.stream` link DATA | packed LXMF bytes (leading 16 bytes are the recipient's `lxmf.delivery` hash) | msgpack `bool` |
+| `/notify` | packet to the bridge's `rfed.notify` | wake map, see [Notify.md](Notify.md#wake-packet-rfed--bridge) | msgpack `bool` |
+
+`/delivery` and `/lxmf/delivery` both begin with a 16-byte hash but mean
+different things (channel hash vs. LXMF delivery hash). On separate stream
+destinations the link itself disambiguated them. On one link, **the path is the
+discriminator** — never infer the type from the payload.
+
+### The response is the delivery proof
+
+A push response of msgpack `true` is the client's acknowledgement that it holds
+the blob. This is a deterministic protocol event, not a timer
+(DESIGN_PRINCIPLES §1): the node does not guess whether a push landed.
+
+- Response `true` → delivered. Nothing is deferred.
+- Request could not be dispatched (link gone) → the node falls through to the
+  next delivery tier for that subscriber, exactly as a dead stream link does today.
+- Request dispatched but failed (no response within the RNS request timeout,
+  which is derived from measured RTT — not an application timeout) → the blob
+  is enqueued in the deferred queue and the client collects it with
+  `/channel/pull`. This is **not** a retry: the blob moves to the pull path and
+  stays there until the client asks for it.
+
+Clients dedupe by `(sender_hash_hex, timestamp_ms)` as they already do
+([Channel.md](Channel.md#security-requirements)), so a blob that was both
+pushed and deferred is harmless.
+
+**Size**: a push is a request, so a blob larger than the link MDU goes as a
+request Resource and is answered like any other push (Reticulum-rust `7cb0517`
+on the node side). The client's RNS stack must be able to RECEIVE a request
+Resource; one that cannot never answers, and the blob moves to the deferred
+queue and `/channel/pull` exactly as any unanswered push does. The legacy
+stream destinations push with `send_packet`, which has no such promotion, and
+keep their MDU limit.
+
+---
+
+## Binding the link for push
+
+The node needs to know *which* subscriber a link belongs to before it can push
+to it. The two existing signed stream-open requests do exactly that, and on
+`rfed.link` they bind **the same link**:
+
+| Request | Binds |
+|---------|-------|
+| `/channel/stream/open` | subscriber hash + channel filter set → this link receives `/delivery` |
+| `/propagation/stream/open` | `lxmf.delivery` hash → this link receives `/lxmf/delivery` |
+
+A client that wants both sends both, on one link. Neither is a new payload:
+both are the signed `[value, pubkey, signature]` envelopes already specified in
+[Channel.md](Channel.md#rfedchannelstreamopen) and [LXMFProp.md](LXMFProp.md).
+
+Repeat `/channel/stream/open` requests on the same link replace the filter set;
+an empty array clears it. The binding dies with the link — the node drops the
+session in the link-closed callback, and a subsequent fanout falls through to
+the deferred queue.
+
+`rfed.link` sessions are consulted **before** legacy `rfed.channel.stream`
+sessions on fanout, so a client that has migrated stops receiving duplicate
+copies through the old path.
+
+---
+
+## Delivery tiers (node → subscriber)
+
+```
+1. rfed.link session bound to this subscriber   → REQUEST /delivery
+2. legacy rfed.channel.stream session           → link DATA packet
+3. path to subscriber's rfed.delivery           → transport DATA packet
+4. deferred queue + notify wake                 → client pulls later
+```
+
+Each tier is tried only when the one above it reports no session/no path. A
+tier that has a session but fails to dispatch falls through to the next; a tier
+that dispatches successfully ends the chain for that subscriber.
+
+---
+
+## Security
+
+| Requirement | Enforcement |
+|-------------|-------------|
+| Caller authenticity | Unchanged per path: signed payload (subscribe, notify, stream open, distro) or link identity (`/channel/pull`, `/distro/pull`). Consolidating the transport does not consolidate trust. |
+| Anti-spam | `/channel/publish` validates the same PoW stamp as `rfed.channel.publish`, before storage and before fan-out. |
+| Push authenticity (client side) | A client MUST accept `/delivery`, `/lxmf/delivery`, and `/notify` requests only on a link **it** established to a node it configured, and MUST still verify the LXMF Ed25519 signature inside the blob (`signatureValidated == true`). Arriving over a trusted link is not authorship. |
+| Confidentiality | Unchanged — the link is AES-256-CBC under the RNS link session key, and channel blobs stay EC-encrypted to the channel identity underneath it. |
+
+---
+
+## Migration
+
+`rfed.link` is purely additive. Every destination it replaces is still
+registered, still announced, and still answers. There is no cutover date and no
+release in which an un-migrated client breaks.
+
+A client migrates when it can, in this order:
+
+1. Resolve `rfed.link`, establish one link, identify.
+2. Move control-plane requests to the new paths (subscribe, pull, notify,
+   distro) — payloads unchanged, so this is a routing change only.
+3. Register `/delivery` and `/lxmf/delivery` handlers on its outbound
+   `rfed.link` destination **before** creating the link, then send
+   `/channel/stream/open` and/or `/propagation/stream/open` on it.
+4. Stop establishing the per-aspect links.
+
+Steps 1–2 are useful on their own: a client that never does step 3 still keeps
+its existing `rfed.delivery` inbox and loses nothing.
