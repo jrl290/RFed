@@ -3,7 +3,7 @@
 # RFed Link Protocol — `rfed.link`
 
 > **Scope**: The single bidirectional endpoint that carries every RFed operation — the `rfed.link` Reticulum destination.
-> **Status**: Server implemented in RFed-rust. No client has migrated yet; every legacy destination below still runs unchanged.
+> **Status**: Server implemented in RFed-rust. Retichat-js has migrated its control requests and pushes (b589e4c, 2026-09-22); its channel publish still goes as bare DATA or a bare Resource on the legacy coarse `rfed.channel` destination, which the node keeps ingesting as a publish; every legacy destination below still runs unchanged.
 
 ---
 
@@ -197,7 +197,7 @@ a request to `/delivery` on the established link.
 | rfed.link path | Replaces | Payload | Response |
 |----------------|----------|---------|----------|
 | `/delivery` | packet to subscriber's `rfed.delivery`, and `rfed.channel.stream` link DATA | `channel_hash(16) \| inner_blob(*)` | msgpack `bool` |
-| `/lxmf/delivery` | `rfed.propagation.stream` link DATA | packed LXMF bytes (leading 16 bytes are the recipient's `lxmf.delivery` hash) | msgpack `bool` |
+| `/lxmf/delivery` | `rfed.propagation.stream` link DATA | packed LXMF bytes; the leading 16 bytes are the message's LXMF destination hash, i.e. the `lxmf.delivery` hash this link bound (a device's own, or the distro's for a fan-out) | msgpack `bool` |
 | `/notify` | packet to the bridge's `rfed.notify` | wake map, see [Notify.md](Notify.md#wake-packet-rfed--bridge) | msgpack `bool` |
 
 `/delivery` and `/lxmf/delivery` both begin with a 16-byte hash but mean
@@ -211,7 +211,10 @@ A push response of msgpack `true` is the client's acknowledgement that it holds
 the blob. This is a deterministic protocol event, not a timer
 (DESIGN_PRINCIPLES §1): the node does not guess whether a push landed.
 
-- Response `true` → delivered. Nothing is deferred.
+- Response `true` → delivered. Nothing is deferred. The client answers `true`
+  only when it holds the blob (stored, or already held); a push it dropped —
+  unknown channel, bad signature, wrong destination — is answered `false`,
+  which the node records as a refusal and does not defer.
 - Request could not be dispatched (link gone) → the node falls through to the
   next delivery tier for that subscriber, exactly as a dead stream link does today.
 - Request dispatched but failed (no response within the RNS request timeout,
@@ -254,6 +257,12 @@ an empty array clears it. The binding dies with the link — the node drops the
 session in the link-closed callback, and a subsequent fanout falls through to
 the deferred queue.
 
+**The client re-binds on every link.** The binding dies with the link, so a
+client that establishes a new `rfed.link` link (after a close, a timeout, a
+reload) sends its stream-open requests again on that link. A binding memoised
+per channel or per subscriber, rather than per link, silently loses every
+push after the first link drop.
+
 **One link per subscriber.** A client holds one `rfed.link` link, so a bind
 request for a subscriber hash (or `lxmf.delivery` hash) arriving on a *new*
 link replaces any earlier link bound for that hash: the earlier link no longer
@@ -267,6 +276,13 @@ sessions on fanout, so a client that has migrated stops receiving duplicate
 copies through the old path.
 
 ---
+
+### Session removal without a LINKCLOSE
+
+Besides the link-closed callback and the replacement rule above, the node
+drops a session when a push to it cannot be dispatched (the link reports
+itself dead, or the request cannot be sent); the delivery then falls through
+to the next tier.
 
 ## Delivery tiers (node → subscriber)
 
@@ -312,3 +328,22 @@ A client migrates when it can, in this order:
 
 Steps 1–2 are useful on their own: a client that never does step 3 still keeps
 its existing `rfed.delivery` inbox and loses nothing.
+
+---
+
+## Responses not shown above
+
+- `/channel/subscribe` answers a bare msgpack `false` (not `[false, reason]`)
+  for a bad signature, a malformed channel hash, or a policy denial.
+- Both stream-open requests answer `[false, "internal_error"]` when the node
+  cannot take its registry lock.
+- `/propagation/stream/open` on the *legacy* `rfed.propagation.stream`
+  destination refuses a second open on the same link with `already_open`;
+  on `rfed.link` a repeat open is reconfiguration, as for
+  `/channel/stream/open`.
+- `/notify` in the node → client map is reserved: the node does not dispatch
+  it yet; wakes still go as a packet to the bridge's `rfed.notify`
+  destination ([Notify.md](Notify.md)).
+- Client → node requests are subject to the client's own RTT-scaled request
+  timeout; a failed rfed.link operation is parked until the node's next
+  service announce and then retried.
