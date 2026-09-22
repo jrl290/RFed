@@ -254,6 +254,14 @@ an empty array clears it. The binding dies with the link — the node drops the
 session in the link-closed callback, and a subsequent fanout falls through to
 the deferred queue.
 
+**One link per subscriber.** A client holds one `rfed.link` link, so a bind
+request for a subscriber hash (or `lxmf.delivery` hash) arriving on a *new*
+link replaces any earlier link bound for that hash: the earlier link no longer
+receives pushes, though RNS keeps it open until its own stale timeout. A
+browser page that is closed sends no LINKCLOSE; without this rule the node
+kept every link a device had ever bound for ~12 minutes and pushed each blob
+to all of them, waiting a request timeout on every dead one (2026-09-22).
+
 `rfed.link` sessions are consulted **before** legacy `rfed.channel.stream`
 sessions on fanout, so a client that has migrated stops receiving duplicate
 copies through the old path.
