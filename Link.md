@@ -218,10 +218,13 @@ the blob. This is a deterministic protocol event, not a timer
 - Request could not be dispatched (link gone) → the node falls through to the
   next delivery tier for that subscriber, exactly as a dead stream link does today.
 - Request dispatched but failed (no response within the RNS request timeout,
-  which is derived from measured RTT — not an application timeout) → the blob
-  is enqueued in the deferred queue and the client collects it with
-  `/channel/pull`. This is **not** a retry: the blob moves to the pull path and
-  stays there until the client asks for it.
+  which is derived from measured RTT — not an application timeout — or the
+  link closed before a response) → a channel `/delivery` or distro
+  `/lxmf/delivery` blob is enqueued in the deferred queue and the client
+  collects it with `/channel/pull` (channel) or `/distro/pull` (distro). This
+  is **not** a retry: the blob moves to the pull path and stays there until
+  the client asks for it. A directly-addressed `/lxmf/delivery` is not
+  deferred: the message stays in the messagestore for propagation sync.
 
 Clients dedupe by `(sender_hash_hex, timestamp_ms)` as they already do
 ([Channel.md](Channel.md#security-requirements)), so a blob that was both
@@ -232,8 +235,8 @@ request Resource and is answered like any other push (Reticulum-rust `7cb0517`
 on the node side). The client's RNS stack must be able to RECEIVE a request
 Resource; one that cannot never answers, and the blob moves to the deferred
 queue and `/channel/pull` exactly as any unanswered push does. The legacy
-stream destinations push with `send_packet`, which has no such promotion, and
-keep their MDU limit.
+stream destinations push one link DATA packet, which has no such promotion,
+and keep their MDU limit.
 
 ---
 
@@ -287,15 +290,25 @@ to the next tier.
 ## Delivery tiers (node → subscriber)
 
 ```
-1. rfed.link session bound to this subscriber   → REQUEST /delivery
-2. legacy rfed.channel.stream session           → link DATA packet
-3. path to subscriber's rfed.delivery           → transport DATA packet
+1. rfed.link session bound to this subscriber   → REQUEST /delivery          (proof: the response)
+2. legacy rfed.channel.stream session           → link DATA packet + receipt (proof: the link proof)
+3. path to subscriber's rfed.delivery           → transport DATA packet      (no proof)
 4. deferred queue + notify wake                 → client pulls later
 ```
 
 Each tier is tried only when the one above it reports no session/no path. A
-tier that has a session but fails to dispatch falls through to the next; a tier
-that dispatches successfully ends the chain for that subscriber.
+tier that has a session but fails to dispatch falls through to the next. A
+tier that dispatches ends the chain for that subscriber — and a push that
+tier 1 or 2 dispatched but that is never confirmed (no response; no link
+proof before the packet receipt times out, which also covers a link that
+closes first) goes to the deferred queue once, not to tier 3. Unlike tier 4
+it gets no notify wake today; the client finds it at its next pull. A client MUST prove every
+DATA packet it receives on a legacy stream link. Distro fan-out uses the same
+tiers with `/lxmf/delivery` and `rfed.propagation.stream`, and `/distro/pull`
+(RFed SPEC §7, §17.3).
+
+Until 2026-09-24 tier 2 counted a packet the link accepted as delivered, so a
+push to a device that had died with its link still up was lost.
 
 ---
 

@@ -136,6 +136,8 @@ After a successful open, live fanout arrives as ordinary link DATA packets with 
 [ channel_hash(16) | inner_blob(variable) ]
 ```
 
+Each packet is sent with a receipt and the client MUST prove it: the link proof is the delivery proof. A packet nobody proves before its receipt times out (which also covers a link that closed first) goes to the deferred queue, so it is collected by `/rfed/pull` like anything else missed (RFed SPEC §7).
+
 `rfed.channel.stream` is live-only. Missed history still comes from `/rfed/pull`; opening the stream does not imply backlog replay.
 
 ---

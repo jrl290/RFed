@@ -548,10 +548,17 @@ LXMF traffic while any interface is up.
   or `no_link`.
 - After open succeeds, each live delivery is sent as a link DATA packet whose
   payload is the raw `lxmf_data` blob that would otherwise be returned by `/get`.
+  The packet is sent with a receipt and the client MUST prove it (its link
+  proof is the delivery proof, RFed SPEC §7).
 
 This stream is live-only. It does not replace `/get`, does not replay backlog,
 and does not change OFFER/GET semantics. Anything missed while the stream link is
-down must still be recovered through canon propagation storage and `/get`.
+down must still be recovered through canon propagation storage and `/get`; a
+live delivery nobody proves sends the recipient its notify wake so it syncs.
+Distro blobs are the exception: they live in the node's distro BlobStore, not
+the messagestore, so `/get` never returns them. A distro blob pushed on this
+stream and never proved goes to the distro deferred queue, and the device
+collects it with `/distro/pull` (RFed SPEC §17.3).
 
 ---
 
