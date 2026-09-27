@@ -45,7 +45,9 @@ destination on the client, to deliver a message.
 The hash is derived exactly like every other rfed destination:
 `Destination::hash(node_identity_hash, "rfed", ["link"])`. It is announced on
 the same 15-minute service refresh as the other service destinations, and its
-announce carries the node app_data (`[display_name, stamp_cost]`) so a client
+announce carries the node app_data (`[node_name, stamp_cost, version]`,
+RFed-rust SPEC §12; `node_name` is the operator's configured node name, not a
+person's) so a client
 that has learned **only** `rfed.link` still gets the stamp policy it needs
 before its first publish.
 
