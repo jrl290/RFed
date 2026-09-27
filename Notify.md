@@ -58,14 +58,25 @@ fixarray-3 [
 Where `value` is:
 
 ```
-fixarray-2 [
+fixarray-3 [
+    str(op),                     # "register" | "unregister" | "clear"
     str(relay_hex),              # 32-hex string: push bridge relay dest hash
     bin(16 channel_hash) | nil   # optional: per-channel wakeup; nil = LXMF delivery wakeup
 ]
 ```
 
+The older `fixarray-2 [relay_hex, channel_hash | nil]` form, with the op taken
+from the destination it arrives on, is still accepted.
+
+rfed stores every registration, LXMF or channel, under the subscriber's
+`lxmf.delivery` hash, derived from the identity that signed the payload. That
+is the key the app registers its push token under with the bridge, and the
+`receiver` of every wake. Until 2026-09-26 channel registrations were stored
+under the identity hash, so no channel wake found a token; stored rows are
+re-keyed once on load.
+
 - `relay_hex` is the push bridge's `rfed.notify` destination hash. This tells the rfed server **which** push bridge to call when a message arrives.
-- `channel_hash = nil` registers for any inbound LXMF delivery at the subscriber's `rfed.delivery` destination.
+- `channel_hash = nil` registers for any inbound LXMF delivery at the subscriber's `lxmf.delivery` destination.
 - `channel_hash = bin(16)` registers for wakeups on a specific channel (useful for channel notifications).
 
 The server derives the subscriber identity from `pubkey` and verifies the signature. This avoids a timing dependency: the server does not need the client's Reticulum announce to have arrived before the registration is processed.
@@ -106,7 +117,7 @@ When the rfed server has a stored message for a registered subscriber, it sends 
 
 ```
 {
-    "receiver": bin(16),         # subscriber rfed.delivery dest hash — REQUIRED
+    "receiver": bin(16),         # subscriber lxmf.delivery dest hash — REQUIRED (channel wakes too)
     "sender":   bin(16) | absent,# originating sender hash (LXMF source)
     "channel":  bin(16) | absent # channel hash, present for channel wakeups
 }
@@ -189,7 +200,7 @@ For one transition release, the APNS bridge also accepts the legacy
 **Register payload** (msgpack fixmap-3, Android sends only the first two fields):
 ```
 {
-    "subscriber_hash": bin(16),   # this device's rfed.delivery dest hash
+    "subscriber_hash": bin(16),   # this device's lxmf.delivery dest hash
     "fcm_token":       str(N)     # current FCM token   (Android, fcm.register)
     "apns_token":      str(64)    # current APNs token, lowercase hex (iOS, apns.register)
     "env":             str        # iOS only: "sandbox" | "production"
