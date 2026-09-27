@@ -13,31 +13,64 @@ Retichat groups are **serverless, creator-bootstrapped** chat rooms.
 The creator distributes the initial member list and every member fans out their own messages independently.  
 There is no persistent "group owner" after creation — any member can act as a relay for any other.
 
-Wire format is plain LXMF (direct delivery) with extra msgpack map entries appended to the standard LXMF fields map.
+Wire format is plain LXMF (direct delivery). The group entries travel as keys 1–9 of the **Retichat field** `0xD1`, a msgpack map inside the standard LXMF fields map, or, during the transition below, as the old top-level fields `0xA0`–`0xA8`.
 
 ---
 
 ## Field Keys
 
-All keys fit in one byte and sit in the application-defined range of the LXMF fields map.
+Retichat owns one LXMF field number, `0xD1` (`FIELD_RETICHAT`). Its value is a
+msgpack **map** whose keys are small non-negative integers (one byte each on the
+wire). Key 0 is the sender's display name (LXMF-rust/DISPLAY_NAMES.md §2.1);
+keys 1–9 are the group entries. Each entry keeps exactly the type it had as a
+top-level field, so the group logic is the same in both forms. The full key
+table and transition rule are DISPLAY_NAMES.md §10.
 
-| Key  | Name               | Type         | Description |
-|------|--------------------|--------------|-------------|
-| 0xA0 | `GROUP_ID`         | `str`        | 32-hex-char (16-byte) random group identifier. Doubles as the channel hash for RFed delivery (see Channel.md). |
-| 0xA1 | `GROUP_MEMBERS`    | `str`        | Comma-separated list of ALL member destination hashes (32 hex chars each). Present in `invite` only. |
-| 0xA2 | `GROUP_NAME`       | `str`        | Human-readable group name. |
-| 0xA3 | `GROUP_ACTION`     | `str`        | Control verb — see [Actions](#actions). Absent on regular messages. |
-| 0xA4 | `GROUP_SENDER`     | `str`        | 32-hex original sender hash. May differ from the LXMF source hash when a message is relayed. |
-| 0xA5 | `GROUP_RELAY_SEEN` | `str`        | Comma-separated hashes that have **already received** this relay hop. Sent by relayer to next relayer to avoid re-delivery. |
-| 0xA6 | `GROUP_RELAY_FOR`  | `str`        | Hash of the member that **requested** the relay. Set by the relay requester and preserved through the relay chain. |
-| 0xA7 | `GROUP_RELAY_DONE` | `bool`       | Relay-complete confirmation signal. Set to `true` (msgpack `0xc3`) by relayer in the reply to requester. |
-| 0xA8 | `GROUP_MEMBER_KEYS` | `str`       | One `destination-hash:base64-public-key` entry. Every packet-safe `invite` chunk carries one member key. |
+| Key in `0xD1` | Old field | Name               | Type         | Description |
+|---|------|--------------------|--------------|-------------|
+| 1 | 0xA0 | `GROUP_ID`         | `str`        | 32-hex-char (16-byte) random group identifier. Doubles as the channel hash for RFed delivery (see Channel.md). |
+| 2 | 0xA1 | `GROUP_MEMBERS`    | `str`        | Comma-separated list of ALL member destination hashes (32 hex chars each). Present in `invite` only. |
+| 3 | 0xA2 | `GROUP_NAME`       | `str`        | Human-readable group name. |
+| 4 | 0xA3 | `GROUP_ACTION`     | `str`        | Control verb — see [Actions](#actions). Absent on regular messages. |
+| 5 | 0xA4 | `GROUP_SENDER`     | `str`        | 32-hex original sender hash. May differ from the LXMF source hash when a message is relayed. |
+| 6 | 0xA5 | `GROUP_RELAY_SEEN` | `str`        | Comma-separated hashes that have **already received** this relay hop. Sent by relayer to next relayer to avoid re-delivery. |
+| 7 | 0xA6 | `GROUP_RELAY_FOR`  | `str`        | Hash of the member that **requested** the relay. Set by the relay requester and preserved through the relay chain. |
+| 8 | 0xA7 | `GROUP_RELAY_DONE` | `bool`       | Relay-complete confirmation signal. Set to `true` (msgpack `0xc3`) by relayer in the reply to requester. |
+| 9 | 0xA8 | `GROUP_MEMBER_KEYS` | `str`       | One `destination-hash:base64-public-key` entry. Every packet-safe `invite` chunk carries one member key. |
+
+The names below (`GROUP_ID`, `GROUP_ACTION`, ...) mean the entry, whichever
+form carries it.
+
+### Transition from `0xA0`–`0xA8`
+
+Groups used to send the nine entries as top-level LXMF fields `0xA0`–`0xA8`.
+Field numbers above `0x7F` cost two bytes each in msgpack, while keys 0–127
+inside a map cost one, so the Retichat field is no larger from three entries
+up, and Retichat keeps one field number instead of ten.
+
+- **Readers (every current build):** take each entry from the Retichat field
+  when present there with the right type, otherwise from its old top-level
+  field when that has the right type, otherwise the entry is absent. The rule
+  applies entry by entry, so one message may mix the forms; where both carry an
+  entry, the map wins (even an empty string or `false`). A `0xD1` that is not a
+  map is ignored whole, and unknown keys inside it are ignored.
+- **Senders, until the switch:** keep writing `0xA0`–`0xA8`, because released
+  builds read only those. One constant per client selects the form:
+  `GROUP_ENTRIES_IN_RETICHAT_FIELD = false` (Rust, Kotlin, JS;
+  `groupEntriesInRetichatField` in Swift). Both send forms are implemented and
+  tested.
+- **The switch, around 2026-10-26** (with the proof re-enable), once most
+  devices run a build that reads both: the constant becomes `true` in every
+  client, and group entries go only into the Retichat field. Readers keep
+  accepting `0xA0`–`0xA8` until a later release removes them.
+
+Shared test vectors for both forms: `LXMF-rust/tests/retichat_field_vectors.json`.
 
 ---
 
 ## Actions
 
-`GROUP_ACTION` (0xA3) carries one of the following string values:
+`GROUP_ACTION` (key 4 of `0xD1`, formerly `0xA3`) carries one of the following string values:
 
 | Value        | Constant       | Direction            | Description |
 |--------------|----------------|----------------------|-------------|
@@ -211,13 +244,36 @@ The `DeliveryTrackingEntity` table stores one row per `(message_id, recipient_ha
 
 ## Wire example (msgpack hex, invite message)
 
-LXMF fields map for an invite to two members:
+LXMF fields map for one invite chunk to two members, in the form senders use until
+the switch (old top-level fields; field numbers above `0x7F` are `cc XX`):
 
 ```
-85                            -- fixmap, 5 entries
-  a0 a4 65 2d ...             -- key 0xA0 = "e4..." (GROUP_ID, 32-hex)
-  a1 a7 61 2c 62 ...          -- key 0xA1 = "a,b" (GROUP_MEMBERS csv)
-  a2 a5 48 65 6c 6c 6f        -- key 0xA2 = "Hello" (GROUP_NAME)
-  a3 a6 69 6e 76 69 74 65     -- key 0xA3 = "invite" (GROUP_ACTION)
-  a4 a4 73 65 6c 66 ...       -- key 0xA4 = "self..." (GROUP_SENDER)
+86                            -- fixmap, 6 entries
+  cc a0 d9 20 65 34 ...       -- field 0xA0 = "e4..." (GROUP_ID, 32-hex str8)
+  cc a1 a3 61 2c 62           -- field 0xA1 = "a,b" (GROUP_MEMBERS csv)
+  cc a2 a5 48 65 6c 6c 6f     -- field 0xA2 = "Hello" (GROUP_NAME)
+  cc a3 a6 69 6e 76 69 74 65  -- field 0xA3 = "invite" (GROUP_ACTION)
+  cc a4 d9 20 ...             -- field 0xA4 = "..." (GROUP_SENDER, 32-hex str8)
+  cc a8 d9 ...                -- field 0xA8 = "<hash>:<base64 key>" (GROUP_MEMBER_KEYS)
 ```
+
+The same invite after the switch, with the router's display name (key 0) merged
+in:
+
+```
+81                            -- fixmap, 1 entry
+  cc d1                       -- field 0xD1 (Retichat field)
+  87                          -- fixmap, 7 entries, keys ascending
+    00 c4 05 41 6c 69 63 65   -- key 0 = b"Alice" (display name, bin)
+    01 d9 20 65 34 ...        -- key 1 = "e4..." (GROUP_ID)
+    02 a3 61 2c 62            -- key 2 = "a,b" (GROUP_MEMBERS)
+    03 a5 48 65 6c 6c 6f      -- key 3 = "Hello" (GROUP_NAME)
+    04 a6 69 6e 76 69 74 65   -- key 4 = "invite" (GROUP_ACTION)
+    05 d9 20 ...              -- key 5 = "..." (GROUP_SENDER)
+    09 d9 ...                 -- key 9 = "<hash>:<base64 key>" (GROUP_MEMBER_KEYS)
+```
+
+Before the switch the router appends a `0xD1` holding only the name after the
+app's old group fields: `87 cc a0 … cc a8 … cc d1 81 00 c4 05 41 6c 69 63 65`.
+The name is present only when the sender's name ledger decides to include it
+(DISPLAY_NAMES.md §4.1).
