@@ -59,9 +59,18 @@ The rfed server validates the stamp (if required), verifies the destination hash
 [ channel_hash(16) | inner_blob(variable) ]
 ```
 
-The client reconstructs `lxmf_data = channel_hash || inner_blob` and decrypts via `channelLxmUnpack(lxmf_data)`. This EC-decrypts using the channel identity and validates the Ed25519 sender signature.
+The client reconstructs `lxmf_data = channel_hash || inner_blob` and decrypts via `channelLxmUnpack(lxmf_data)`. This EC-decrypts using the channel identity, checks the key binding (below), and validates the Ed25519 sender signature.
 
 **Messages with `signatureValidated == false` MUST be rejected.**
+
+### Inner LXMF message: key binding and display name
+
+The decrypted plaintext is `"RTID"(4) | sender_public_key(64) | source_hash(16) | signature(64) | msgpack_payload` (RFed-rust SPEC.md, "Canonical wire format"). Two rules apply to it (LXMF-rust/DISPLAY_NAMES.md §2.3 and §5.2):
+
+- **Key binding.** Before remembering any key, the receiver MUST check that `sender_public_key` produces `source_hash` as an `lxmf.delivery` destination hash. A post that fails is rejected and nothing is remembered. The channel key is derived from the channel name, so anyone who knows the name can post; without this check such a post could claim a contact's hash and overwrite that contact's stored key.
+- **Display name.** The LXMF fields map may carry `0xD1` (`FIELD_DISPLAY_NAME`): the poster's **Channel Display Name** as msgpack bin (receivers accept bin or str), or a zero-length value meaning "no name now". Without it the post carries no name. A receiver uses it only after the key binding and the signature pass, and stores it per `(channel, sender)`; it never becomes the sender's contact name. Each client decides per channel when to include it (DISPLAY_NAMES.md §4.2). RFed never sees it.
+
+`lxmf_rust::channel::pack` / `unpack` implement both, shared by the iOS FFI and the Android JNI.
 
 ---
 
@@ -186,7 +195,7 @@ Client                     RFed Server
 
 | Requirement | Enforcement |
 |-------------|-------------|
-| Sender authentication | LXMF Ed25519 signature in inner_blob; `signatureValidated` must be `true` to display. |
+| Sender authentication | Prelude key must produce the claimed `lxmf.delivery` source hash (key binding), checked before the key is remembered; then the LXMF Ed25519 signature in inner_blob, `signatureValidated` must be `true` to display. |
 | Anti-spam | PoW stamp validated server-side before fan-out. |
 | Confidentiality | EC-encrypted tail (X25519 ECDH + AES-256-CBC) using the channel's deterministic identity keypair. |
 | Deduplication | Client tracks `(sender_hash_hex, timestamp_ms)` as message ID. Server-echo of own sent messages is deduplicated against the optimistic bubble. |
