@@ -19,22 +19,34 @@ Messages travel as **raw LXMF packages** — the exact bytes an LXMF propagation
 
 | Name                  | App name | Aspect             | Purpose |
 |-----------------------|----------|--------------------|---------|
-| `rfed.channel`        | `rfed`   | `channel`          | Per-channel subscribe/unsubscribe/send endpoint. Hash is derived from the channel name (same algorithm as LXMF delivery dest). |
-| `rfed.channel.pull`   | `rfed`   | `channel.pull`     | Per-channel backlog pull endpoint. Clients issue one-shot addressed `/rfed/pull` requests here, one channel at a time. |
+| `rfed.channel`        | `rfed`   | `channel`          | The RFed node's subscribe/unsubscribe/send endpoint, one per node (derived from the node identity, like every `rfed.*` destination). The channel is named by the 16-byte channel hash in each request or packet, never by the destination. |
+| `rfed.channel.pull`   | `rfed`   | `channel.pull`     | The RFed node's backlog pull endpoint, one per node. Clients issue one-shot addressed `/rfed/pull` requests here, one channel hash at a time. |
 | `rfed.channel.stream` | `rfed`   | `channel.stream`   | Per-subscriber live stream endpoint. Clients keep one persistent link per RFed node here and send signed config packets that define the active channel filter set for that link. |
 | `rfed.delivery`       | `rfed`   | `delivery`         | Per-subscriber receive endpoint. Server pushes inbound blobs to this address. Legacy `/rfed/pull` remains here for compatibility with older clients. |
 
-The `rfed.channel` destination hash for a channel named `N` is:
+The **channel hash** for a channel named `N` is the channel's **identity hash**:
 
 ```
-channel_identity = RNS.Identity()                        # deterministic keygen from sha256(N)
-channel_dest     = RNS.Destination(channel_identity,
-                       RNS.Destination.OUT, RNS.Destination.SINGLE,
-                       "lxmf", "delivery")
-channel_hash     = channel_dest.hash                     # 16 bytes
+seed             = sha256(N)                             # 32 bytes, UTF-8 name
+channel_identity = RNS.Identity from private key seed || seed   # X25519 and Ed25519 from the same seed
+channel_hash     = channel_identity.hash                 # = sha256(x25519_pub || ed25519_pub)[:16]
 ```
 
-This is exposed via the Rust FFI as `channelHash16(name) → [u8; 16]`.
+This one value is the channel's key everywhere RFed sees it: the first 16
+bytes of every post on the wire, the key posts are stored and fanned out
+under, and the `bin(16)` a client puts in subscribe, pull, stream-filter
+and notify registrations (RFed-rust SPEC.md §1). RFed treats it as an
+opaque routing label: it never derives it from a name.
+
+It is **not** the channel's `lxmf.delivery` destination hash
+(`RNS.Destination(channel_identity, OUT, SINGLE, "lxmf", "delivery").hash`).
+That second hash is what the inner LXMF message is addressed to and signed
+over. The sender drops it from the packed message and each receiver
+re-derives it from the name to rebuild the signed bytes (see "Receive"
+below). It never appears on the wire and is never a key at RFed.
+
+Where each client computes the channel hash is listed under
+[Channel name → hash derivation](#channel-name--hash-derivation-reference).
 
 ---
 
@@ -46,12 +58,13 @@ This is exposed via the Rust FFI as `channelHash16(name) → [u8; 16]`.
 [ channel_id_hash(16) | EC_encrypted_tail(variable) | stamp(32, optional) ]
 ```
 
-This is the output of `LXMessage::pack(PROPAGATED)` shifted so:
-- First 16 bytes = channel destination hash (the LXMF destination field).
-- Remaining bytes = EC-encrypted LXMF inner payload.
+It is built from `LXMessage::pack(PROPAGATED)` of a message addressed to
+the channel's `lxmf.delivery` destination:
+- First 16 bytes = the channel hash (the channel **identity** hash, above), RFed's routing label. It is not the LXMF destination field.
+- Remaining bytes = the EC-encrypted inner payload: `"RTID" | sender_public_key(64)` followed by the packed LXMF message with its 16-byte destination field removed (see "Inner LXMF message" below).
 - Optional trailing 32-byte PoW stamp (see [Stamp Contract](#stamp-contract)).
 
-The rfed server validates the stamp (if required), verifies the destination hash matches the subscribed channel, and fans the blob out to all subscribers.
+The rfed server validates and strips the stamp (if required), stores the blob under the first 16 bytes, and fans it out to every subscriber of that channel hash. It does not check the hash against anything, and the sender need not be subscribed. Anyone who knows the name can post, which is why the receiver's key binding and signature checks below are what authenticate a post.
 
 ### Receive (rfed.channel → client rfed.delivery DATA packet)
 
@@ -204,21 +217,20 @@ Client                     RFed Server
 
 ## Channel name → hash derivation (reference)
 
-Rust (via `reticulum_rust::channel_destination`):
-```rust
-fn channel_destination(name: &str) -> Result<Destination, Error> {
-    let seed = sha256(name.as_bytes());
-    let identity = Identity::from_seed(&seed)?;
-    Destination::new(&identity, Direction::Out, DestType::Single, "lxmf", "delivery")
-}
-```
+The channel hash (the identity hash, the wire prefix and RFed key) is
+computed independently by each client, and all produce the same bytes:
 
-Kotlin (via JNI):
-```kotlin
-RetichatBridge.channelHash16(name)  // → ByteArray(16)
-```
+| Where | Function |
+|---|---|
+| Rust core (posts built by the apps' FFI/JNI) | `lxmf_rust::channel::channel_id_hash(name)` (LXMF-rust `src/channel.rs`) |
+| RFed-rust | `ChannelKeypair::from_name(name).hash()` (`rfed/src/channel.rs`) |
+| rfed-channel-cli | `channel_hash_16(name)` (`src/main.rs`) |
+| Android (Kotlin, no JNI) | `RetichatBridge.channelHash16(name)` → `crypto/ChannelHash.compute(name)` |
+| iOS (Swift, no FFI) | `RfedChannelClient.channelHash(name:)` |
+| Web | `channelIdentity(name).hash` (`lib/rns/rfed_channel.js`) |
 
-Swift (via FFI):
-```swift
-bridge.channelHash16(name: name)    // → Data(16)
-```
+The channel's `lxmf.delivery` destination hash, used only to address and
+sign the inner LXMF message, comes from
+`lxmf_rust::channel::channel_destination(name).hash` in Rust and
+`channelDeliveryHash(name)` in the web client. It is never used as the
+channel hash.
