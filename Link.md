@@ -3,7 +3,7 @@
 # RFed Link Protocol — `rfed.link`
 
 > **Scope**: The single bidirectional endpoint that carries every RFed operation — the `rfed.link` Reticulum destination.
-> **Status**: Server implemented in RFed-rust. Retichat-js has migrated its control requests and pushes (b589e4c, 2026-09-22); its channel publish still goes as bare DATA or a bare Resource on the legacy coarse `rfed.channel` destination, which the node keeps ingesting as a publish; every legacy destination below still runs unchanged.
+> **Status**: Server implemented in RFed-rust. Retichat-js has migrated its control requests and pushes (b589e4c, 2026-09-22) and publishes with the `/channel/publish` request (df2e627, 2026-10-01). Retichat-ios and Retichat-android have not migrated: they publish as a DATA packet to the legacy coarse `rfed.channel` destination, which the node keeps ingesting as a publish, and subscribe, pull and stream on the legacy channel destinations. Every legacy destination below still runs unchanged.
 
 ---
 
@@ -199,7 +199,7 @@ a request to `/delivery` on the established link.
 | rfed.link path | Replaces | Payload | Response |
 |----------------|----------|---------|----------|
 | `/delivery` | packet to subscriber's `rfed.delivery`, and `rfed.channel.stream` link DATA | `channel_hash(16) \| inner_blob(*)` | msgpack `bool` |
-| `/lxmf/delivery` | `rfed.propagation.stream` link DATA | packed LXMF bytes; the leading 16 bytes are the message's LXMF destination hash, i.e. the `lxmf.delivery` hash this link bound (a device's own, or the distro's for a fan-out) | msgpack `bool` |
+| `/lxmf/delivery` | `rfed.propagation.stream` link DATA | packed LXMF bytes; the leading 16 bytes are the message's LXMF destination hash: the device's own `lxmf.delivery` hash for a message addressed to the device, or the distro's for a distro fan-out (RFed SPEC §17.3). The link is bound to the device's own hash either way: `/propagation/stream/open` binds only the `lxmf.delivery` hash of the key that signed it, every client signs it with its device key, and a distro fan-out finds the device by its registration under the distro (RFed SPEC §17.6), not by a binding to the distro's hash | msgpack `bool` |
 | `/notify` | packet to the bridge's `rfed.notify` | wake map, see [Notify.md](Notify.md#wake-packet-rfed--bridge) | msgpack `bool` |
 
 `/delivery` and `/lxmf/delivery` both begin with a 16-byte hash but mean
@@ -275,6 +275,9 @@ receives pushes, though RNS keeps it open until its own stale timeout. A
 browser page that is closed sends no LINKCLOSE; without this rule the node
 kept every link a device had ever bound for ~12 minutes and pushed each blob
 to all of them, waiting a request timeout on every dead one (2026-09-22).
+The rule is also why each device binds, subscribes and pulls with its own
+key even when it posts as its distro: bound under one shared hash, the
+devices would replace each other's links ([Channel.md](Channel.md#distro-holders-who-posts-who-subscribes)).
 
 `rfed.link` sessions are consulted **before** legacy `rfed.channel.stream`
 sessions on fanout, so a client that has migrated stops receiving duplicate

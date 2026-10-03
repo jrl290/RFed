@@ -2,8 +2,8 @@
 
 # RFed Channel Protocol
 
-> **Scope**: The `rfed` application layer hosted by the `rfed.channel`, `rfed.channel.pull`, `rfed.channel.stream`, and `rfed.delivery` Reticulum destinations.  
-> **Status**: Stable — implemented in Retichat-ios, Retichat-android, and RFed-rust.
+> **Scope**: The `rfed` channel application layer, hosted by the legacy `rfed.channel`, `rfed.channel.pull`, `rfed.channel.stream` and `rfed.delivery` Reticulum destinations, and by the same operations on `rfed.link` ([Link.md](Link.md)).  
+> **Status**: Stable — implemented in RFed-rust, Retichat-ios, Retichat-android and Retichat-js. Retichat-js publishes with `/channel/publish` on `rfed.link` (df2e627, 2026-10-01); Retichat-ios and Retichat-android still use the legacy destinations and publish as a DATA packet to `rfed.channel`. The rules for a device that holds a distro ([Distro holders](#distro-holders-who-posts-who-subscribes)) were decided on 2026-10-03; where each client stands is in RFed-rust SPEC.md §17.12, "Implementation index".
 
 ---
 
@@ -61,8 +61,10 @@ Where each client computes the channel hash is listed under
 It is built from `LXMessage::pack(PROPAGATED)` of a message addressed to
 the channel's `lxmf.delivery` destination:
 - First 16 bytes = the channel hash (the channel **identity** hash, above), RFed's routing label. It is not the LXMF destination field.
-- Remaining bytes = the EC-encrypted inner payload: `"RTID" | sender_public_key(64)` followed by the packed LXMF message with its 16-byte destination field removed (see "Inner LXMF message" below).
+- Remaining bytes = the EC-encrypted inner payload: `"RTID" | sender_public_key(64)` followed by the packed LXMF message with its 16-byte destination field removed (see "Inner LXMF message" below). The sender is the **posting identity**: the distro when the device holds one, otherwise the device ([Distro holders](#distro-holders-who-posts-who-subscribes)).
 - Optional trailing 32-byte PoW stamp (see [Stamp Contract](#stamp-contract)).
+
+The same bytes are the payload of a `/channel/publish` request on `rfed.link`, which answers whether the node took the post ([Link.md](Link.md#channelpublish--the-one-behavior-change)).
 
 The rfed server validates and strips the stamp (if required), stores the blob under the first 16 bytes, and fans it out to every subscriber of that channel hash. It does not check the hash against anything, and the sender need not be subscribed. Anyone who knows the name can post, which is why the receiver's key binding and signature checks below are what authenticate a post.
 
@@ -89,26 +91,28 @@ The decrypted plaintext is `"RTID"(4) | sender_public_key(64) | source_hash(16) 
 
 ## Link Request Endpoints
 
-All link requests target `rfed.channel` (subscribe/unsubscribe/send), `rfed.channel.pull` (addressed backlog pull), or `rfed.channel.stream` (live stream open). Legacy clients may still target `rfed.delivery /rfed/pull` during the compatibility window.  
-Clients MUST identify the link with their own identity before the request is processed.
+All link requests target `rfed.channel` (subscribe/unsubscribe/send), `rfed.channel.pull` (addressed backlog pull), or `rfed.channel.stream` (live stream open). Legacy clients may still target `rfed.delivery /rfed/pull` during the compatibility window. On `rfed.link` the same requests are `/channel/subscribe`, `/channel/unsubscribe`, `/channel/pull` and `/channel/stream/open` ([Link.md](Link.md)).  
+Clients MUST identify the link with their **device** identity before the request is processed, never with a distro identity ([Distro holders](#distro-holders-who-posts-who-subscribes)).
 
 ### `/rfed/subscribe`
 
 **Direction**: client → server  
-**Payload**: msgpack `bin(16)` — the 16-byte channel hash to subscribe to.  
-**Response**: msgpack array `[bool, int?]`
+**Payload**: msgpack `[bin(16) channel_hash, bin(64) subscriber_pubkey, bin(64) sig]`: the channel hash, the subscribing **device's** public key, and that key's Ed25519 signature over the 16 bytes of `channel_hash`. The server derives the subscriber hash (the device's identity hash) from the key.  
+**Response**: msgpack `[true, stamp_cost]`, or a bare msgpack `false`
 
 ```
-[true, stamp_cost]   # subscribed, stamp_cost = required PoW rounds (or absent/nil if no PoW)
-[false]              # refused (e.g. channel not open)
+[true, stamp_cost]   # subscribed; stamp_cost = required PoW rounds, or nil when no PoW
+false                # refused: bad signature, malformed hash, policy denial, or a distro's hash
 ```
+
+The node refuses a `channel_hash` that is the `lxmf.delivery` hash of a distro registered at that node: a distro's address is not a channel (RFed-rust SPEC.md §6, "Channel and distro hashes").
 
 The client must cache `stamp_cost` and use it on every subsequent SEND.
 
 ### `/rfed/unsubscribe`
 
 **Direction**: client → server  
-**Payload**: msgpack `bin(16)` — channel hash to unsubscribe from.  
+**Payload**: the same signed `[channel_hash, subscriber_pubkey, sig]` as `/rfed/subscribe`, by the device.  
 **Response**: msgpack `bool` (`true` = ok)
 
 ### `/rfed/pull`
@@ -148,7 +152,7 @@ Compatibility note: older clients may still issue `/rfed/pull` on `rfed.delivery
 
 For compatibility with older clients, the server also accepts a legacy raw `bin(16)` as `value`, interpreted as a one-channel filter set.
 
-The signature is Ed25519 over the raw encoded `value` bytes using the subscriber identity's public key. The server derives the subscriber hash from `pubkey`, verifies the subscriber is already subscribed to every configured channel, and binds the resulting stream session to the exact link that carried the open request.
+The signature is Ed25519 over the raw encoded `value` bytes using the subscriber identity's public key, which is the device's, as for `/rfed/subscribe`. The server derives the subscriber hash from `pubkey`, verifies the subscriber is already subscribed to every configured channel, and binds the resulting stream session to the exact link that carried the open request.
 
 Repeated `/rfed/channel/stream/open` requests on the same live link are reconfiguration, not an error: each successful request replaces the prior filter set for that link. Duplicate channel hashes in the config are ignored. Empty arrays are valid and leave the link open with no live channel fanout until the next config update.
 
@@ -192,7 +196,7 @@ Where `stamp_value` is the Reticulum stamp validation function (`reticulum::stam
 Client                     RFed Server
   │──── DATA (announce) ──────►│   rfed.channel announces when linked
   │                             │
-  │──── Link /rfed/subscribe ──►│   payload: bin(16 channel_hash)
+  │──── Link /rfed/subscribe ──►│   payload: [channel_hash, device pubkey, sig]
   │◄─── [true, stamp_cost] ─────│
   │                             │
   │  (send messages as DATA) ───►│
@@ -204,6 +208,80 @@ Client                     RFed Server
 
 ---
 
+## Distro holders: who posts, who subscribes
+
+Decided by James, 2026-10-03. A device that holds a distro identity D
+(RFed-rust SPEC.md §17) posts **as D** and subscribes **as itself**. A device
+without a distro does both as itself.
+
+| Act | Identity |
+|---|---|
+| A channel post: its `source_hash` (D's `lxmf.delivery` hash), the key in its RTID prelude (D's 64-byte public key) and its LXMF signature | D when the device holds one, otherwise the device |
+| `/rfed/subscribe`, `/rfed/unsubscribe` (`/channel/subscribe`, `/channel/unsubscribe` on `rfed.link`) | the device |
+| The signature on `/rfed/channel/stream/open` (`/channel/stream/open`), the link's LINKIDENTIFY, and so `/rfed/pull` (`/channel/pull`), which is authenticated by the link identity | the device |
+| Channel notify registrations ([Notify.md](Notify.md)): stored under, and woken at, the signer's `lxmf.delivery` hash | the device |
+
+**Why a post is D's.** Readers then see one sender for all of the user's
+devices, at the address the user gives contacts: a reader's own name for D
+labels the posts (LXMF-rust/DISPLAY_NAMES.md §5.3), a direct message to the
+poster reaches every device through the distro, and each of the user's
+devices can tell a sibling's post from a stranger's. RFed needs no change
+for it, since it never sees who signed a post, and readers need none either:
+the key binding accepts any identity whose key produces the claimed source.
+
+**Why a subscription is the device's.** RFed keys everything about a
+subscriber by its hash: one subscription row per channel, one bound
+`rfed.link` (a newer bind replaces the older one,
+[Link.md](Link.md#binding-the-link-for-push)), one deferred bucket that a pull
+drains destructively, and one wake address (RFed-rust SPEC.md §6, §7, §9). If
+the devices subscribed as D, RFed would see one subscriber: the device that
+bound last would get every live push and the others none, the first device to
+pull would take the posts the others had missed, and every wake would go to
+D's address. The devices would steal each other's posts. A post needs no
+subscription (above), so posting as D and subscribing as the device do not
+conflict.
+
+**Own posts.** A received post is the user's own when its `source_hash` is
+this device's `lxmf.delivery` hash, or the `lxmf.delivery` hash of the distro
+this device holds now. Whichever of the user's devices sent it, a client:
+
+- stores and shows it as outgoing: the user's own bubble, never a sender label;
+- posts no notification for it, from the app or from background or extension
+  code;
+- does not count it as a sender seen in the channel (DISPLAY_NAMES.md §4.2
+  rule 2), and makes no contact row for its source;
+- takes its key 0 of `0xD1` into its own Channel Display Name state
+  (DISPLAY_NAMES.md §4.2).
+
+A device that gives up its distro no longer holds D, so D's later posts are
+another poster's to it.
+
+**Deduplication.** A post's identity is `(source_hash, timestamp_ms)`. A
+client keeps it with every post it stores and drops a received post whose
+identity it already holds, after a restart or a page reload too: a check
+against memory alone does not meet this. Its own post takes the same identity
+(the posting source and the timestamp it packed) once RFed has it, so rfed's
+echo of it, live or pulled later, is dropped against the stored post. Two of
+the user's devices posting in one channel in the same millisecond give two
+posts one identity, and the second is taken for a duplicate. That is
+accepted.
+
+**Membership follows the user.** Joining or leaving a channel on one device
+is applied on the others through the distro (RFed-rust SPEC.md §17.12, the
+`rfed.distro.channel` message). Each sibling then subscribes or unsubscribes
+with its own device key, so RFed sees only ordinary subscriptions.
+
+**Mixed versions.** A device that predates this section still signs with its
+device identity. On an updated sibling its posts are another poster's, as
+every sibling's post was before. On it, an updated sibling's posts are posts
+from D, a poster at the user's own distro address, not its own.
+
+**A distro's address is not a channel.** A node refuses a subscription to the
+hash of a distro registered at it (`/rfed/subscribe` above; RFed-rust SPEC.md
+§6).
+
+---
+
 ## Security requirements
 
 | Requirement | Enforcement |
@@ -211,7 +289,7 @@ Client                     RFed Server
 | Sender authentication | Prelude key must produce the claimed `lxmf.delivery` source hash (key binding), checked before the key is remembered; then the LXMF Ed25519 signature in inner_blob, `signatureValidated` must be `true` to display. |
 | Anti-spam | PoW stamp validated server-side before fan-out. |
 | Confidentiality | EC-encrypted tail (X25519 ECDH + AES-256-CBC) using the channel's deterministic identity keypair. |
-| Deduplication | Client tracks `(sender_hash_hex, timestamp_ms)` as message ID. Server-echo of own sent messages is deduplicated against the optimistic bubble. |
+| Deduplication | Client keeps `(sender_hash_hex, timestamp_ms)` as the message ID of every stored post, across restarts and reloads. Server-echo of own sent messages is deduplicated against the stored own post, and a post from one of the user's own posting identities is stored as the user's own, never as incoming ([Distro holders](#distro-holders-who-posts-who-subscribes)). |
 
 ---
 
