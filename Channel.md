@@ -245,13 +245,19 @@ conflict.
 this device's `lxmf.delivery` hash, or the `lxmf.delivery` hash of the distro
 this device holds now. Whichever of the user's devices sent it, a client:
 
-- stores and shows it as outgoing: the user's own bubble, never a sender label;
+- stores and shows it as outgoing: the user's own bubble, never a sender label.
+  Its state is the one an own post has once RFed holds it (SENT, a single
+  check), since it came from RFed. It is never sending or failed, and never
+  DELIVERED, since a channel post has no per-reader confirmation (as a sent
+  copy, RFed-rust SPEC.md §17.11 rule 5);
 - posts no notification for it, from the app or from background or extension
   code;
 - does not count it as a sender seen in the channel (DISPLAY_NAMES.md §4.2
   rule 2), and makes no contact row for its source;
-- takes its key 0 of `0xD1` into its own Channel Display Name state
-  (DISPLAY_NAMES.md §4.2).
+- takes its key 0 of `0xD1` into its own Channel Display Name state only
+  when that is the value this device would send itself: its own name, or a
+  clear while its name is unset (DISPLAY_NAMES.md §4.2). A device never
+  records, and so never clears, a sibling's different name.
 
 A device that gives up its distro no longer holds D, so D's later posts are
 another poster's to it.
