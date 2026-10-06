@@ -3,7 +3,7 @@
 # Group Chat Protocol
 
 > **Scope**: LXMF extension fields used by Retichat for serverless peer-to-peer group chat.  
-> **Status**: Stable — implemented in Retichat-ios and Retichat-android.
+> **Status**: Stable — implemented in Retichat-ios, Retichat-android and Retichat-js. [Member statuses and keys](#member-statuses-and-keys-2026-10-06) (decided 2026-10-06) is not yet in the code.
 
 ---
 
@@ -36,7 +36,8 @@ table and transition rule are DISPLAY_NAMES.md §10.
 | 6 | 0xA5 | `GROUP_RELAY_SEEN` | `str`        | Comma-separated hashes that have **already received** this relay hop. Sent by relayer to next relayer to avoid re-delivery. |
 | 7 | 0xA6 | `GROUP_RELAY_FOR`  | `str`        | Hash of the member that **requested** the relay. Set by the relay requester and preserved through the relay chain. |
 | 8 | 0xA7 | `GROUP_RELAY_DONE` | `bool`       | Relay-complete confirmation signal. Set to `true` (msgpack `0xc3`) by relayer in the reply to requester. |
-| 9 | 0xA8 | `GROUP_MEMBER_KEYS` | `str`       | One `destination-hash:base64-public-key` entry. Every packet-safe `invite` chunk carries one member key. |
+| 9 | 0xA8 | `GROUP_MEMBER_KEYS` | `str`       | One `destination-hash:base64-public-key` entry. Every packet-safe `invite` chunk carries one member key; an `accept` or `leave` carries its sender's own. |
+| 10 | —   | `GROUP_STATUSES`   | `array` of `bin` | In `status` only: the members' own `accept`/`leave` messages as the creator received them, each a packed LXMF message. Retichat field only: it has no old top-level field. |
 
 The names below (`GROUP_ID`, `GROUP_ACTION`, ...) mean the entry, whichever
 form carries it.
@@ -79,6 +80,7 @@ Shared test vectors for both forms: `LXMF-rust/tests/retichat_field_vectors.json
 | `"leave"`    | `LEAVE`        | Leaver → accepted members | Member is voluntarily leaving. Receivers remove them. |
 | `"relay_req"`| `RELAY_REQUEST`| Sender → chosen relayer  | Requests `relayer` to forward the message to remaining members. |
 | `"relay_done"`| `RELAY_DONE`  | Relayer → requester  | Acknowledges relay completion. Also sets `GROUP_RELAY_DONE = true`. |
+| `"status"`   | `STATUS`       | Creator → a member who accepted | The other members' statuses, as their own signed messages, in answer to that member's `accept`. See [Member statuses and keys](#member-statuses-and-keys-2026-10-06). |
 | *(absent)*   | —              | Any → members        | Regular group message — fan-out to accepted members. |
 
 ---
@@ -134,19 +136,24 @@ member A               creator              member B
 
 Each accepting member sends an `accept` to **every** member in `GROUP_MEMBERS` (not just the creator). Senders track which members have accepted; messages are only fanned out to accepted members.
 
+Every `accept` carries its sender's own key (`GROUP_MEMBER_KEYS`, one entry), and the creator answers it with a `status` ([below](#member-statuses-and-keys-2026-10-06)).
+
 ### Pending and rejected invite state
 
 Receiving an invite creates a local **pending group record** containing the full
-member list. While that record exists, the client MUST process all messages for
-the group, including `accept`, `leave`, regular content, `relay_req`, and
-`relay_done`. In particular, another member's `accept` can arrive before the
-local user accepts; dropping it would leave the local membership view incomplete.
+member list. While that record exists, the client processes the group's messages
+that reach it (`accept`, `leave`, regular content, `relay_req`, `relay_done`).
+Another member's `accept` can arrive before the local user accepts. Until the
+user accepts, the privacy filter may drop it (the members pass only from the
+user's accept, see [The privacy filter](#the-privacy-filter)), and the creator's
+`status` answer to the user's own `accept` brings it back.
 
-Accepting changes the local user's member state to `accepted` but is not what
-makes the group recognizable. Rejecting/declining deletes the local group record.
-After deletion, subsequent non-`invite` messages for that group are unknown and
-MUST be ignored. A later fresh `invite` is evaluated again under the stranger
-filter rule.
+Accepting changes the local user's member state to `accepted`. Declining is
+leaving (James, 2026-10-02): it sends exactly the `leave` message, and like a
+leave it is final (James, 2026-10-01). The client remembers the group as left:
+later messages for it are ignored, a later `invite` to it is ignored, and the
+user is never offered to rejoin. Deleting a group conversation also leaves the
+group (James, 2026-10-05).
 
 ---
 
@@ -218,11 +225,114 @@ member A              other members (accepted)
 
 Recipient removes the leaver from their accepted-member list for that group. The group entry itself is only removed locally on the leaver's device.
 
+A `leave` carries its sender's own key, as an `accept` does. It is final: a
+later `accept` from the same member is ignored.
+
+---
+
+## Member statuses and keys (2026-10-06)
+
+Decided by James on 2026-10-06 for the next release of every client; not yet in
+the code. Two problems are closed: a member who accepts late never learns of the
+`accept`s that the privacy filter dropped before, and an `accept` or `leave` from
+a sender whose key the receiver never got cannot be verified, yet a `leave`
+counts as final.
+
+### The sender's key
+
+Every `accept` and `leave` (a decline is a `leave`) carries `GROUP_MEMBER_KEYS`
+with exactly one entry: the sender's own `destination-hash:base64-public-key`, in
+the form an invite chunk uses. It is bound as an invite chunk's is: the key's
+derived `lxmf.delivery` destination must equal the entry's hash, and the entry's
+hash must be the message's LXMF source.
+
+### Verifying an accept or leave
+
+An `accept` or `leave` is **verified** when its LXMF signature is valid under its
+sender's key: one the receiver already holds (from an announce or an invite
+chunk), or the one the message carries, once bound. So a receiver that never
+heard of the sender can still verify it.
+
+| The message | Counts? |
+|---|---|
+| Verified | Yes, under the group rules (only about its sender, only from a listed member, a `leave` final). |
+| Signature invalid under a held or bound key | No: ignored. |
+| Unverifiable: no key held, none carried, or the carried one does not bind | Yes until the switch (around 2026-10-26); from then on only once it can be verified (James, 2026-10-06). It is what a client from before this change sends to a receiver that never got its key. |
+
+On the phones the router checks the signature at receipt, and a message from an
+unknown source arrives unverified (`SOURCE_UNKNOWN`). The receive path in the
+app's Rust glue, which still holds the packed message, must then bind the
+carried key, remember it, validate the signature with it, and report the result
+as it reports any signature.
+
+### The creator's answer: `status`
+
+The creator (the invite's authenticated source) answers every `accept` it
+receives that carries its sender's key, so a client from before this change is
+never sent an action it does not know.
+
+- It sends one `status` to that member alone: `GROUP_ID`, `GROUP_ACTION` =
+  `"status"`, `GROUP_SENDER` = the creator, and `GROUP_STATUSES`. For every other
+  listed member (neither the creator nor the recipient) whose `accept` or `leave`
+  the creator holds, `GROUP_STATUSES` holds the newest one exactly as the creator
+  received it: the packed LXMF message (destination, source, signature, payload),
+  addressed to the creator. A member who has not answered is absent: still invited.
+- To answer, the creator keeps per group and member the packed copy of the newest
+  `accept` or `leave` that counted (verified, or until the switch unverified).
+- A `status` travels as every group envelope does (direct first, one propagated
+  copy as the fallback); one too large for a packet goes as a Resource. It is
+  sent once per `accept` received and never re-sent; a repeated `accept` is
+  answered again.
+- Only the creator answers. A creator who has left answers nothing.
+
+### Receiving a `status`
+
+A `status` counts only from the group's creator (its authenticated source must be
+the invite's source) and only in a group the user has accepted. Each element is
+checked on its own as if it had arrived directly: it must unpack as an LXMF
+message whose source is a listed member, about this `GROUP_ID`, with the action
+`accept` or `leave`, and it must be verified as above, with the key it carries or
+one the receiver holds. An element that fails is skipped, so the creator cannot
+forge anyone's status: it can only pass on what the members signed. An element
+that passes counts under the same rules as the message arriving directly, so
+order does not matter and a `leave` stays final. Its destination is the creator,
+not the receiver: it is the member's own statement to the creator.
+
+### The privacy filter
+
+With the creator's answer covering what a member missed, every client lets a
+group's listed members through the privacy filter from the user's `accept` (or
+from creating the group), not from the invite's arrival. The phones let them
+through at the invite's arrival until this change, so that earlier `accept`s were
+not lost. Members pass by association: they are never added as contacts (James,
+2026-10-02).
+
+### Mixed versions
+
+- A client from before this change sends `accept` and `leave` without a key and
+  never answers with a `status`. Its messages count unverified until the switch.
+- Until the switch the sender's key travels in the old top-level field `0xA8` on
+  an `accept`/`leave`, as every group entry does. Released builds read
+  `GROUP_MEMBER_KEYS` only in an `invite` (checked 2026-10-06: Android and iOS
+  `handleGroupInvite`, the web's `invite` case), so they ignore it there.
+- The web holds an unverifiable `accept`/`leave` until its sender's key arrives
+  (`_holdGroupStatusChange`). Until the switch it counts it instead, as the
+  phones do; from the switch it holds it again, and it counts once verified.
+- `GROUP_STATUSES` exists only as key 10 of the Retichat field, which released
+  readers skip (unknown keys inside `0xD1` are ignored).
+
 ---
 
 ## Stranger-filter rule
 
-Incoming invites from unknown senders (no prior contact) are **silently dropped** by default. The user must have an existing contact record for the inviter, or the invite UI must present an "Accept/Decline" prompt with a trust indicator.
+With the privacy filter on, an `invite` counts only from an allowlisted inviter
+and is otherwise ignored; with it off, the user is shown the invite and decides
+(the web's filter is off by default, the phones' on). Membership is the creator's
+list, fixed: nothing ever adds a member. `accept` and `leave` count only from a
+listed member and only about that member; a `relay_req` only from an accepted
+member, in a group the user joined (James, 2026-10-01). From
+the user's `accept` the members pass the filter by association (see
+[The privacy filter](#the-privacy-filter)).
 
 ---
 
