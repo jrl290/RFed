@@ -3,7 +3,7 @@
 # Group Chat Protocol
 
 > **Scope**: LXMF extension fields used by Retichat for serverless peer-to-peer group chat.  
-> **Status**: Stable — implemented in Retichat-ios, Retichat-android and Retichat-js. [Member statuses and keys](#member-statuses-and-keys-2026-10-06) (decided 2026-10-06) is not yet in the code.
+> **Status**: Stable — implemented in Retichat-ios, Retichat-android and Retichat-js. [Member statuses and keys](#member-statuses-and-keys-2026-10-06) (decided 2026-10-06) is not yet in the code. [Distro holders](#distro-holders-2026-10-10) (decided 2026-10-10) is not yet in the code.
 
 ---
 
@@ -153,7 +153,10 @@ leaving (James, 2026-10-02): it sends exactly the `leave` message, and like a
 leave it is final (James, 2026-10-01). The client remembers the group as left:
 later messages for it are ignored, a later `invite` to it is ignored, and the
 user is never offered to rejoin. Deleting a group conversation also leaves the
-group (James, 2026-10-05).
+group (James, 2026-10-05). In a group where the user is listed as their distro
+D, a decline, leave or delete on any one of the user's devices is the user's on
+all of them: it is final at every member and, through the group sync, on every
+device of D (James, 2026-10-10; [Distro holders](#distro-holders-2026-10-10)).
 
 ---
 
@@ -186,6 +189,12 @@ arrival order. A direct proof received before Timer P suppresses the fallback.
 
 If direct delivery later reaches its terminal failure state, the sender may
 escalate to a relay request according to the flow below.
+
+A recipient whose address is a distro (its announce carries `SF_RFED_DISTRO`,
+RFed-rust SPEC.md §17.10) is the exception: no device answers a direct link to
+a distro, so the sender submits the propagated copy at once and makes no direct
+attempt, as for a direct message to it (James, 2026-10-10; [Distro
+holders](#distro-holders-2026-10-10)).
 
 ---
 
@@ -223,10 +232,12 @@ member A              other members (accepted)
    │  GROUP_SENDER: A     │
 ```
 
-Recipient removes the leaver from their accepted-member list for that group. The group entry itself is only removed locally on the leaver's device.
+Recipient removes the leaver from their accepted-member list for that group. The group entry itself is closed only by the leaver: on the leaver's device, and, when the leaver is listed as their distro D, on every device of D, each applying the group sync of the leave as its own leave ([Distro holders](#distro-holders-2026-10-10)).
 
 A `leave` carries its sender's own key, as an `accept` does. It is final: a
-later `accept` from the same member is ignored.
+later `accept` from the same member is ignored. For a member listed as a distro
+D, every device of D signs as D, so a `leave` from any one of them is final for
+D, and an `accept` from another of them afterwards is ignored too.
 
 ---
 
@@ -269,7 +280,10 @@ as it reports any signature.
 
 The creator (the invite's authenticated source) answers every `accept` it
 receives that carries its sender's key, so a client from before this change is
-never sent an action it does not know.
+never sent an action it does not know. When the creator is a distro D, "the
+creator" is each device of D that holds the group: every one of them receives
+the `accept` through D and answers it (James, 2026-10-10;
+[Distro holders](#distro-holders-2026-10-10)).
 
 - It sends one `status` to that member alone: `GROUP_ID`, `GROUP_ACTION` =
   `"status"`, `GROUP_SENDER` = the creator, and `GROUP_STATUSES`. For every other
@@ -277,13 +291,21 @@ never sent an action it does not know.
   the creator holds, `GROUP_STATUSES` holds the newest one exactly as the creator
   received it: the packed LXMF message (destination, source, signature, payload),
   addressed to the creator. A member who has not answered is absent: still invited.
+  For a distro creator, "the creator" in that list is D, whichever of its devices
+  answers, and each device answers from the copies it holds itself.
 - To answer, the creator keeps per group and member the packed copy of the newest
   `accept` or `leave` that counted (verified, or until the switch unverified).
+  Each device of a distro creator keeps its own copies, from the `accept`s and
+  `leave`s that reach it through D.
 - A `status` travels as every group envelope does (direct first, one propagated
-  copy as the fallback); one too large for a packet goes as a Resource. It is
-  sent once per `accept` received and never re-sent; a repeated `accept` is
-  answered again.
-- Only the creator answers. A creator who has left answers nothing.
+  copy as the fallback; at once by propagation to a member that is a distro); one
+  too large for a packet goes as a Resource. It is sent once per `accept` received
+  and never re-sent; a repeated `accept` is answered again.
+- Only the creator answers: when the creator is a distro D, any device of D that
+  holds the group answers, so a member may receive one `status` per such device.
+  That is harmless: each element is checked on its own ([below](#receiving-a-status)),
+  so a repeated element changes nothing. A creator who has left answers nothing,
+  and no device of D that has applied D's `leave` answers.
 
 ### Receiving a `status`
 
@@ -332,7 +354,111 @@ list, fixed: nothing ever adds a member. `accept` and `leave` count only from a
 listed member and only about that member; a `relay_req` only from an accepted
 member, in a group the user joined (James, 2026-10-01). From
 the user's `accept` the members pass the filter by association (see
-[The privacy filter](#the-privacy-filter)).
+[The privacy filter](#the-privacy-filter)). The rule is the same for a message
+that reaches the user through their distro D: an `invite` to D counts only from
+an inviter allowlisted on the receiving device, and the packet's own source
+decides every other rule ([Distro holders](#distro-holders-2026-10-10)).
+
+---
+
+## Distro holders (2026-10-10)
+
+Decided by James on 2026-10-10; not yet in the code. A user who holds a distro
+identity D (RFed-rust SPEC.md §17) is known to others as D: direct messages go
+out as D and the user's address shows D, so the groups other people make with
+the user list D. This section says how such a user takes part in groups. The
+wire is unchanged: to every other member, D is an ordinary member address. The
+full contract for the user's own devices is RFed-rust SPEC.md §17.14; the design,
+with every client's changes, is [GROUPS-DISTRO-DESIGN.md](../GROUPS-DISTRO-DESIGN.md).
+
+### Which address the user is
+
+The user acts in each group as the address the creator's fixed list names
+(membership is fixed, so it cannot be anything else):
+
+| The list names | The user acts as |
+|---|---|
+| D (the distro the device holds now) | D, on every device of D |
+| the device, not D | the device, on that device only, as before |
+| both the device and D | D; the device entry is the user too |
+| neither | nobody: the invite is not for this user and is ignored |
+
+- A group created on a device that holds D is created as D: the creator's own
+  list entry is D, the recorded creator is D, and the invite chunks are signed
+  by D, with D's own key in D's chunk.
+- Groups that already list a device address stay on that device. Nothing is
+  migrated.
+- A device that no longer holds the D a group lists cannot act in that group:
+  it says so to the user and never sends from the device address instead.
+
+### Sending as D
+
+In a group where the user is D, every envelope (`invite`, `accept`, `leave`,
+regular messages, `status`) goes out with LXMF source D, signed by D's key, with
+`GROUP_SENDER` = D; an `accept` or `leave` carries `D:base64(D's public key)` as
+its sender's key, which binds on every receiver because D's key produces D. The
+display name in key 0 of `0xD1` is decided under D (LXMF-rust/DISPLAY_NAMES.md
+§4.1). An envelope to a member that is a distro goes by propagation at once.
+
+### Who is "me"
+
+In a group where the user is D, the user's own addresses are D, the device, and
+the device addresses of the user's other devices that this device knows. None
+of them is ever sent to, allowlisted or shown as another member; the user's own
+`invite` handling adds the user only when the list names them. In a group that
+lists only device addresses, only the device is "me", as before.
+
+### Messages that reach the user through D
+
+Every device of D receives what is sent to D through RFed's distro fan-out. A
+message there that carries group entries is a group message, handled exactly as
+one that reached the device directly: the same [stranger-filter
+rule](#stranger-filter-rule) on the packet's own source (an `invite` only from
+an inviter allowlisted on that device, with the filter on), the same group rules,
+deduplicated by its LXMF message hash, and never shown as a direct message or
+kept as a contact. A message for a group the device has not joined yet, which
+the rules would drop only for that reason, waits until the group is joined there.
+
+### The user's own actions reach the user's other devices
+
+Group sends never go to oneself, so the user's other devices would never learn
+what the user did on one of them. The device that acts therefore sends its own
+devices a group sync (RFed-rust SPEC.md §17.14, `rfed.distro.group`), signed as
+D: when the user creates a group, accepts an invite, declines, leaves or deletes
+a group, and for each post, a copy of its text (attachments are not copied). A
+device accepts a sync only when its source is D and its signature is valid under
+D's key.
+
+- A decline, leave or delete on one device closes the group on all of them, for
+  good: no later accept, from any device, reopens it, and no device offers to
+  rejoin. The confirmation the user sees says so ("on all your devices").
+- An accept on one device makes the group joined on all of them, including a
+  device that had not received the invite.
+- A group created on one device is held on all of them, with D as its creator.
+- The user's posts from one device show on the others as the user's own.
+
+### Which device answers an `accept`
+
+When the creator is D, each device of D that holds the group answers each
+`accept` it receives that carries its sender's key ([The creator's
+answer](#the-creators-answer-status)).
+
+### Relays
+
+A `relay_req` that reaches the user through D is not acted on by any of the
+user's devices: every one of them would relay, and the relayed message would
+arrive once per device. No Retichat client sends `relay_req` (2026-10-10).
+
+### Mixed versions
+
+- A device of the user from before this section shows the group messages that
+  reach it through D as it did before (a placeholder or a blank direct message),
+  ignores the group sync, and acts in groups as its device address, which a
+  group that lists D does not count.
+- Another user's client sees D as an ordinary listed member. One that never
+  heard D's announce reaches D by propagation after its direct attempt fails.
+- A contact who allowlisted only the user's device address ignores invites from
+  D, as it ignores the user's direct messages from D.
 
 ---
 
