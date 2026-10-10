@@ -581,7 +581,10 @@ counts them by reason, an invalid stamp or too short to be an LXMF message
 refuses before the stamp), and names the first four of each by transient id
 (`[lxmf.prop] N message(s) from <origin> dropped, after the link proved the
 upload: K with an invalid stamp (cost C required): <ids>; S too short to be
-an LXMF message …`).
+an LXMF message …`). A claim naming a dropped message is never verified: the
+upload's claims summary counts it as `not checked`, apart from `unmatched`
+(RFed SPEC §17.13), so a batch of N such messages with N claims writes three
+lines, that WARNING, the summary and the usual `processed` line.
 
 ---
 
