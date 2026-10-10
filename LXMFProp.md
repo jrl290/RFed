@@ -574,9 +574,14 @@ alone and stores the upload as an ordinary one. RFed reads the element only
 from a client's batch; peers never send or forward it. Note: RFed's link
 stack proves a client's DATA packet before its stamps are validated
 (Reticulum-rust `link.rs`), unlike LXMF, which proves only when every stamp
-validates. The departure is tracked, not fixed (James, 2026-10-10); a client's
-message RFed drops for its stamp is logged as a WARNING naming its transient
-id (`[lxmf.prop] N message(s) from <origin> dropped for an invalid stamp …`).
+validates. The departure is tracked, not fixed (James, 2026-10-10); the
+messages of a client's batch that RFed drops are logged in one WARNING that
+counts them by reason, an invalid stamp or too short to be an LXMF message
+(`LXMF_OVERHEAD + STAMP_SIZE` = 144 bytes or fewer, which `validate_pn_stamp`
+refuses before the stamp), and names the first four of each by transient id
+(`[lxmf.prop] N message(s) from <origin> dropped, after the link proved the
+upload: K with an invalid stamp (cost C required): <ids>; S too short to be
+an LXMF message …`).
 
 ---
 
