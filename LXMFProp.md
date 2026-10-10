@@ -560,6 +560,24 @@ the messagestore, so `/get` never returns them. A distro blob pushed on this
 stream and never proved goes to the distro deferred queue, and the device
 collects it with `/distro/pull` (RFed SPEC §17.3).
 
+### 10.5 Distro sync proof on the client upload — RFed alteration
+
+RFed accepts a third element on a client's propagation upload:
+`[timebase, [lxmf_data, ...], {"rfed.distro.sync": [claim, ...]}]`, with
+`claim = [bin16 id, bin64 distro_pubkey, bin64 sig]` (RFed SPEC §17.13).
+Canon LXMF reads only `data[0]` and `data[1]` of a packet upload
+(`LXMRouter.propagation_packet`) and ignores a Resource whose envelope is not
+exactly two elements (`propagation_resource_concluded`), so a client MUST
+send the third element only to an RFed (§17.13: the `lxmf.propagation` of the
+RFed it registered its distro with). An RFed before §17.13 reads `data[1]`
+alone and stores the upload as an ordinary one. RFed reads the element only
+from a client's batch; peers never send or forward it. Note: RFed's link
+stack proves a client's DATA packet before its stamps are validated
+(Reticulum-rust `link.rs`), unlike LXMF, which proves only when every stamp
+validates. The departure is tracked, not fixed (James, 2026-10-10); a client's
+message RFed drops for its stamp is logged as a WARNING naming its transient
+id (`[lxmf.prop] N message(s) from <origin> dropped for an invalid stamp …`).
+
 ---
 
 ## 11. Quick reference — request paths & payloads
@@ -571,8 +589,8 @@ collects it with `/distro/pull` (RFed SPEC §17.3).
 | `/pn/peer/sync`       | control → PN    | (administrative)                                                  | (administrative)                                                            |
 | `/pn/peer/unpeer`     | control → PN    | (administrative)                                                  | (administrative)                                                            |
 | `/rfed/propagation/stream/open` | client → `rfed.propagation.stream` | `[delivery_hash, pubkey, sig]`                                           | `[ok, reason_or_nil]`                                                       |
-| (link DATA packet)    | client → PN     | `msgpack([timebase, [lxmf_data, ...]])`                           | RNS proof on success, `msgpack([ERROR_INVALID_STAMP])` then teardown on failure. |
-| (link Resource)       | client/peer → PN| `msgpack([timebase, [lxmf_data, ...]])`                           | None (stored after `propagation_resource_concluded`).                       |
+| (link DATA packet)    | client → PN     | `msgpack([timebase, [lxmf_data, ...]])`; to an RFed also `msgpack([timebase, [lxmf_data, ...], {"rfed.distro.sync": [claim, ...]}])` (§10.5) | RNS proof on success, `msgpack([ERROR_INVALID_STAMP])` then teardown on failure. |
+| (link Resource)       | client/peer → PN| `msgpack([timebase, [lxmf_data, ...]])`; to an RFed also `msgpack([timebase, [lxmf_data, ...], {"rfed.distro.sync": [claim, ...]}])` (§10.5) | None (stored after `propagation_resource_concluded`).                       |
 
 | Constant                  | Value | Source                          |
 |---------------------------|-------|---------------------------------|
