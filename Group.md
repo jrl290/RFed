@@ -359,6 +359,15 @@ that reaches the user through their distro D: an `invite` to D counts only from
 an inviter allowlisted on the receiving device, and the packet's own source
 decides every other rule ([Distro holders](#distro-holders-2026-10-10)).
 
+Two rules apply to every group message on every path (2026-10-10, with
+[Distro holders](#distro-holders-2026-10-10)):
+- A message whose LXMF signature is invalid is dropped, whatever its action. A
+  regular message whose sender's key is not held (unverified, source unknown)
+  keeps the rule above.
+- A message that names one of the user's own addresses as its `GROUP_SENDER`
+  while its packet source is not one of them is dropped. It is never shown as
+  the user's own.
+
 ---
 
 ## Distro holders (2026-10-10)
@@ -380,16 +389,20 @@ The user acts in each group as the address the creator's fixed list names
 |---|---|
 | D (the distro the device holds now) | D, on every device of D |
 | the device, not D | the device, on that device only, as before |
-| both the device and D | D; the device entry is the user too |
+| both the device and D | D for a group admitted after this section; the device for a group the device already held before it (nothing is migrated). The other entry is the user too |
 | neither | nobody: the invite is not for this user and is ignored |
 
 - A group created on a device that holds D is created as D: the creator's own
   list entry is D, the recorded creator is D, and the invite chunks are signed
   by D, with D's own key in D's chunk.
-- Groups that already list a device address stay on that device. Nothing is
-  migrated.
-- A device that no longer holds the D a group lists cannot act in that group:
-  it says so to the user and never sends from the device address instead.
+- Groups that already list a device address stay on that device, including
+  one that lists D as well. Nothing is migrated.
+- Whether the user has joined is read from the entry the user acts as, never
+  from any other entry of the user's.
+- A device that no longer holds the D a group lists, or has not loaded it yet,
+  cannot act in that group: it says so to the user and never sends from the
+  device address, or as another distro, instead. It can still delete the
+  group from that device alone, which sends nothing.
 
 ### Sending as D
 
@@ -402,11 +415,26 @@ display name in key 0 of `0xD1` is decided under D (LXMF-rust/DISPLAY_NAMES.md
 
 ### Who is "me"
 
-In a group where the user is D, the user's own addresses are D, the device, and
-the device addresses of the user's other devices that this device knows. None
-of them is ever sent to, allowlisted or shown as another member; the user's own
+In a group whose list names D (the distro the device holds, or the one the
+group was joined as), the user's own addresses are D, the device, and the
+device addresses of the user's other devices that this device knows. None of
+them is ever sent to, allowlisted or shown as another member; the user's own
 `invite` handling adds the user only when the list names them. In a group that
 lists only device addresses, only the device is "me", as before.
+
+Whether a message is the user's own is decided by its packet source, never by
+`GROUP_SENDER` alone:
+
+- A group message that names one of the user's own addresses as its sender
+  while its packet source is not one of them is never the user's own. It is
+  dropped, on every path and in every group. Otherwise any member could make a
+  post appear as the user's on every device.
+- One whose packet source is D is the user's own echo, and is dropped.
+- One whose packet source is another of the user's devices, validly signed, is
+  that device acting as its own listed entry (a device from before this
+  section). Its post shows as the user's own.
+- The user's own posts otherwise appear on a device only from that device's
+  own send or from the group sync.
 
 ### Messages that reach the user through D
 
@@ -415,9 +443,22 @@ message there that carries group entries is a group message, handled exactly as
 one that reached the device directly: the same [stranger-filter
 rule](#stranger-filter-rule) on the packet's own source (an `invite` only from
 an inviter allowlisted on that device, with the filter on), the same group rules,
-deduplicated by its LXMF message hash, and never shown as a direct message or
-kept as a contact. A message for a group the device has not joined yet, which
-the rules would drop only for that reason, waits until the group is joined there.
+deduplicated by its LXMF message hash. It is never shown as a direct message,
+never makes a visible or allowlisted contact and never posts a direct-message
+notification. Its sender gets only the hidden row a group message on the direct
+path makes, which holds the sender's display name.
+
+On every path, a group message whose signature is invalid is dropped. It is not
+shown as the member it claims to come from.
+
+A message for a group the device has not joined yet waits until the group is
+joined there, but only when not being joined is the only reason the rules would
+drop it. It must be signed validly (proven, when the device does not hold the
+group at all), from a listed member when the group is pending there, and not
+from one of the user's own addresses. The device never keeps traffic for a group
+whose invite its own privacy filter dropped. The waiting messages are bounded
+by count and size, per group and per sender, and are never counted as seen
+until they are applied.
 
 ### The user's own actions reach the user's other devices
 
@@ -429,13 +470,28 @@ a group, and for each post, a copy of its text (attachments are not copied). A
 device accepts a sync only when its source is D and its signature is valid under
 D's key.
 
-- A decline, leave or delete on one device closes the group on all of them, for
-  good: no later accept, from any device, reopens it, and no device offers to
-  rejoin. The confirmation the user sees says so ("on all your devices").
+- A decline, leave or delete on one device is final for the user: no later
+  accept, from any device, reopens it, and no device offers to rejoin. Each
+  device that receives the sync closes the group as its own leave would, which
+  removes the conversation there, as a leave removes it on the device that
+  acts. The confirmation the user sees says so ("on all your devices").
 - An accept on one device makes the group joined on all of them, including a
-  device that had not received the invite.
-- A group created on one device is held on all of them, with D as its creator.
-- The user's posts from one device show on the others as the user's own.
+  device that had not received the invite. The members then pass that
+  device's privacy filter, as an accept or a create on it would let them pass.
+- A group created on one device is held on all of them, with D as its creator,
+  and its members pass each device's privacy filter.
+- The user's own sync outranks anyone else's invite for the same group id. A
+  device holding a pending invite for that id from someone else, which a
+  co-member can send, discards it without sending anything and takes the group
+  from the sync. Only an accept whose group matches the pending invite joins
+  that invite.
+- The user's posts from one device show on the others as the user's own, once
+  the post has been sent.
+- Every sync also lists the groups D left most recently. A device that missed
+  a leave sync (it was offline longer than RFed keeps messages, or its queue
+  at RFed overflowed, which anyone who can send to D can cause) closes those
+  groups when the next sync arrives. A device that missed a create or accept
+  sync, and gets no later message about that group, does not learn it.
 
 ### Which device answers an `accept`
 
@@ -451,10 +507,16 @@ arrive once per device. No Retichat client sends `relay_req` (2026-10-10).
 
 ### Mixed versions
 
-- A device of the user from before this section shows the group messages that
-  reach it through D as it did before (a placeholder or a blank direct message),
-  ignores the group sync, and acts in groups as its device address, which a
-  group that lists D does not count.
+- A device of the user from before this section ignores the group sync and acts
+  in groups as its device address, which a group that lists D does not count.
+  It files every group message that reaches it through D as a direct message.
+  Once any updated device of the user accepts or creates a group as D, D is an
+  accepted member, so members send their posts to D and the creator answers D
+  with a `status`. On a device from before this section, each member's post
+  then shows as a readable direct message in the poster's 1:1 chat, with a
+  notification, and a reply typed there goes to the poster alone. Other group
+  messages show as a placeholder or a blank direct message, as invites did
+  before. The user should update every device before using groups as D.
 - Another user's client sees D as an ordinary listed member. One that never
   heard D's announce reaches D by propagation after its direct attempt fails.
 - A contact who allowlisted only the user's device address ignores invites from
