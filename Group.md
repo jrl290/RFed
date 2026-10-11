@@ -399,10 +399,16 @@ The user acts in each group as the address the creator's fixed list names
   one that lists D as well. Nothing is migrated.
 - Whether the user has joined is read from the entry the user acts as, never
   from any other entry of the user's.
-- A device that no longer holds the D a group lists, or has not loaded it yet,
-  cannot act in that group: it says so to the user and never sends from the
-  device address, or as another distro, instead. It can still delete the
-  group from that device alone, which sends nothing.
+- Nothing is ever sent from the device address, or as another distro, instead
+  of D. While the app is starting and D is not usable yet, a post waits as a
+  direct message waits at start-up (sent when the start finishes, failed if D
+  cannot sign it then), and the membership actions are not offered until the
+  start finishes; nothing is shown about it (James, 2026-10-11).
+- A device that no longer holds the D a group lists cannot act in that group:
+  it shows that the group uses that distro address, which is no longer on
+  this device, and offers only to delete the group from that device alone,
+  which sends nothing (RFed-rust SPEC.md §17.14; GROUPS-DISTRO-DESIGN.md §8.7
+  has the text).
 
 ### Sending as D
 
