@@ -60,10 +60,11 @@ up, and Retichat keeps one field number instead of ten.
   `GROUP_ENTRIES_IN_RETICHAT_FIELD = false` (Rust, Kotlin, JS;
   `groupEntriesInRetichatField` in Swift). Both send forms are implemented and
   tested.
-- **The switch, around 2026-10-26** (with the proof re-enable), once most
-  devices run a build that reads both: the constant becomes `true` in every
-  client, and group entries go only into the Retichat field. Readers keep
-  accepting `0xA0`–`0xA8` until a later release removes them.
+- **The switch** has no date (James, 2026-10-12: both forms stay supported
+  until he decides to clean that code up). When it comes, the constant
+  becomes `true` in every client, and group entries go only into the
+  Retichat field. Readers keep accepting `0xA0`–`0xA8` until a later release
+  removes them.
 
 Shared test vectors for both forms: `LXMF-rust/tests/retichat_field_vectors.json`.
 
@@ -268,7 +269,7 @@ heard of the sender can still verify it.
 |---|---|
 | Verified | Yes, under the group rules (only about its sender, only from a listed member, a `leave` final). |
 | Signature invalid under a held or bound key | No: ignored. |
-| Unverifiable: no key held, none carried, or the carried one does not bind | Yes until the switch (around 2026-10-26); from then on only once it can be verified (James, 2026-10-06). It is what a client from before this change sends to a receiver that never got its key. |
+| Unverifiable: no key held, none carried, or the carried one does not bind | Yes until the switch (no date: James, 2026-10-12); from then on only once it can be verified (James, 2026-10-06). It is what a client from before this change sends to a receiver that never got its key. |
 
 On the phones the router checks the signature at receipt, and a message from an
 unknown source arrives unverified (`SOURCE_UNKNOWN`). The receive path in the
