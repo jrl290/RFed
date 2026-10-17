@@ -38,6 +38,7 @@ table and transition rule are DISPLAY_NAMES.md §10.
 | 8 | 0xA7 | `GROUP_RELAY_DONE` | `bool`       | Relay-complete confirmation signal. Set to `true` (msgpack `0xc3`) by relayer in the reply to requester. |
 | 9 | 0xA8 | `GROUP_MEMBER_KEYS` | `str`       | One `destination-hash:base64-public-key` entry. Every packet-safe `invite` chunk carries one member key; an `accept` or `leave` carries its sender's own. |
 | 10 | —   | `GROUP_STATUSES`   | `array` of `bin` | In `status` only: the members' own `accept`/`leave` messages as the creator received them, each a packed LXMF message. Retichat field only: it has no old top-level field. |
+| 11 | —   | `GROUP_POST_ID`    | `str`        | 32-hex-char (16-byte) random id of a post, chosen by its author and the same on every copy of it, relays included. Reactions name a post by it ([Reactions](#reactions-2026-10-17)). Retichat field only. Absent from posts of clients older than 2026-10-17. |
 
 The names below (`GROUP_ID`, `GROUP_ACTION`, ...) mean the entry, whichever
 form carries it.
@@ -174,6 +175,28 @@ member A              member B               member C
 ```
 
 No `GROUP_ACTION` field. Each member fans out to all members from whom they have received an `accept`.
+Every copy of one post carries the same `GROUP_POST_ID`.
+
+### Reactions (2026-10-17)
+
+A reaction to a post is a message like a post, with no `GROUP_ACTION`, an
+empty title and content, and upstream LXMF's `FIELD_REACTION` (`0x40`):
+
+```
+fields[0x40] = { 0x00: <the post's GROUP_POST_ID as 16 raw bytes>,
+                 0x01: <the reaction, UTF-8, at most 64 bytes; empty = taken back> }
+```
+
+Outside a group, `0x00` holds the target's 32-byte LXMF hash. In a group the
+copies of a post have different hashes, so it holds the post id. A reaction
+is fanned out, relayed and attributed exactly as a post: the reactor is
+`GROUP_SENDER` when relayed, otherwise the source, under the same member
+rules. A receiver applies it to the post with that id in that group: each
+member has at most one reaction per post, a newer one (by LXMF timestamp)
+replaces it, and an empty one removes it. It stores no message and raises no
+notification. A reaction to a post it does not hold is dropped with a log
+line. Posts without a `GROUP_POST_ID` take no reactions. Design and the
+older clients' behaviour: REACTIONS-DESIGN.md (workspace root).
 
 ### Direct-to-propagated fallback
 
@@ -217,6 +240,9 @@ sender A              relayer B              target C
    │  GROUP_ACTION: relay_done                 │
    │  GROUP_RELAY_DONE: true                   │
 ```
+
+A relay request and every relayed copy carry the original's `GROUP_POST_ID`
+and `0x40` field, unchanged, when it has them.
 
 `GROUP_RELAY_SEEN` accumulates to prevent duplicate delivery as the relay chain grows. Each relayer adds its own hash and the hashes of new targets before forwarding to a sub-relayer.
 
@@ -494,6 +520,9 @@ D's key.
   that invite.
 - The user's posts from one device show on the others as the user's own, once
   the post has been sent.
+- The user's reactions (2026-10-17) reach the other devices the same way, as
+  a `react` sync naming the post id; a post's sync carries its post id, so
+  the other devices can match reactions to the user's own posts.
 - Every sync also lists the groups D left most recently. A device that missed
   a leave sync (it was offline longer than RFed keeps messages, or its queue
   at RFed overflowed, which anyone who can send to D can cause) closes those
