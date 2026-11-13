@@ -3,7 +3,7 @@
 # RFed Link Protocol — `rfed.link`
 
 > **Scope**: The single bidirectional endpoint that carries every RFed operation, and the operations of the node's LXMF propagation node — the `rfed.link` Reticulum destination. A client holds one link to a node.
-> **Status**: Server implemented in RFed-rust. Retichat-js has migrated its control requests and pushes (b589e4c, 2026-09-22) and publishes with the `/channel/publish` request (df2e627, 2026-10-01). Retichat-ios and Retichat-android have not migrated: they publish as a DATA packet to the legacy coarse `rfed.channel` destination, which the node keeps ingesting as a publish, and subscribe, pull and stream on the legacy channel destinations. Every legacy destination below still runs unchanged. The LXMF propagation paths ([LXMF propagation on `rfed.link`](#lxmf-propagation-on-rfedlink): `/propagation/upload`, `/propagation/get`, `/propagation/offer`) are specified as of 2026-11-13 and not yet implemented in RFed-rust or any client.
+> **Status**: Server implemented in RFed-rust. Retichat-js has migrated its control requests and pushes (b589e4c, 2026-09-22) and publishes with the `/channel/publish` request (df2e627, 2026-10-01). Retichat-ios and Retichat-android have not migrated: they publish as a DATA packet to the legacy coarse `rfed.channel` destination, which the node keeps ingesting as a publish, and subscribe, pull and stream on the legacy channel destinations. Every legacy destination below still runs unchanged. The LXMF propagation paths ([LXMF propagation on `rfed.link`](#lxmf-propagation-on-rfedlink): `/propagation/upload`, `/propagation/get`, `/propagation/offer`), the announce's `channel_stamp_cost` / `propagation_stamp_cost` / `propagation_transfer_limit_kb`, and the deprecation of bare packets and Resources as channel posts are specified as of 2026-11-13 and not yet implemented in RFed-rust or any client.
 
 ---
 
@@ -51,11 +51,15 @@ second link, to the node's `lxmf.propagation` destination. Now a client holds
 The hash is derived exactly like every other rfed destination:
 `Destination::hash(node_identity_hash, "rfed", ["link"])`. It is announced on
 the same 15-minute service refresh as the other service destinations, and its
-announce carries the node app_data (`[node_name, stamp_cost, version]`,
-RFed-rust SPEC §12; `node_name` is the operator's configured node name, not a
-person's) so a client
-that has learned **only** `rfed.link` still gets the stamp policy it needs
-before its first publish.
+announce carries the node app_data (`[node_name, channel_stamp_cost, version,
+propagation_stamp_cost, propagation_transfer_limit_kb]`, RFed-rust SPEC §12;
+`node_name` is the operator's configured node name, not a person's) so a
+client that has learned **only** `rfed.link` still gets the stamp policy it
+needs before its first publish, and the propagation stamp cost and
+per-message limit it needs before its first upload. `channel_stamp_cost` was
+named `stamp_cost`; the old name is deprecated, and its value and position
+are unchanged. The two propagation fields are appended (2026-11-13) and absent
+from older nodes, whose `lxmf.propagation` announce carries them instead.
 
 ---
 
@@ -187,17 +191,20 @@ RNS stack's job, not the client's: Python RNS does it, Reticulum-rust does it
 from `7cb0517`, and a client on a stack that does not must treat that as a
 defect in the stack.
 
-A *bare* Resource on `rfed.link` — not flagged as a request — is also accepted
-(`ACCEPT_APP`) and ingested exactly as on `rfed.channel.publish`. It is correct
-but gets no accept/reject answer, so prefer the request. An LXMF propagation
-upload, or a peer's bulk transfer, is never a bare Resource on `rfed.link`: it
-would be taken for a channel publish. It is the `/propagation/upload` request.
+**Everything on `rfed.link` is named by its path.** A channel post is the
+`/channel/publish` request, and anything else a client sends — subscribe,
+notify registration, distro, pull, an LXMF propagation upload — is a request
+on its own path. There is no in-band opcode; the path is the only thing that
+names the operation.
 
-**Bare DATA on `rfed.link` means publish.** A link carries one packet callback,
-and on `rfed.link` it is the channel ingest. Anything that is not a publish —
-subscribe, notify registration, distro, pull, an LXMF propagation upload — MUST
-be sent as a request on its path. There is no in-band opcode; the path is the
-only thing that names the operation.
+**Bare packets and Resources are deprecated** (2026-11-13). A link carries one
+packet callback, and on `rfed.link` it is the channel ingest: a node still
+takes a bare DATA packet, or a bare Resource (not flagged as a request,
+`ACCEPT_APP`), as a channel publish, exactly as on `rfed.channel.publish` and
+with no accept/reject answer, for clients that still send one. A client MUST
+NOT send one. Since a bare packet or Resource can only be a channel post, an
+LXMF propagation upload or a peer's bulk transfer sent bare would be taken
+for one: it is the `/propagation/upload` request.
 
 ### LXMF propagation on `rfed.link`
 
@@ -260,12 +267,17 @@ with an error packet and tears the link down, `rfed.link` answers the request
 and keeps the link: tearing it down would end every binding and push the
 client holds on it.
 
-**Parameters still come from the `lxmf.propagation` announce.** The
-propagation stamp cost and the per-transfer and per-sync limits are in that
-announce's app_data ([LXMFProp.md §2.2](LXMFProp.md#22-propagation-announce-lxmfpropagation)).
-The `stamp_cost` in `rfed.link`'s own announce is the channel publish cost, a
-different number. A client that holds only `rfed.link` still reads the
-`lxmf.propagation` announce: it needs the announce, not a link.
+**The parameters are in `rfed.link`'s announce.** `propagation_stamp_cost`
+and `propagation_transfer_limit_kb` follow the channel cost in the node
+app_data ([Reticulum Destination](#reticulum-destination), RFed-rust SPEC
+§12): the same values as in the `lxmf.propagation` announce, so a client that
+holds only `rfed.link` needs no other announce. A node that announces only the
+first three elements (any RFed before 2026-11-13) has them in its
+`lxmf.propagation` announce ([LXMFProp.md §2.2](LXMFProp.md#22-propagation-announce-lxmfpropagation)),
+and the client reads them there. The per-sync limit, which bounds a peer's
+bulk transfer, stays in the `lxmf.propagation` announce only: a client's
+upload is one message when it needs a Resource, so the per-message limit is
+the one a client needs.
 
 **Why `/propagation/...` and not `/get` and `/offer`.** The names follow this
 spec's rule (the `lxmf.propagation` aspect chain), beside the existing
@@ -435,8 +447,10 @@ A client migrates when it can, in this order:
    `/channel/stream/open` and/or `/propagation/stream/open` on it.
 4. Stop establishing the per-aspect links.
 5. Upload with `/propagation/upload` and sync with `/propagation/get` on the
-   same link, and stop establishing a link to `lxmf.propagation`. The client
-   still reads the `lxmf.propagation` announce for the stamp cost and limits.
+   same link, and stop establishing a link to `lxmf.propagation`. The stamp
+   cost and per-message limit come from `rfed.link`'s announce, or, from a
+   node that does not send them, from its `lxmf.propagation` announce.
+6. Post with `/channel/publish`, never a bare packet or Resource on the link.
 
 Steps 1–2 are useful on their own: a client that never does step 3 still keeps
 its existing `rfed.delivery` inbox and loses nothing.

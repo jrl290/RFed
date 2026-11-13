@@ -597,9 +597,12 @@ transfer) as a request, `/propagation/get` is `/get` (§5.3), and
 `/propagation/offer` is `/offer` (§6.2). Payloads are the same. What differs:
 an upload is answered (`true`, or a one-element array holding an
 `LXMPeer.ERROR_*` code) only after its stamps are validated, and an error never
-tears the link down. The stamp cost and limits still come from the
-`lxmf.propagation` announce (§2.2), and `lxmf.propagation` keeps running for
-canon LXMF clients and propagation nodes. Specified 2026-11-13; not yet
+tears the link down. The stamp cost and the per-message limit are also in
+`rfed.link`'s announce, appended to the node app_data as
+`propagation_stamp_cost` and `propagation_transfer_limit_kb` (RFed SPEC §12),
+so a client needs no other announce; an older RFed has them only in the
+`lxmf.propagation` announce (§2.2). `lxmf.propagation` keeps running for canon
+LXMF clients and propagation nodes. Specified 2026-11-13; not yet
 implemented.
 
 ---
