@@ -586,6 +586,22 @@ upload's claims summary counts it as `not checked`, apart from `unmatched`
 (RFed SPEC §17.13), so a batch of N such messages with N claims writes three
 lines, that WARNING, the summary and the usual `processed` line.
 
+### 10.6 The propagation operations on `rfed.link` — RFed alteration
+
+An RFed node also takes this section's client and peer operations on its
+`rfed.link` destination, so a client holds one link to the node instead of
+one to `rfed.link` and another to `lxmf.propagation`
+([Link.md, LXMF propagation on `rfed.link`](Link.md#lxmf-propagation-on-rfedlink)):
+`/propagation/upload` carries the §5.2 upload (and a peer's §6.3 bulk
+transfer) as a request, `/propagation/get` is `/get` (§5.3), and
+`/propagation/offer` is `/offer` (§6.2). Payloads are the same. What differs:
+an upload is answered (`true`, or a one-element array holding an
+`LXMPeer.ERROR_*` code) only after its stamps are validated, and an error never
+tears the link down. The stamp cost and limits still come from the
+`lxmf.propagation` announce (§2.2), and `lxmf.propagation` keeps running for
+canon LXMF clients and propagation nodes. Specified 2026-11-13; not yet
+implemented.
+
 ---
 
 ## 11. Quick reference — request paths & payloads
@@ -597,6 +613,9 @@ lines, that WARNING, the summary and the usual `processed` line.
 | `/pn/peer/sync`       | control → PN    | (administrative)                                                  | (administrative)                                                            |
 | `/pn/peer/unpeer`     | control → PN    | (administrative)                                                  | (administrative)                                                            |
 | `/rfed/propagation/stream/open` | client → `rfed.propagation.stream` | `[delivery_hash, pubkey, sig]`                                           | `[ok, reason_or_nil]`                                                       |
+| `/propagation/upload` | client or peer → `rfed.link` (§10.6) | the upload of §5.2 (with §10.5's element to an RFed), or a peer's §6.3 transfer | `true` after every stamp validated and every message stored, else `[ERROR_INVALID_STAMP]` / `[ERROR_INVALID_DATA]` / `[ERROR_NO_ACCESS]`; the link stays up. |
+| `/propagation/get`    | client → `rfed.link` (§10.6) | as `/get`                                                         | as `/get`                                                                   |
+| `/propagation/offer`  | peer → `rfed.link` (§10.6)   | as `/offer`                                                       | as `/offer`                                                                 |
 | (link DATA packet)    | client → PN     | `msgpack([timebase, [lxmf_data, ...]])`; to an RFed also `msgpack([timebase, [lxmf_data, ...], {"rfed.distro.sync": [claim, ...]}])` (§10.5) | RNS proof on success, `msgpack([ERROR_INVALID_STAMP])` then teardown on failure. |
 | (link Resource)       | client/peer → PN| `msgpack([timebase, [lxmf_data, ...]])`; to an RFed also `msgpack([timebase, [lxmf_data, ...], {"rfed.distro.sync": [claim, ...]}])` (§10.5) | None (stored after `propagation_resource_concluded`).                       |
 
