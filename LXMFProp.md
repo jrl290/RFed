@@ -600,10 +600,12 @@ an upload is answered (`true`, or a one-element array holding an
 tears the link down. The stamp cost and the per-message limit are also in
 `rfed.link`'s announce, appended to the node app_data as
 `propagation_stamp_cost` and `propagation_transfer_limit_kb` (RFed SPEC §12),
-so a client needs no other announce; an older RFed has them only in the
-`lxmf.propagation` announce (§2.2). `lxmf.propagation` keeps running for canon
-LXMF clients and propagation nodes. Specified 2026-11-13; not yet
-implemented.
+so a client needs no other announce. A client uses these paths only with a
+node that announces protocol version 2 (RFed SPEC §12); an older RFed has
+neither the paths nor the fields, and a client keeps its link to
+`lxmf.propagation` and reads that announce (§2.2). `lxmf.propagation` keeps
+running for canon LXMF clients and propagation nodes. Specified 2026-11-13;
+not yet implemented.
 
 ---
 
