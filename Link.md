@@ -243,34 +243,44 @@ uploads as a packet or Resource —
 proof element of [LXMFProp.md §10.5](LXMFProp.md#105-distro-sync-proof-on-the-client-upload--rfed-alteration).
 The node validates the stamps and stores the messages exactly as on
 `lxmf.propagation` ([LXMFProp.md §4](LXMFProp.md#4-stamps-pn-propagation-stamps),
-§7), and tells a peer's transfer from a client's upload the same way, by the
-link identity and the peering key its `/propagation/offer` validated. A client
-uploads as many messages as fit one link packet, or one message when the
-upload is larger: as on `lxmf.propagation`, more than one message in an upload
-that needs a Resource requires a validated peering key. An upload larger than
-the link MDU is still a request, which RNS carries as a request Resource
-(see `/channel/publish` above). The node answers only after it has validated
-and stored:
+§7). An upload no larger than the link MDU (431 B, the size LXMF chooses a
+packet or a Resource by) is a client's, as a link packet is there. A larger
+one, which RNS carries as a request Resource (see `/channel/publish` above),
+is held to what a Resource is held to there: its sender is the link identity,
+a peer's batch is told from a client's by the peering key its
+`/propagation/offer` validated on the same link, it carries one message
+unless that key is valid, a node that syncs with its static peers only takes
+it from those peers alone, and an identified sender's invalid stamp throttles
+its offers. So a client uploads as many messages as fit one link packet, or
+one message when the upload is larger. The node answers only after it has
+validated and stored:
 
 ```
 true      # every message validated and stored: what the proof meant on lxmf.propagation
 [0xF5]    # ERROR_INVALID_STAMP: a message failed its stamp; the valid ones are stored, as on lxmf.propagation
-[0xF4]    # ERROR_INVALID_DATA: the payload is not an upload
-[0xF1]    # ERROR_NO_ACCESS: several messages in a Resource-sized upload without a validated peering key; nothing stored
+[0xF4]    # ERROR_INVALID_DATA: the payload is not an upload, or one larger than the link MDU is over the per-sync limit; nothing stored
+[0xF1]    # ERROR_NO_ACCESS: several messages in an upload larger than the link MDU without a validated peering key,
+          #   or such an upload to a node that syncs with its static peers only from a sender that is not one; nothing stored
 ```
 
 The answer is the delivery proof (DESIGN_PRINCIPLES §1): `true` is the
 deterministic event that the node holds every message. Unlike RFed's packet
 upload on `lxmf.propagation`, which proves before the stamps are validated
 ([LXMFProp.md §10.5](LXMFProp.md#105-distro-sync-proof-on-the-client-upload--rfed-alteration)),
-`true` comes after validation. An upload larger than the node's per-sync
-limit is refused at its Resource advertisement, as on `lxmf.propagation`, and
-the request fails without an answer.
+`true` comes after validation. `lxmf.propagation` refuses a Resource over
+its per-sync limit at the advertisement. `rfed.link` takes a request of any
+size on every path, and RNS hands a request to its handler only once it is
+whole, so there the limit is applied when the upload has arrived, and
+answered `[0xF4]`.
 
 **An error never closes the link.** Where `lxmf.propagation` answers an upload
 with an error packet and tears the link down, `rfed.link` answers the request
 and keeps the link: tearing it down would end every binding and push the
-client holds on it.
+client holds on it. For the same reason an offer never makes `rfed.link` a
+sync link: `lxmf.propagation` closes the link a peer offered on once it has
+carried nothing for a while, and `rfed.link` keeps it. What the offer
+recorded for the link (its validated peering key) is forgotten when the link
+closes.
 
 **The parameters are in `rfed.link`'s announce.** `propagation_stamp_cost`
 and `propagation_transfer_limit_kb` follow the channel cost in the node

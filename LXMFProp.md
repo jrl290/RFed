@@ -605,7 +605,7 @@ node that announces protocol version 2 (RFed SPEC §12); an older RFed has
 neither the paths nor the fields, and a client keeps its link to
 `lxmf.propagation` and reads that announce (§2.2). `lxmf.propagation` keeps
 running for canon LXMF clients and propagation nodes. Specified 2026-11-13;
-not yet implemented.
+implemented in RFed-rust the same day.
 
 ---
 
