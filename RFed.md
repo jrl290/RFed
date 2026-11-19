@@ -613,8 +613,10 @@ while the device holds its link there or has anything registered there
 A node is not told which node is a device's home node, and does not watch
 it. So from the moment a home node goes down until the app next finds it
 down, nothing wakes the device. That break is accepted (Appendix B). No
-message is lost by it: what arrived meanwhile is handed over when the app
-activates the backup (§7.2).
+message is lost in it: what arrived meanwhile is handed over when the app
+activates the backup (§7.2). From then on the backup node serves the
+device as its home node did, wakes included, until the app makes the
+registration silent again.
 
 A node whose settings say `backup = no` announces `backup` false and
 refuses a silent hello with `no_backup`.
@@ -1042,7 +1044,11 @@ are those of the first draft's questions.
    result in a break in notifications until the app seeing the home node
    is down. That is acceptable". This replaces two details he had first
    said yes to, in which the backup node judged the home node by its sync
-   and took over by itself. §7.
+   and took over by itself. On activating, the app says how long ago it
+   last heard from its home node, and the backup node hands over what
+   arrived in that time; he agreed, in his words: "the period when there
+   was a break in notifications, there are no messages lost". Once
+   activated, the backup node notifies as the home node did. §7.
 8. **Keeping addresses out of push notifications** (his item of 10-25).
    "yes to all": the alias and the proven registration at a bridge, as he
    decided on 10-25; a push id made from the alias and the message; a wake
@@ -1083,11 +1089,8 @@ otherwise.
 - *The backup registration.* "Keeps everything" is read as holding the
   device's registrations and storing what arrives for them, with nothing
   queued or sent. "The app seeing the home node is down" is read as: the
-  app cannot open its link to the home node. The break he accepted is in
-  notifications, not in messages, so the app tells the backup node how
-  long ago it last heard from its home node, and the node hands over what
-  arrived in that time. The backup node is no longer told which node is
-  the home node, and so no longer keeps it as a peer.
+  app cannot open its link to the home node. The backup node is no longer
+  told which node is the home node, and so no longer keeps it as a peer.
 - *The VIP tier.* A VIP is listed by its Device Address (today by its
   identity hash; production's list is empty), and its stamp cost applies
   to its posts (today the poster is not known, so everyone pays the
