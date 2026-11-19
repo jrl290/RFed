@@ -34,8 +34,8 @@ RFed is an extension of an LXMF propagation node. It adds:
   has an owner: the owner's devices hold its key, and others send to it.
 - **Wakes** (Notify). One packet that tells a device holding no link to
   come and fetch.
-- **Backup.** A second node that takes over while a device's home node is
-  not heard.
+- **Backup.** A second node that keeps everything for a device, and takes
+  over when the app finds its home node down.
 
 Three parties speak: a **device** (one installed app with its own Reticulum
 identity; the `lxmf.delivery` address of that identity is its Device
@@ -144,17 +144,24 @@ connection (§6.5) closes it.
 
 ### 3.2 The hello
 
-`/hello` data: `nil` for a home registration, or `bin(16)`, the link
-address of the device's home node, for a backup registration (§7.1).
+`/hello` data: `[active, since]`.
+
+- `active`, a bool: `true` asks the node to serve the device, `false` to
+  keep its registration silent (the backup registration, §7.1).
+- `since`, a uint or `nil`: a number of seconds, given with the hello that
+  activates a backup registration (§7.3), and `nil` at any other time.
 
 The node:
 
-1. records the device's registration here as a home registration, or as a
-   backup registration for the node named (the last hello decides);
+1. records the device's registration here as active or silent (the last
+   hello decides);
 2. makes this link the device's link at this node: live deliveries go to it
    from now on, and an earlier link of the same device is closed;
 3. renews everything the device has registered here (§10);
-4. answers. It starts no delivery: the device pulls what the answer lists.
+4. if the hello makes a silent registration active and gives `since`,
+   queues what arrived here for the device in that time (§7.2). At any
+   other hello `since` is ignored;
+5. answers. It starts no delivery: the device pulls what the answer lists.
 
 The answer, by position:
 
@@ -173,7 +180,7 @@ one thing an announce cannot say: the cost of a device in the VIP tier
 (§10), with 0 for "no stamp asked".
 
 Refusals: `no_identity`; `is_distro` (the caller's own LXMF address is a
-Distro Address registered here); `no_backup` and `home_unknown` (§7.1);
+Distro Address registered here); `no_backup` (§7.1);
 `invalid`.
 
 The device compares lists 1 to 3 with its own and sends only the
@@ -195,7 +202,7 @@ From a device to the node:
 
 | Path | Data | Answer when accepted | Other refusals | § |
 |---|---|---|---|---|
-| `/hello` | `nil`, or `bin(16)` home node | see §3.2 | `is_distro`, `no_backup`, `home_unknown` | 3.2 |
+| `/hello` | `[bool active, uint since or nil]` | see §3.2 | `is_distro`, `no_backup` | 3.2 |
 | `/channel/subscribe` | `[bin(16) channel, bool wake]` | `[true]` | `not_allowed`, `is_distro` | 4.1 |
 | `/channel/unsubscribe` | `bin(16)` channel | `[true]` | | 4.1 |
 | `/channel/publish` | `[bin(16) channel, bin post, bin(32) stamp or nil]` | `[true]` | `stamp_invalid`, `too_large`, `is_distro` | 4.2 |
@@ -226,7 +233,7 @@ identity and no hello; §9.2 has their forms.
 A device holds its link at a node from its hello until Reticulum reports
 that link closed. To a device that holds its link the node sends each new
 item as a request on that link. There is no sign-up per channel and no
-filter.
+filter. A device whose registration is silent is sent nothing (§7.2).
 
 The device's `[true]` is the proof of delivery. Anything else (`[false,
 ...]`, no answer within Reticulum's own request timeout, the link closing
@@ -260,8 +267,8 @@ pull hands it over whatever the device still has registered here.
 `/forget` (data `nil`) ends everything the caller has registered at the
 node, at once: its subscriptions, its registrations under Distros and its
 relays. From then on the node queues nothing new for the device and cannot
-wake it. With nothing registered, its home or backup registration lasts
-no longer than the link (§7.1). The node answers `[true]`, also when
+wake it. With nothing registered, its registration at the node lasts no
+longer than the link (§7.1). The node answers `[true]`, also when
 nothing was registered. A device may send it in place of its hello.
 
 Nothing that waits for the device is deleted. What is queued for it stays,
@@ -326,7 +333,7 @@ device included:
         queue the post for the device under the channel
         if its subscription has the wake flag: wake it (§6)
 
-A device with a backup registration here is handled as §7.2 says. A post
+A device whose registration here is silent is handled as §7.2 says. A post
 that arrives from another node (§9) is fanned out the same way; its stamp
 was checked where it was posted.
 
@@ -404,8 +411,8 @@ Distro Fanout, for each device registered under the Distro at this node:
         queue the message for the device under the Distro
         wake it (§6)
 
-A device with a backup registration here is handled as §7.2 says. Distro
-messages travel between nodes by node-to-node sync (§9), to every node
+A device whose registration here is silent is handled as §7.2 says. Distro
+messages travel between nodes by node peer sync (§9), to every node
 where the Distro has a device, and are fanned out there on arrival.
 
 ### 5.4 Pulling
@@ -440,7 +447,7 @@ Distro's other devices here, not back to the caller:
         the entries it may (§10)
 
 So a user's own traffic wakes none of their devices; they fetch it at
-their next start or wake. A node that receives the message by node-to-node
+their next start or wake. A node that receives the message by node peer
 sync cannot tell it from any other message for the Distro, and wakes.
 
 ## 6. Notify: wakes
@@ -459,8 +466,8 @@ and a wake that cannot leave is dropped, never kept for later.
 | A post in a channel it subscribes to | nothing more | queue; wake only if the subscription has the wake flag |
 
 A wake goes to each of the device's relays. A device with no relay is not
-woken. For a device with a backup registration, §7.2 decides first whether
-anything is queued or sent at all.
+woken. For a device whose registration is silent, nothing is queued or
+sent at all (§7.2).
 
 ### 6.2 The alias and the relays
 
@@ -575,85 +582,73 @@ device that is no longer in either case removes its relay with no bridge.
 
 The aim is no single node whose loss cuts a device off. The app arranges
 it: besides its home node it registers with a second node, its backup
-node. Nothing is copied from node to node. Backup is on by default at both
-ends.
+node, and it is the app that turns to the backup when it finds the home
+node down. No node watches another, and nothing is copied from node to
+node. Backup is on by default at both ends.
 
 ### 7.1 The backup registration
 
-A device is registered at a node in one of two ways, and its hello says
-which (§3.2):
+A device's registration at a node is **active** or **silent**, and its
+hello says which (§3.2):
 
-- **Home registration** (hello `nil`). The node serves the device as §4 to
-  §6 say.
-- **Backup registration** (hello with the home node's link address). The
-  node keeps everything for the device, but pushes nothing to it and wakes
-  it for nothing unless the registration is active.
+- **Active.** The node serves the device as §4 to §6 say. This is the
+  registration at the home node.
+- **Silent.** The node keeps everything for the device, but queues
+  nothing for it, pushes nothing to it and wakes it for nothing. This is
+  the **backup registration**: the registration at the backup node, until
+  the app activates it.
 
 "Keeps everything" is what a home node keeps: the device's subscriptions,
 Distros and relays, which the device registers here as it does at home,
 and what arrives for them, which the node syncs (§9) and stores as it does
 for its own devices.
 
-A backup registration is **active** while the node does not hear the home
-node (§7.2), and while the device holds its link at this node. At any
-other time it is **silent**. The kind of registration belongs to the
-device at that node and covers everything it has registered there. The
-registration lasts while the device holds its link there or has anything
-registered there (§10).
+The app **activates** the backup registration with an active hello when it
+finds its home node down, and makes it silent again with a silent hello
+when the home node is back (§7.3). The state belongs to the device at that
+node and covers everything it has registered there. The registration lasts
+while the device holds its link there or has anything registered there
+(§10).
+
+A node is not told which node is a device's home node, and does not watch
+it. So from the moment a home node goes down until the app next finds it
+down, nothing wakes the device. That break is accepted (Appendix B). No
+message is lost by it: what arrived meanwhile is handed over when the app
+activates the backup (§7.2).
 
 A node whose settings say `backup = no` announces `backup` false and
-refuses such a hello with `no_backup`. A node refuses with `home_unknown`
-when it has never heard a version-3 link announce of the home node named,
-or when its settings say `from_static_only` and that node is not listed:
-it could not sync with that node, and so could not tell whether it is up.
-Otherwise it makes the home node a peer (§9.1) if it is not one already,
-and keeps it a peer for as long as a device has a backup registration here
-for it.
+refuses a silent hello with `no_backup`.
 
 ### 7.2 What a node does
 
-A node counts another node as **heard** from the moment that node's
-announce arrives or a sync with it succeeds, and as **not heard** from the
-moment a sync with it fails. A home node it has only just made a peer
-counts as not heard until the first of these.
-
     node, when something arrives for a device registered here:
-        if the device holds its link here:
-            deliver it on the link
-        else if its registration is a backup registration, and silent:
+        if its registration is silent:
             keep it in the store, nothing more
-        else:
+        else if the device holds its link here:
+            deliver it on the link
+        otherwise, or when that delivery is not confirmed:
             queue it, and wake the device as §6.1 says
                                                 (the wake names this node)
 
-    node, when a home node H becomes not heard:
-                          (the backup registrations for H become active)
-        for each device registered here in backup for H that holds no
-        link here:
-            queue what arrived here for it since H was last heard
-            send it one wake, if anything was queued or an LXMF message
-            for it arrived since then
+    node, at a hello that makes a silent registration active:
+        queue what arrived here for the device in the last `since` seconds
+        (the answer lists it as waiting, and the device pulls it)
 
-    node, when H becomes heard again:
-                          (they become silent)
-        queue and wake nothing more for those devices
+    node, at a hello that makes an active registration silent:
+        queue and wake nothing more for the device
         what is queued stays until it is pulled or expires
 
 "Arrives" covers every way in: a post made here, a message caught here, and
-what node-to-node sync brings. A node syncs the channels and Distros of its
-backup devices like those of its own. A delivery on the link that is not
-confirmed goes on down the same list. A node keeps the time each item
-arrived, and the time it last heard each home node, to know what arrived
-since. The one wake at take-over names the newest item it is for. An LXMF
+what node peer sync brings. A node syncs the channels and Distros of its
+silent registrations like those of its active ones. It keeps the time each
+item arrived, to know what arrived in the last `since` seconds. An LXMF
 message for a Device Address needs no queue: LXMF holds it for
-`/propagation/get`.
+`/propagation/get`, and the hello's answer says how many it holds.
 
-A device that links to its backup node while that node hears the home node
-gets from it what arrives from then on. What arrived before is the home
-node's to deliver, and waits there.
-
-A device can get the same item from both nodes, for example after the home
-node returns and catches up. It knows the item by its hash (§3.4).
+A device can get the same item from both nodes: what the home node had
+queued when it went down waits there until the device pulls it, and the
+backup node may hand over the same item. A device knows an item by its
+hash (§3.4).
 
 ### 7.3 What the app does
 
@@ -661,23 +656,30 @@ node returns and catches up. It knows the item by its hash (§3.4).
         home   = the node the user chose
         backup = the nearest other node whose announce says backup, unless
                  the user chose one; kept until the user changes it, or it
-                 answers no_backup or home_unknown
+                 answers no_backup
 
     app, when its registrations change, and before they expire (§10):
-        link to the backup node; hello with home's link address
+        link to the backup node; hello, silent (active while the backup
+        is activated)
         bring the backup node's lists in step with its own (§3.2)
         close that link, unless the backup is the node it is using
 
-    app, woken:
-        link to the node the wake names; hello; pull
-    app, started:
-        link to home and say hello; if that link cannot be made, link to
-        the backup and say hello with home's link address
-        pull; post through the node it is linked to
+    app, started or woken:
+        link to home, or to the node the wake names; hello, active; pull
+        if the link to home cannot be made:
+                            (the home node is down, as the app sees it)
+            link to the backup; hello, active, with since = the seconds
+            since the device last heard from its home node; pull
+                            (the backup registration is now activated)
+        post through the node it is linked to
+
+    app, at the first hello the home node answers while the backup is
+    activated:
+        link to the backup; pull what is waiting; hello, silent
 
     app, when it gives up a node (another one chosen, or backup switched
     off):
-        link to that node; hello of the same kind as before
+        link to that node; hello, active or silent as it was there
         pull what is waiting
         /forget (§3.6), also when the hello was refused
     app, when the identity is removed from the app:
@@ -722,7 +724,7 @@ What RFed does when LXMF takes in a message, from a device or from a peer:
    wakes the device (§6, §7.2). It wakes for a message once, when LXMF
    first stores it.
 
-## 9. Node-to-node sync (FedSync)
+## 9. Node peer sync
 
 Nodes pass channel posts and Distro messages to each other. The sync is
 the one old-version nodes run today, with the same two requests, rounds
@@ -736,8 +738,7 @@ link announce (version 3) it has heard. A node whose settings say
 `from_static_only` takes only the listed ones. A peer that is not listed
 is forgotten as LXMF forgets a propagation peer: when the node has not
 heard it for 14 days, counted from its last announce or from the last
-round with it that worked. A listed peer is never forgotten, and neither
-is the home node of a backup registration held here (§7.1).
+round with it that worked. A listed peer is never forgotten.
 
 With each peer the node runs rounds. One round: open a link to the peer's
 `rfed.link`, send `/node/offer`, send `/node/get` if anything is wanted,
@@ -808,7 +809,7 @@ renews all of them at that node.
   node's LXMF limit. Relays for one device: 4.
 - Storage: when the store is full the oldest items are dropped to make
   room; if that is not enough the new item is refused (`failed`).
-- Node-to-node sync: 100 MB in one answer, 1000 MB an hour.
+- Node peer sync: 100 MB in one answer, 1000 MB an hour.
 - Distro Sync wakes a device only at 64 messages waiting, or with the queue
   three-quarters full.
 
@@ -852,7 +853,7 @@ LXMF's own settings stay LXMF's, and no tier touches them.
 - The network sees a node's announces, a Distro's announce coming from
   where its node is, and the wake address of a device that hosts it
   (§6.5), which nothing in its announce ties to the device or its Distro.
-- Node-to-node sync answers any caller with the list of everything a node
+- Node peer sync answers any caller with the list of everything a node
   stores and with any item asked for. The items are encrypted; the list
   shows which channel hashes and Distro Addresses a node carries, and how
   much. This is as today.
@@ -915,7 +916,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 
 | Today | Now | How, or why |
 |---|---|---|
-| (none) | new: `/hello` | One hello at a start in place of the chatter for each channel. It also says whether the registration is a home or a backup registration |
+| (none) | new: `/hello` | One hello at a start in place of the chatter for each channel. It also says whether the node is to serve the device or keep its registration silent, as a backup |
 | `/channel/subscribe` | changed | `[channel, wake]`, the caller known from the link; was `[channel, public key, signature]`. Answers `[true]`; was `[true, stamp cost]` or a bare `false`. Not sent at every start |
 | `/channel/unsubscribe` | changed | `channel` alone; was the same signed payload as subscribe |
 | `/channel/publish` | changed | A msgpack array; was one byte string ending in the stamp. `too_short`, `stamp_too_short` and `stamp_legacy` are now `invalid` or `stamp_invalid`; `store_failed` is `failed`; `too_large` and `is_distro` are new |
@@ -972,7 +973,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | The retry schedule in `Notify.md` | gone | A wake is sent once |
 | The capabilities map | gone | With its request |
 | The cost of a post told in the announce, in the answer to every subscribe, and in the capabilities | changed | In the announce alone, as LXMF tells a stamp cost; a VIP's own cost in the hello's answer |
-| The backup push payload, the node's choice of a backup, rows dropped after 180 s, "not heard" after 90 s | gone | The app makes a backup registration at a node it chooses (§7) |
+| The backup push payload, the node's choice of a backup, rows dropped after 180 s, "not heard" after 90 s | gone | The app makes a backup registration at a node it chooses, and activates it itself when it finds its home node down. No node watches another (§7) |
 | The VIP tier | kept | Two tiers as today (§10). A VIP is listed by its Device Address; today by its identity hash. Its stamp cost applies to its posts, and the hello tells it that cost; today the poster is not known, so everyone pays the default tier's |
 | A peer that is not listed is forgotten two hours after its last announce | changed | After 14 days not heard, as LXMF forgets a peer (§9.1) |
 | Protocol versions 1 and 2 side by side | gone | Version 3 only |
@@ -1032,13 +1033,16 @@ are those of the first draft's questions.
    Distro's announce on unchanged, and catching a message for a Distro
    before LXMF stores it. The Rust node stays the old-version node until
    the transition ends.
-7. **Backup.** "Yes" to three details: "not heard" is judged by the sync
-   and not by a clock; on taking over, a node queues what arrived since it
-   last heard the home node and nothing older; the app picks the nearest
-   node that takes backup, and the user can choose another. And: "we might
-   need to establish a specific Backup registration for a node. That way
-   it keeps everything for the device but it doesn't push or notify
-   anything unless activated". §7.1.
+7. **Backup.** The app picks the nearest node that takes backup, and the
+   user can choose another: "Yes". And: "we might need to establish a
+   specific Backup registration for a node. That way it keeps everything
+   for the device but it doesn't push or notify anything unless
+   activated". Who activates it: "The Backup node doesn't have to monitor
+   the home. We'll keep that responsibility on the app itself. That will
+   result in a break in notifications until the app seeing the home node
+   is down. That is acceptable". This replaces two details he had first
+   said yes to, in which the backup node judged the home node by its sync
+   and took over by itself. §7.
 8. **Keeping addresses out of push notifications** (his item of 10-25).
    "yes to all": the alias and the proven registration at a bridge, as he
    decided on 10-25; a push id made from the alias and the message; a wake
@@ -1047,7 +1051,8 @@ are those of the first draft's questions.
 9. **Three readings of earlier answers.** "Correct." Distro Sync is a
    request of its own and needs no LXMF stamp (§5.5); the year of a relay,
    and of a Distro registration, runs from the device's last hello (§10);
-   the kind of registration is said once, in the hello (§7.1).
+   whether a registration is the backup one is said once, in the hello
+   (§7.1).
 10. **Open points between nodes.** "Anything unknown about peer to peer
     communication should default to standard LXMF Propagation protocol".
     §9: bytes are `bin`, and a peer that is not listed is forgotten after
@@ -1077,10 +1082,12 @@ otherwise.
   wake address is announced at most once a day over one connection.
 - *The backup registration.* "Keeps everything" is read as holding the
   device's registrations and storing what arrives for them, with nothing
-  queued or sent. "Activated" is read as: the node stops hearing the home
-  node, or the device itself links to the node. So a device that turns to
-  its backup node while that node still hears the home node gets what
-  arrives from then on, and older items wait at the home node.
+  queued or sent. "The app seeing the home node is down" is read as: the
+  app cannot open its link to the home node. The break he accepted is in
+  notifications, not in messages, so the app tells the backup node how
+  long ago it last heard from its home node, and the node hands over what
+  arrived in that time. The backup node is no longer told which node is
+  the home node, and so no longer keeps it as a peer.
 - *The VIP tier.* A VIP is listed by its Device Address (today by its
   identity hash; production's list is empty), and its stamp cost applies
   to its posts (today the poster is not known, so everyone pays the
