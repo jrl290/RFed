@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19. Nothing here is built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Nothing here is built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -11,8 +11,9 @@ simplifications James decided on 2026-11-19
 RFed-rust's `SPEC.md` stay as the record of the old-version node. "Today"
 below means that node (RFed-rust main, e20c938).
 
-A rule marked "(→ Decisions n)" is written as recommended and waits for
-James's answer in Appendix B.
+James answered the first draft's ten decisions on 2026-11-19, and
+Appendix B records them. A rule marked "(→ Open n)" is written as
+recommended and still waits for his answer there.
 
 | | Today | This standard |
 |---|---|---|
@@ -60,8 +61,8 @@ Outside this standard:
 
 - Every payload is one msgpack value. Bytes are always msgpack `bin`, never
   hex text and never a packed value inside a `bin`
-  (CHECK_THESE_THINGS_FIRST §11). `bin(16)` is a `bin` of 16 bytes. §9.2 has
-  the one exception.
+  (CHECK_THESE_THINGS_FIRST §11). `bin(16)` is a `bin` of 16 bytes. §11 has
+  the one exception, and it goes with the old-version nodes.
 - An address is a 16-byte Reticulum destination hash. A public key is the
   64-byte Reticulum public key. "Hash" with no other word is SHA-256, 32
   bytes.
@@ -75,7 +76,7 @@ Outside this standard:
 |---|---|---|---|
 | Node | `rfed.link`, under the node's identity | links | at start, then every 6 hours |
 | Node | `lxmf.propagation`, as stock LXMF has it | as LXMF | as LXMF |
-| Device | `rfed.notify`, under the device's alias (§6.2) | single packets | only by a device with a mesh radio (§6.5) |
+| Device | `rfed.notify`, under the device's alias (§6.2) | single packets | only by a device on a low data rate connection (§6.5) |
 | Push bridge | `rfed.push`, under the bridge's identity | single packets, and links | at start, then every 6 hours |
 
 A node has one RFed address, for links: "heavy link for heavy use". A
@@ -119,24 +120,33 @@ node's `rfed.link`.
 5. Until its hello has been answered `true`, a device is refused everything
    else with `[false, "no_hello"]`.
 
+**What proves the caller.** Reticulum's identify carries the device's
+public key and a signature, made with the device's private key, over this
+link's id followed by that key. Reticulum checks the signature, and only
+then does the node know a caller on the link. The proof is good for this
+link alone: the link's id is part of what is signed, and the packet is
+encrypted with keys that only the two ends of this link hold. So a request
+on an identified link comes from the device that proved itself on it. A
+node takes the caller from nothing else: no payload names the caller, and
+every new link starts with none.
+
 The link's identity serves every request: no payload carries the caller's
 key or a signature by it. The one signature left proves a second key
-(§5.1). (→ Decisions 4)
+(§5.1).
 
 A device may keep the link open to get deliveries as they arrive (§3.4),
-or close it when it has what it came for. A device on a slow interface
-closes it.
+or close it when it has what it came for. A device on a low data rate
+connection (§6.5) closes it.
 
 ### 3.2 The hello
 
-`/hello` data: `nil` when this node is the device's home node, or
-`bin(16)`, the link address of its home node, when the device is here for
-backup (§7).
+`/hello` data: `nil` for a home registration, or `bin(16)`, the link
+address of the device's home node, for a backup registration (§7.1).
 
 The node:
 
-1. records the device as at home here, or as here in backup for the node
-   named (the last hello decides);
+1. records the device's registration here as a home registration, or as a
+   backup registration for the node named (the last hello decides);
 2. makes this link the device's link at this node: live deliveries go to it
    from now on, and an earlier link of the same device is closed;
 3. renews everything the device has registered here (§10);
@@ -145,7 +155,7 @@ The node:
 The answer, by position:
 
     [ true,
-      uint | nil,                         1  stamp cost of a channel post (nil: none asked)
+      uint | nil,                         1  stamp cost of a channel post, for this device (nil: none asked)
       uint | nil,                         2  stamp cost of an LXMF upload (nil: none asked)
       uint,                               3  largest LXMF message taken, in kB of 1000 bytes
       [ [bin(16), bool], ... ],           4  the device's channels here, each with its wake flag
@@ -154,7 +164,8 @@ The answer, by position:
       [ [bin(16), uint], ... ],           7  waiting: a channel hash or Distro Address, and how many items are queued for the device
       uint ]                              8  LXMF messages held for its Device Address
 
-Positions 2 and 3 are the values the node's LXMF propagation announces.
+Position 1 is the cost of the device's tier (§10). Positions 2 and 3 are
+the values the node's LXMF propagation announces.
 
 Refusals: `no_identity`; `is_distro` (the caller's own LXMF address is a
 Distro Address registered here); `no_backup` and `home_unknown` (§7.1);
@@ -163,7 +174,7 @@ Distro Address registered here); `no_backup` and `home_unknown` (§7.1);
 The device compares lists 4 to 6 with its own and sends only the
 differences: a subscription the node has lost, a row the device no longer
 wants. It pulls each entry of list 7, and fetches from LXMF when 8 is not
-zero. Nothing else is said at a start. (→ Decisions 3)
+zero. Nothing else is said at a start.
 
 ### 3.3 Requests
 
@@ -201,8 +212,8 @@ From the node to a device, on the device's link (§3.4):
 | `/channel/delivery` | `[bin(16) channel, bin post]` | `[true]` |
 | `/lxmf/delivery` | `bin`: one LXMF message, for the Device Address or for a Distro the device is registered under | `[true]` |
 
-From one node to another (§9): `/node/offer` and `/node/get`. They need no
-identity and no hello, and keep the answers they have today.
+From one node to another: `/node/offer` and `/node/get`. They need no
+identity and no hello; §9.2 has their forms.
 
 ### 3.4 Live delivery and its proof
 
@@ -225,7 +236,7 @@ a wake names (§6.3).
 
 What could not be delivered live waits in the node's queue under the device
 (§10). `/channel/pull` and `/distro/pull` take it, oldest first, in pages
-of at most 25 items and 1,048,511 bytes. `more` is true when something is
+of at most 25 items (§10) and 1,048,511 bytes. `more` is true when something is
 left for the same pull.
 
 A page that holds anything is sent as a Reticulum Resource whatever its
@@ -244,8 +255,9 @@ them with other nodes (§9).
 `/channel/subscribe` `[channel, wake]` makes the caller a subscriber of the
 channel at this node, or changes its wake flag. `wake` true means: wake me
 for a post I could not be given live (§6.1). The node refuses with
-`not_allowed` when its settings take no subscriptions, and with `is_distro`
-when the hash is a Distro Address registered at it.
+`not_allowed` when its settings take no subscriptions from the caller's
+tier (§10), and with `is_distro` when the hash is a Distro Address
+registered at it.
 
 `/channel/unsubscribe` `channel` ends the subscription and drops what is
 queued for the caller under that channel. It answers `[true]` also when
@@ -264,10 +276,10 @@ an LXMF stamp for the post, made and checked with LXMF's own stamper:
     workblock = LXStamper.stamp_workblock(SHA-256(material), expand_rounds = 16)
     valid when  LXStamper.stamp_value(workblock, stamp) >= cost - flexibility
 
-`flexibility` is the node's own allowance (§10). When the node asks no
-cost, `stamp` is `nil`, and one sent anyway is ignored. The node refuses a
-bad or missing stamp with `stamp_invalid`,
-a post of more than 1,000,000 bytes with `too_large`, and a hash that is a
+`cost` and `flexibility` are those of the caller's tier (§10). When the
+node asks the caller no cost, `stamp` is `nil`, and one sent anyway is
+ignored. The node refuses a bad or missing stamp with `stamp_invalid`, a
+post of more than 1,000,000 bytes with `too_large`, and a hash that is a
 Distro Address registered at it with `is_distro`.
 
 The node stores an accepted post without its stamp under a new random
@@ -284,9 +296,9 @@ device included:
         queue the post for the device under the channel
         if its subscription has the wake flag: wake it (§6)
 
-A device that is here for backup is handled as §7.2 says. A post that
-arrives from another node (§9) is fanned out the same way; its stamp was
-checked where it was posted.
+A device with a backup registration here is handled as §7.2 says. A post
+that arrives from another node (§9) is fanned out the same way; its stamp
+was checked where it was posted.
 
 ### 4.4 Pulling
 
@@ -363,9 +375,9 @@ Distro Fanout, for each device registered under the Distro at this node:
         queue the message for the device under the Distro
         wake it (§6)
 
-A device that is here for backup is handled as §7.2 says. Distro messages
-travel between nodes by node-to-node sync (§9), to every node where the
-Distro has a device, and are fanned out there on arrival.
+A device with a backup registration here is handled as §7.2 says. Distro
+messages travel between nodes by node-to-node sync (§9), to every node
+where the Distro has a device, and are fanned out there on arrival.
 
 ### 5.4 Pulling
 
@@ -401,7 +413,6 @@ Distro's other devices here, not back to the caller:
 So a user's own traffic wakes none of their devices; they fetch it at
 their next start or wake. A node that receives the message by node-to-node
 sync cannot tell it from any other message for the Distro, and wakes.
-(→ Decisions 9)
 
 ## 6. Notify: wakes
 
@@ -419,7 +430,7 @@ and a wake that cannot leave is dropped, never kept for later.
 | A post in a channel it subscribes to | nothing more | queue; wake only if the subscription has the wake flag |
 
 A wake goes to each of the device's relays. A device with no relay is not
-woken. For a device that is here for backup, §7.2 decides first whether
+woken. For a device with a backup registration, §7.2 decides first whether
 anything is queued or sent at all.
 
 ### 6.2 The alias and the relays
@@ -433,7 +444,8 @@ alias.
 way to reach the device with a wake.
 
 - `bridge` `nil`: the wake goes straight to the wake address, as a packet
-  over the network. For a device with a mesh radio (§6.5).
+  over the network. Only for a device on a low data rate connection
+  (§6.5).
 - `bridge` an address: the wake goes to that push bridge, which turns it
   into an Apple or Google push (§6.4). The wake address is then never
   announced, and only the node and the bridge know it.
@@ -441,10 +453,10 @@ way to reach the device with a wake.
 A device may register both, and it registers the same relays at its backup
 node, always with the same alias. A node keeps at most 4 relays for a
 device (`too_many`), and refuses with `not_allowed` when its settings take
-none. `/notify/unregister` `[wake address, bridge]` removes one. A relay
-ends one year after the device's last hello at the node (§10). A device
-that replaces its alias registers again, here and at its bridges, and
-removes the old rows or lets them end.
+none from the caller's tier (§10). `/notify/unregister` `[wake address,
+bridge]` removes one. A relay ends one year after the device's last hello
+at the node (§10). A device that replaces its alias registers again, here
+and at its bridges, and removes the old rows or lets them end.
 
 There is no relay for a channel: "wake me for this channel" is the flag on
 the subscription (§4.1).
@@ -477,7 +489,7 @@ packet to a single destination, so that only the device can read it.
 
 A device that gets a wake decrypts it with its alias. If `node` is its home
 node or its backup node, it opens the link there, says hello and pulls
-what the answer lists. Any other wake it ignores. (→ Decisions 8)
+what the answer lists. Any other wake it ignores. (→ Open 2)
 
 ### 6.4 Push bridges
 
@@ -485,7 +497,7 @@ A push bridge holds Apple's or Google's keys so that no node has to. It has
 one address, `rfed.push`.
 
 A device registers its push token on a link to that address. It identifies
-with its alias (Reticulum's link identify, as in §3.1) and sends:
+with its alias (Reticulum's link identify, proven as §3.1 says) and sends:
 
 | Path | Data | Answer |
 |---|---|---|
@@ -509,27 +521,56 @@ is for.
 
 ### 6.5 A device's own wake address
 
-A device with a mesh radio (an RNode or an RTNode) registers a relay with
-no bridge and announces its wake address, so that a wake reaches it as one
-packet with no internet. It announces when it connects to a radio through
-which it has not announced in the last day, and at no other time. A device
-without a mesh radio registers only through a bridge: a wake could not
-reach an app whose connection is down. (→ Decisions 5)
+A device hosts its wake address only on a **low data rate connection**.
+There it holds no link open (§3.1) and may have no internet for a push, so
+a wake reaches it as one packet at its own address. The device judges the
+connection at each start, by the node's response time: the round trip
+Reticulum measures as the device's link to the node comes up. Over 1
+second is a low data rate connection; 1 second or less is a fast one.
+
+    device, when its link to a node has come up:
+        if the link's round trip was over 1 second:        low data rate
+            register a relay with no bridge (§6.2) at its nodes, where
+            they have none
+            announce the wake address, unless it has announced it over
+            this same connection in the last day
+        else:                                              fast
+            remove a relay with no bridge from its nodes
+            announce nothing
+
+The 1 second sorts connections. It is not a deadline, and nothing waits on
+it (DESIGN_PRINCIPLES §1, "LoRa connections"). On a fast connection a
+device is woken only through a bridge: an app that sleeps on Wi-Fi or
+mobile data holds no connection a packet could reach it on. A relay
+through a bridge may be kept on either kind of connection. (→ Open 3)
 
 ## 7. Backup
 
 The aim is no single node whose loss cuts a device off. The app arranges
 it: besides its home node it registers with a second node, its backup
-node, marked as backup for the home node. Nothing is copied from node to
-node. Backup is on by default at both ends.
+node. Nothing is copied from node to node. Backup is on by default at both
+ends.
 
-### 7.1 The mark
+### 7.1 The backup registration
 
-A device's hello carries the mark (§3.2): `nil` at the home node, the home
-node's link address at the backup node. It belongs to the device at that
-node and covers everything the device has registered there. At the backup
-node the device registers what it has at home: the same subscriptions,
-Distros and relays.
+A device is registered at a node in one of two ways, and its hello says
+which (§3.2):
+
+- **Home registration** (hello `nil`). The node serves the device as §4 to
+  §6 say.
+- **Backup registration** (hello with the home node's link address). The
+  node keeps everything for the device, but pushes nothing to it and wakes
+  it for nothing unless the registration is active.
+
+"Keeps everything" is what a home node keeps: the device's subscriptions,
+Distros and relays, which the device registers here as it does at home,
+and what arrives for them, which the node syncs (§9) and stores as it does
+for its own devices.
+
+A backup registration is **active** while the node does not hear the home
+node (§7.2), and while the device holds its link at this node. At any
+other time it is **silent**. (→ Open 3) The kind of registration belongs
+to the device at that node and covers everything it has registered there.
 
 A node whose settings say `backup = no` announces `backup` false and
 refuses such a hello with `no_backup`. A node refuses with `home_unknown`
@@ -537,33 +578,36 @@ when it has never heard a version-3 link announce of the home node named,
 or when its settings say `from_static_only` and that node is not listed:
 it could not sync with that node, and so could not tell whether it is up.
 Otherwise it makes the home node a peer (§9.1) if it is not one already,
-and keeps it a peer for as long as a device is registered here in backup
-for it. (→ Decisions 7)
+and keeps it a peer for as long as a device has a backup registration here
+for it.
 
 ### 7.2 What a node does
 
 A node counts another node as **heard** from the moment that node's
 announce arrives or a sync with it succeeds, and as **not heard** from the
 moment a sync with it fails. A home node it has only just made a peer
-counts as not heard until the first of these. (→ Decisions 7)
+counts as not heard until the first of these.
 
     node, when something arrives for a device registered here:
         if the device holds its link here:
             deliver it on the link
-        else if the device is here in backup for H, and H is heard:
+        else if its registration is a backup registration, and silent:
             keep it in the store, nothing more
         else:
             queue it, and wake the device as §6.1 says
                                                 (the wake names this node)
 
-    node, when H becomes not heard:
-        for each device here in backup for H that holds no link here:
+    node, when a home node H becomes not heard:
+                          (the backup registrations for H become active)
+        for each device registered here in backup for H that holds no
+        link here:
             queue what arrived here for it since H was last heard
             send it one wake, if anything was queued or an LXMF message
             for it arrived since then
 
     node, when H becomes heard again:
-        go quiet for H's devices
+                          (they become silent)
+        queue and wake nothing more for those devices
         what is queued stays until it is pulled or expires
 
 "Arrives" covers every way in: a post made here, a message caught here, and
@@ -571,8 +615,13 @@ what node-to-node sync brings. A node syncs the channels and Distros of its
 backup devices like those of its own. A delivery on the link that is not
 confirmed goes on down the same list. A node keeps the time each item
 arrived, and the time it last heard each home node, to know what arrived
-since. The one wake at take-over names the newest item it is for. An LXMF message for a Device Address needs no queue:
-LXMF holds it for `/propagation/get`.
+since. The one wake at take-over names the newest item it is for. An LXMF
+message for a Device Address needs no queue: LXMF holds it for
+`/propagation/get`.
+
+A device that links to its backup node while that node hears the home node
+gets from it what arrives from then on. What arrived before is the home
+node's to deliver, and waits there.
 
 A device can get the same item from both nodes, for example after the home
 node returns and catches up. It knows the item by its hash (§3.4).
@@ -593,15 +642,16 @@ node returns and catches up. It knows the item by its hash (§3.4).
     app, woken:
         link to the node the wake names; hello; pull
     app, started:
-        link to home; if that link cannot be made, link to the backup
-        hello; pull; post through the node it is linked to
+        link to home and say hello; if that link cannot be made, link to
+        the backup and say hello with home's link address
+        pull; post through the node it is linked to
 
 "Nearest" is fewest hops. With backup switched off in the app, it registers
-at no second node. (→ Decisions 7)
+at no second node.
 
 One single point is left: the push bridges. Any node can wake a phone
-through them, but if they are down none can. A phone with a mesh radio also
-has its own relay and does not depend on them.
+through them, but if they are down none can. A device on a low data rate
+connection has its own relay and does not depend on them.
 
 ## 8. LXMF propagation
 
@@ -634,17 +684,20 @@ What RFed does when LXMF takes in a message, from a device or from a peer:
 
 ## 9. Node-to-node sync (FedSync)
 
-Nodes pass channel posts and Distro messages to each other. This section
-describes the sync as old-version nodes speak it today. Nothing in it is
-new but the address it runs on.
+Nodes pass channel posts and Distro messages to each other. The sync is
+the one old-version nodes run today, with the same two requests, rounds
+and limits, on the link address. Where this section leaves something open,
+a node does as a standard LXMF propagation node does with its peers.
 
 ### 9.1 Peers and rounds
 
 A node's peers are the nodes listed in its settings and the nodes whose
 link announce (version 3) it has heard. A node whose settings say
-`from_static_only` takes only the listed ones. A peer that is not listed is
-forgotten two hours after its last announce, unless it is the home node of
-a device registered here for backup (§7.1). (→ Decisions 10)
+`from_static_only` takes only the listed ones. A peer that is not listed
+is forgotten as LXMF forgets a propagation peer: when the node has not
+heard it for 14 days, counted from its last announce or from the last
+round with it that worked. A listed peer is never forgotten, and neither
+is the home node of a backup registration held here (§7.1).
 
 With each peer the node runs rounds. One round: open a link to the peer's
 `rfed.link`, send `/node/offer`, send `/node/get` if anything is wanted,
@@ -657,32 +710,27 @@ up to an hour; the peer's announce, or a round that works, ends the wait.
 Both are answered to any caller. Neither needs an identity.
 
 `/node/offer`. Data: the ids of what the asking node holds for its own
-devices' channels and Distros, `[id, ...]` (today's nodes send this list
-and none reads it). Answer: one pair for every item the answering node
-stores,
+devices' channels and Distros, `[bin(16) id, ...]` (today's nodes send
+this list and none reads it). Answer: one pair for every item the
+answering node stores,
 
-    [ [hash, id], ... ]
+    [ [bin(16) hash, bin(16) id], ... ]
 
-where `hash` is the channel hash or Distro Address and `id` is the 16-byte
-id of a post (§4.2) or of a Distro message (§5.3).
+where `hash` is the channel hash or Distro Address and `id` is the id of a
+post (§4.2) or of a Distro message (§5.3).
 
 The asking node wants a pair when `hash` is a channel one of its devices
 subscribes to, or a Distro Address one of its devices is registered under,
 and it holds no item with that `id`.
 
-`/node/get`. Data: the wanted ids, `[id, ...]`. Answer: the items one after
-another, each as
+`/node/get`. Data: the wanted ids, `[bin(16) id, ...]`. Answer: one `bin`
+that holds the items one after another, each as
 
     hash (16) | id (16) | length (4 bytes, big-endian) | item
 
 up to the answering node's limits (§10): 100 MB in one answer, and 1000 MB
 an hour for all peers together. What does not fit is left out and comes in
 a later round.
-
-In these two requests every byte string (each `hash`, each `id`, and the
-whole answer of `/node/get`) is written as a msgpack array of integers 0
-to 255, one for each byte, and not as `bin`. That is how old-version nodes
-write them, and they read nothing else. (→ Decisions 10)
 
 ### 9.3 Taking items in
 
@@ -711,11 +759,13 @@ renews all of them at that node.
 
 ### Limits
 
-- Queue: 256 entries for a device and 4096 in all. When a device's queue is
-  full its oldest entry is dropped. When the whole queue is full, the
-  oldest entry of the device that holds the most is dropped.
-- A pull page: 25 items, 1,048,511 bytes. A post: 1,000,000 bytes. A Distro
-  Sync message: the node's LXMF limit. Relays for one device: 4.
+- Queue: for one device, as many entries as its tier allows (256, or 1024
+  for a VIP), and 4096 in all. When a device's queue is full its oldest
+  entry is dropped. When the whole queue is full, the oldest entry of the
+  device that holds the most is dropped.
+- A pull page: as many items as the device's tier allows (25), and
+  1,048,511 bytes. A post: 1,000,000 bytes. A Distro Sync message: the
+  node's LXMF limit. Relays for one device: 4.
 - Storage: when the store is full the oldest items are dropped to make
   room; if that is not enough the new item is refused (`failed`).
 - Node-to-node sync: 100 MB in one answer, 1000 MB an hour.
@@ -728,16 +778,27 @@ renews all of them at that node.
 |---|---|---|
 | `name` | `rfed` | the display name in the announce |
 | `announce_interval_minutes`, `announce_at_start` | 360, yes | when the link address is announced |
-| `stamp_cost`, `stamp_flexibility` | 16, 3 | the cost of a post, and how far below it a stamp may fall |
-| `allow_subscription`, `allow_notify_registration` | yes, yes | whether the node takes subscriptions and relays |
-| `deferred_queue_limit`, `deferred_pull_batch_limit` | 256, 25 | the queue for one device, and the items in a pull page |
 | `limit_mb` | 2000 | storage for posts and Distro messages |
 | `channel_transfer_limit_mb`, `channel_sync_limit_mb` | 100, 1000 | the two sync limits |
 | `static_peers`, `from_static_only` | none, no | the listed peers, and whether only they are peers |
 | `backup` | yes | whether the node takes backup registrations |
+| `[vip] subscribers` | none | the Device Addresses of the VIP devices |
 
-LXMF's own settings stay LXMF's. One set of limits serves every device.
-(→ Decisions 1)
+A node sorts devices into two tiers: the **VIP tier**, for the devices its
+settings list, and the **default tier**, for every other device. Each tier
+has its own values of six settings, under `[policy.vip]` and
+`[policy.default]`:
+
+| Setting | Default tier | VIP tier | What it sets for a device of the tier |
+|---|---|---|---|
+| `stamp_cost` | 16 | 8 | the cost of its posts; 0 asks none |
+| `stamp_flexibility` | 3 | 2 | how far below the cost a stamp may fall |
+| `deferred_queue_limit` | 256 | 1024 | its queue |
+| `deferred_pull_batch_limit` | 25 | 25 | the items in one of its pull pages |
+| `allow_subscription` | yes | yes | whether it may subscribe to channels |
+| `allow_notify_registration` | yes | yes | whether it may register relays |
+
+LXMF's own settings stay LXMF's, and no tier touches them.
 
 ### Privacy
 
@@ -749,8 +810,9 @@ LXMF's own settings stay LXMF's. One set of limits serves every device.
 - A bridge knows a wake address, its push token, and when a wake came. It
   does not know the device's address, the node, the channel or the message.
 - The network sees a node's announces, a Distro's announce coming from
-  where its node is, and the wake address of a device with a mesh radio,
-  which nothing in its announce ties to the device or its Distro.
+  where its node is, and the wake address of a device on a low data rate
+  connection, which nothing in its announce ties to the device or its
+  Distro.
 - Node-to-node sync answers any caller with the list of everything a node
   stores and with any item asked for. The items are encrypted; the list
   shows which channel hashes and Distro Addresses a node carries, and how
@@ -780,6 +842,11 @@ also does the following, and nothing else of the old protocol:
    and keeps nothing of it. An old-version node that is refused, or not
    answered, sends the same push again every 30 seconds.
 
+On `rfed.node`, in both directions, every byte string of `/rfed/offer` and
+`/rfed/get` (each `hash`, each `id`, and the whole answer of `/rfed/get`)
+is written as a msgpack array of integers 0 to 255, one for each byte, and
+not as `bin`. Old-version nodes write them so and read nothing else.
+
 Posts and Distro messages cross between old and new nodes unchanged: their
 ids are made the same way on both.
 
@@ -800,7 +867,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | Node: `rfed.node` | kept for the transition | §11; then gone, sync is on the link |
 | Node: `rfed.channel`, `rfed.delivery`, `rfed.notify`, `rfed.channel.subscribe`, `rfed.channel.unsubscribe`, `rfed.channel.publish`, `rfed.channel.pull`, `rfed.channel.stream`, `rfed.propagation.stream`, `rfed.notify.register`, `rfed.notify.unregister`, `rfed.distro.register`, `rfed.distro.unregister`, `rfed.distro.list` | gone | Every operation is on the link. With them go 14 announces at each refresh and the rules for their order |
 | Device: `rfed.delivery` (its inbox) | gone | Decided 11-19: everything is fetched over the link |
-| Device: `rfed.notify` under its own identity | changed | Under its alias (§6.2). Announced only with a mesh radio, as today |
+| Device: `rfed.notify` under its own identity, hosted whenever a Bluetooth radio is set up | changed | Under its alias (§6.2), and hosted only on a low data rate connection (§6.5) |
 | Device: `rfed.distro.direct` and `rfed.distro.direct.<random>` | not in this standard | Offline use of a Distro is between clients; no node holds them |
 | Apple bridge: `apns.relay`, `apns.register`, `apns.unregister`, `rfed.apns` | changed | One address, `rfed.push`: wakes as packets, the token on a link |
 | Google bridge: `rfed.notify`, `fcm.register`, `fcm.unregister` | changed | The same one address, `rfed.push` |
@@ -809,7 +876,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 
 | Today | Now | How, or why |
 |---|---|---|
-| (none) | new: `/hello` | One hello at a start in place of the chatter for each channel |
+| (none) | new: `/hello` | One hello at a start in place of the chatter for each channel. It also says whether the registration is a home or a backup registration |
 | `/channel/subscribe` | changed | `[channel, wake]`, the caller known from the link; was `[channel, public key, signature]`. Answers `[true]`; was `[true, stamp cost]` or a bare `false`. Not sent at every start |
 | `/channel/unsubscribe` | changed | `channel` alone; was the same signed payload as subscribe |
 | `/channel/publish` | changed | A msgpack array; was one byte string ending in the stamp. `too_short`, `stamp_too_short` and `stamp_legacy` are now `invalid` or `stamp_invalid`; `store_failed` is `failed`; `too_large` and `is_distro` are new |
@@ -821,16 +888,16 @@ old-version node is gone, this section and `rfed.node` go with it.
 | `/propagation/offer` | gone | No node sends it on the link; LXMF peers use `lxmf.propagation` |
 | `/notify/register` | changed | One form, `[alias public key, bridge]`; was three forms, with the relay as hex text and a row for each channel. Ends after a year; never ended before |
 | `/notify/unregister` | changed | `[wake address, bridge]` |
-| `/notify/clear` | gone | No app calls it (→ Decisions 2) |
+| `/notify/clear` | gone | No app calls it (→ Open 1) |
 | `/distro/register` | changed | `[Distro public key, signature]`, and the device is the caller; was `[device key, Distro key, signature]` from any caller. Ends after a year; never ended before |
 | `/distro/unregister` | changed | `Distro Address`; a device removes itself |
 | `/distro/announce` | changed | `[announce, ratchet]`; was `[flags and announce, Distro key, signature]`. The outer signature is replaced by the rule that the caller is registered under the Distro |
 | `/distro/pull` | changed | Answers `[true, [message, ...], more]`; was pairs with the Distro Address |
-| `/distro/list` | gone | No app calls it (→ Decisions 2) |
+| `/distro/list` | gone | No app calls it (→ Open 1) |
 | (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19 |
-| `/node/offer`, `/node/get` | kept | As they are |
+| `/node/offer`, `/node/get` | changed | Bytes are written as `bin` (§9.2). Today they are arrays of integers, a form kept only toward old-version nodes (§11) |
 | `/node/backup/push` | gone | The app arranges the backup |
-| `/node/capabilities` | gone | No app calls it; the hello tells the costs (→ Decisions 2) |
+| `/node/capabilities` | gone | No app calls it; the hello tells the costs (→ Open 1) |
 
 **Pushes to a connected device**
 
@@ -857,7 +924,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 
 | Today | Now | How, or why |
 |---|---|---|
-| The signed payload `[value, public key, signature]` | gone | The link's identity serves every request (→ Decisions 4) |
+| The signed payload `[value, public key, signature]` | gone | The link's identity, proven by Reticulum's identify (§3.1), serves every request |
 | The Distro Sync proof in LXMF's upload | gone | `/distro/sync` |
 | A sync upload goes to every device, the sender included | changed | To the Distro's other devices |
 | The wake `{"receiver", "channel", "message"}`, sent to a relay found by trying two names | changed | `[node, message, channel]`, encrypted to the alias; the bridge gets `[wake address, id, encrypted wake]` |
@@ -865,8 +932,9 @@ old-version node is gone, this section and `rfed.node` go with it.
 | The push's `rfed` fields: receiver, channel, message, in hex | changed | `id` and the encrypted `wake` |
 | The retry schedule in `Notify.md` | gone | A wake is sent once |
 | The capabilities map | gone | With its request |
-| The backup push payload, the node's choice of a backup, rows dropped after 180 s, "not heard" after 90 s | gone | The app arranges the backup (§7) |
-| The VIP tier | gone | One set of limits (→ Decisions 1) |
+| The backup push payload, the node's choice of a backup, rows dropped after 180 s, "not heard" after 90 s | gone | The app makes a backup registration at a node it chooses (§7) |
+| The VIP tier | kept | Two tiers as today (§10). A VIP is listed by its Device Address; today by its identity hash. Its stamp cost applies to its posts; today the poster is not known, so everyone pays the default tier's |
+| A peer that is not listed is forgotten two hours after its last announce | changed | After 14 days not heard, as LXMF forgets a peer (§9.1) |
 | Protocol versions 1 and 2 side by side | gone | Version 3 only |
 | A subscription renewed by subscribing, pulling or naming it on a link | changed | Renewed by the hello |
 | A post under a Distro Address: stored, delivered to no one | changed | Refused with `is_distro` |
@@ -880,131 +948,151 @@ old-version node is gone, this section and `rfed.node` go with it.
 | Today | Now | How, or why |
 |---|---|---|
 | `name`, `announce_interval_minutes`, `announce_at_start` | kept | |
-| `[policy.default]` `stamp_cost`, `stamp_flexibility`, `deferred_queue_limit`, `deferred_pull_batch_limit`, `allow_notify_registration`, `allow_subscription` | kept | As plain settings: there is one tier |
-| `[policy.vip]` (the same six, and `trusted_backup_only`), `[vip] subscribers` | gone | With the VIP tier |
+| `[policy.default]` `stamp_cost`, `stamp_flexibility`, `deferred_queue_limit`, `deferred_pull_batch_limit`, `allow_notify_registration`, `allow_subscription` | kept | The default tier (§10) |
+| `[policy.vip]` (the same six), `[vip] subscribers` | kept | The VIP tier (§10). The list holds Device Addresses; today identity hashes |
 | `limit_mb`, `channel_transfer_limit_mb`, `channel_sync_limit_mb` | kept | |
 | `static_peers`, `from_static_only` | kept | They name link addresses now |
-| `primary_node`, `secondary_nodes`, `owner_offline_secs`, `trusted_backup_peers`, `trusted_backup_only` | gone | With the node-arranged backup. New: `backup` |
+| `primary_node`, `secondary_nodes`, `owner_offline_secs`, `trusted_backup_peers`, and `trusted_backup_only` in each tier | gone | With the node-arranged backup. New: `backup` |
 | `lxmf_propagation` | gone | An RFed node is an LXMF propagation node |
 | `lxmf_propagation_autopeer`, `lxmf_propagation_from_static_only`, `lxmf_propagation_sequential_validation`, `lxmf_propagation_static_peers_bypass_sequential`, `lxmf_propagation_max_inbound_syncs`, `transfer_limit_mb`, `sync_limit_mb`, `propagation_peers`, `peering_cost` | not in this standard | LXMF's own settings |
 | `[reticulum]`, `[interfaces]` | not in this standard | Reticulum's own |
 | Command-line flags (`--config`, `--rnsconfig`, `--identity`, `--name`, `--announce-interval`, `--no-announce-at-start`, `--stamp-cost`, `--stamp-flexibility`, `--peering-cost`, `--storage-limit`, `--static-peer`, `--from-static-only`, `-v`, `-q`, `-h`) | not in this standard | Implementation |
 | Bridge settings (`[bridge]` `identity_path`, `db_path`, `rns_config`, `rns_tcp_host`, `rns_tcp_port`, `rns_tcp_endpoints`; `[apns]` `key_file`, `key_id`, `team_id`, `bundle_id`, `sandbox`, `push_type`, `alert_title`, `alert_body`, `token_ttl`) | not in this standard | A bridge's own; `token_ttl` gives way to the one-year rule |
 
-## Appendix B. Decisions for James
+## Appendix B. Decisions
 
-Each is written into the text above as recommended. A "no" changes only the
-part named.
+### Decided by James, 2026-11-19
 
-1. **The VIP tier.** Recommended: remove it. Production's VIP list is
-   empty, and one set of limits is one thing fewer to freeze.
+His answers to the ten decisions of the first draft, in his words, and
+where each stands in the text. Decisions 2 and 8 are still open, below.
 
-2. **Three requests no app calls:** clear all wake registrations, list a
-   Distro's devices, ask for capabilities. Recommended: remove all three.
-   Registrations now end by themselves, the hello tells the costs, and a
-   request nobody calls is only something to keep working.
+1. **The VIP tier.** Asked: remove it? "No. It stays". §10 has the two
+   tiers as today's node has them.
 
-3. **One hello at a start.** Recommended: yes (§3.2). A start costs six
-   packets however many channels a device has (three to open the link, the
-   identify, the hello and its answer), against about four for each
-   channel today. The node's lists in the answer let the app repair what
-   either side lost.
+3. **One hello at a start.** "Yes". §3.2. A start costs six packets however
+   many channels a device has (three to open the link, the identify, the
+   hello and its answer), against about four for each channel today.
 
-4. **One way to say who you are.** Recommended: the link's identity for
-   everything, and a signature only for registering under a Distro (§3.1).
+4. **One way to say who you are.** "Yes. Make sure identity is proven
+   though". The link's identity serves every request, and §3.1 says what
+   proves it: a signature over that one link's id, checked before the node
+   knows any caller. The same holds at a bridge (§6.4).
    *The old race, looked at.* Reticulum's identify is one packet that gets
-   no acknowledgement. When every operation opened its own link, each sent
-   its identify and its request back to back: the request could be handled
-   before the node had taken in the identify, or the identify could be
-   lost on a radio link while the request arrived. The node then saw a
-   request from nobody and stayed silent, and clients slept after the
-   identify and hoped. Since 2026-04-19 requests have carried their own
-   key and signature instead, and only the pulls still rely on the
-   identify. Here the cause is gone, not hidden: there is
-   one identify for a connection instead of one for each operation; the
+   no acknowledgement. When every operation opened its own link and sent
+   its identify and its request back to back, the request could be handled
+   first, or the identify lost; the node then saw a request from nobody
+   and stayed silent. Here there is one identify for a connection; the
    hello's answer is the acknowledgement the identify lacks, and nothing
    is sent before it; a node handles one link's packets in order; and a
-   request from an unknown caller is refused aloud, never handled. What is
-   left: if the identify is lost, the hello is refused and that connection
-   attempt fails, as it does when any packet of the link's opening is
-   lost. It can cost an attempt; it cannot give a wrong result. The
-   signatures had a weakness of their own: they signed only the value, so
-   a subscribe was byte for byte an unsubscribe.
+   request from an unknown caller is refused aloud. If the identify is
+   lost, the hello is refused and that attempt fails: it can cost an
+   attempt, it cannot give a wrong result.
 
-5. **Who hosts a wake address, and how often it is announced.**
-   Recommended: only a device with a mesh radio, as today; it announces
-   when it connects to a radio through which it has not announced in the
-   last day (§6.5). An app on Wi-Fi or mobile data cannot be reached when
-   it sleeps, so the node would spend a packet on every wake for nothing.
-   An announce at every start would bring back the traffic the inbox's
-   removal took away.
+5. **Who hosts a wake address.** "Only low data rate connections. Low data
+   rate is determined by response time from RFed at start". §6.5, with the
+   measure DESIGN_PRINCIPLES §1 already has: a round trip over 1 second.
 
-6. **Should the new-version node be the Python node itself?** Recommended:
-   yes. A third of the Rust node is its port of LXMF's propagation node,
-   which a Python node has by importing LXMF, and everything in this
-   standard uses only what stock Reticulum and LXMF offer. Two things want
-   a short trial first: sending a Distro's announce on unchanged, and
+6. **The new-version node is the Python node.** "Yes". Two things want a
+   short trial first: sending a Distro's announce on unchanged, and
    catching a message for a Distro before LXMF stores it, both without
    touching LXMF's code. The Rust node stays the old-version node until
    the transition ends.
 
-7. **Backup: the three open details** (§7).
-   - *How "not heard" is judged.* Recommended: by the sync, not by a clock:
-     from the moment a sync with the home node fails, until its announce
-     arrives or a sync with it works. Nodes already sync every ten
-     seconds, so a failure shows within seconds and needs no timer of its
-     own. For this the backup node keeps the home node as a peer for as
-     long as a device is registered for it, whatever becomes of other
-     peers (10): a peer that had been forgotten would never fail a sync,
-     and the backup node would stay quiet for a home node that is gone.
-   - *What is queued on taking over.* Recommended: what arrived at the
-     backup node since it last heard the home node, and nothing older.
-     Anything older was the home node's to deliver and is in its queue
-     when it returns; queueing the whole store, as today, would hand a
-     device hundreds of posts it has.
-   - *How the app picks its backup.* Recommended: the nearest node (fewest
-     hops) that announces backup, and the user can choose another; a node
-     refuses when it has never heard the home node's announce. The nearest
-     is the one most likely to be reachable from where the device is, and
-     a node that cannot reach the home node cannot stay quiet for it.
+7. **Backup.** "Yes" to the three details: "not heard" is judged by the
+   sync and not by a clock; on taking over, a node queues what arrived
+   since it last heard the home node and nothing older; the app picks the
+   nearest node that takes backup, and the user can choose another. And:
+   "we might need to establish a specific Backup registration for a node.
+   That way it keeps everything for the device but it doesn't push or
+   notify anything unless activated". §7.1 defines it.
 
-8. **Wakes through a bridge.** On 10-25 you decided: registrations at the
-   bridges are signed, each phone has an alias that is never announced, the
-   node gives the bridge only the alias, one notification for a message,
-   no extra shared key. Suggested then and still waiting for your yes: the
-   notification's id is a hash of the alias's address and the message id,
-   and the channel and message id travel encrypted to the alias. §6 is
-   written that way. Two things are added here: the alias also serves the
-   device's own wake address on a mesh radio, so there is one wake form
-   and that announce no longer shows the device's identity; and a bridge
-   has one address, where "signed" means the device identifies with its
-   alias on a link. Recommended: yes to all of it. A bridge then learns
-   nothing but "this token, now".
+9. **Three readings of short answers.** "Correct." Distro Sync is a request
+   of its own and needs no LXMF stamp (§5.5); the year of a relay, and of
+   a Distro registration, runs from the device's last hello (§10); the
+   kind of registration is said once, in the hello (§7.1).
 
-9. **Readings taken of short answers.** Say if one is wrong.
-   - "Distro Sync can occur directly with RFed": read as a request of its
-     own to RFed (`/distro/sync`), not an LXMF upload, so it needs no LXMF
-     stamp. The other reading keeps LXMF's upload on the link and has the
-     node recognise the uploader; that costs the phone a stamp for every
-     sync.
-   - "Wake registration can have a 1 year expiry": read as one year after
-     the device's last hello, which renews it, so an app in use never
-     loses it. The same year is given to a device's registration under a
-     Distro, which never ends today.
-   - "The app arranges" the backup: the mark is said once, in the hello,
-     and covers the device at that node; it is not repeated in each
-     registration.
+10. **Found while writing.** "Anything unknown about peer to peer
+    communication should default to standard LXMF Propagation protocol".
+    §9 says so. Two things follow LXMF now: bytes between nodes are `bin`,
+    and a peer that is not listed is forgotten after 14 days not heard.
+    Today's forms stay only toward old-version nodes (§11).
 
-10. **Found while writing.**
-    - Today a node forgets a peer that is not in its settings two hours
-      after that peer's last announce, and nodes announce every six hours.
-      As read in the code, such peers sync about two hours in six. §9.1
-      describes it as it is. Say whether that is wanted, or whether a peer
-      should be kept while its announces keep coming.
-    - Old-version nodes write the ids in the sync as lists of numbers, not
-      as bytes, which makes a transfer about half as large again. §9.2
-      keeps that, so that one description serves old and new nodes. It can
-      change only when the old-version nodes are gone, and should be
-      settled before the standard is frozen.
-    - Two limits the standard needed and today's node lacks: the largest
-      post (1,000,000 bytes) and the relays one device may have (4).
+### Still open
+
+**Open 1 (was decision 2). Three things a node can be asked today that no
+app ever asks.** James: "I have no idea what you're saying". Put plainly,
+today's node answers these three questions, and none of the three apps
+sends any of them:
+
+- "Forget every way you have of waking me", all at once. The apps remove
+  them one at a time, and in this standard an unused one ends by itself
+  after a year.
+- "Which devices are registered under this Distro?" The apps keep their
+  own list of a Distro's devices and never ask the node for one.
+- "What can you do, and what does a post cost?" The apps read the cost
+  from the node's announce today, and from the hello in this standard.
+
+This standard leaves all three out (Appendix A: `/notify/clear`,
+`/distro/list`, `/node/capabilities`). Recommended: leave them out. A
+question nobody asks is still something to describe, test and keep working.
+
+**Open 2 (was decision 8). Keeping addresses out of push notifications.**
+James: "Don't know what you're talking about". This is his item of that
+name from 10-25 (`../STATUS.md` §4). Put plainly:
+
+- *Today.* To wake a sleeping phone, a node hands the push bridge the
+  phone's own address and the message's id, and Apple or Google see that
+  address in every push. Anyone can register a push token under someone
+  else's address, and so move that person's notifications to their own
+  phone. Anyone who knows an address can make that phone ring.
+- *Decided on 10-25, and written into §6.* Each phone makes a second
+  identity, used only for being woken and never announced (the alias). It
+  registers its push token by proving it holds that identity. The node
+  gives the bridge only the alias. A message still makes one notification,
+  and there is no extra shared key.
+- *Suggested on 10-25, still waiting for a yes, and written into §6.*
+  (a) Each push carries a number made from the alias and the message, so
+  that a phone woken for one message by two nodes shows one notification;
+  the number tells Apple or Google nothing. (b) What the wake is about
+  (which node, which message, which channel) is locked so that only the
+  phone can read it.
+- *Added in this draft.* (c) The alias is also the address at which a
+  device on a low data rate connection is woken (§6.5), so that its
+  announce does not show whose it is. (d) A bridge has one address in
+  place of three or four.
+
+Recommended: yes to (a) to (d). A bridge, Apple and Google then learn only
+"this token, now".
+
+**Open 3. Readings taken of the 11-19 answers.** Say if one is wrong.
+
+- *The backup registration.* "Keeps everything" is read as: the node holds
+  the device's registrations and stores what arrives for them, and queues
+  and sends nothing. "Activated" is read as: the node stops hearing the
+  home node, or the device itself links to the node. The other reading of
+  "keeps everything", that the node also queues every item so that all of
+  it can be pulled on activation, would hand a device a full queue of
+  items it already has at each take-over, against the yes to "nothing
+  older". What follows from the reading taken: a device that turns to its
+  backup node while that node still hears the home node gets what arrives
+  from then on, and older items wait at the home node.
+- *Low data rate.* "Response time from RFed at start" is read as the round
+  trip Reticulum measures when the device's link to the node comes up,
+  with the 1 second DESIGN_PRINCIPLES §1 already has. A device whose
+  connection is fast at a start removes its own relay. How often the wake
+  address is announced was not answered; it stays as first proposed, at
+  most once a day over one connection. What follows: a phone that was on a
+  fast connection at its last start, and then has only its radio left, is
+  not woken over the radio until it is next opened. Today it is, because a
+  radio that is set up is enough.
+- *The VIP tier.* A VIP is listed by its Device Address (today by its
+  identity hash; production's list is empty). Its stamp cost now applies
+  to its posts: today the poster of a post is not known, so everyone pays
+  the default tier's cost.
+- *"Default to standard LXMF propagation"* is applied to the two things
+  that were asked. What today's sync is known to do stays: who the peers
+  are, the two requests, the rounds, the limits, and that it answers any
+  caller.
+- Two limits the standard needed and today's node lacks, which no answer
+  covers: the largest post (1,000,000 bytes) and the relays one device may
+  have (4).
