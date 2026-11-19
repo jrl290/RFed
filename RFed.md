@@ -1019,7 +1019,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 ## Appendix B. Decisions
 
 James decided these on 2026-11-19, and his words are quoted. The numbers
-are those of the first draft's questions.
+are those of the first draft's questions; 11 came up afterwards.
 
 1. **The VIP tier.** Asked whether to remove it: "No. It stays". §10.
 2. **Three requests no app sends.** "I think we need to have the "Forget
@@ -1061,9 +1061,8 @@ are those of the first draft's questions.
      too. Today's node sends the plain way, through the Rust port, which
      has that rule only in its older and narrower form.
 
-   The trial also showed what a repeated announce does (§5.2, and "Not yet
-   decided" below). The Rust node stays the old-version node until the
-   transition ends.
+   The trial also showed what a repeated announce does (§5.2, and item 11).
+   The Rust node stays the old-version node until the transition ends.
 7. **Backup.** The app picks the nearest node that takes backup, and the
    user can choose another: "Yes". And: "we might need to establish a
    specific Backup registration for a node. That way it keeps everything
@@ -1092,6 +1091,20 @@ are those of the first draft's questions.
     communication should default to standard LXMF Propagation protocol".
     §9: bytes are `bin`, and a peer that is not listed is forgotten after
     14 days not heard.
+11. **How often a device hands in a new announce of its Distro.** "Once a
+    day". The question came out of the trial of item 6. Today a device
+    makes a new announce and hands it in at every start, so the network
+    hears of a Distro whenever one of its devices starts. The first
+    write-up of this standard had cut that to "when it changes", to keep a
+    start at six packets. The trial showed what that costs: the node can
+    only repeat the announce it holds, and a repeat is taken in only where
+    the Distro has been forgotten. In each week there could then be up to
+    six hours, the time between two of the node's repeats, in which
+    someone new who has only the Distro Address cannot get its key. Today
+    that happens only to a Distro whose devices have all been off for a
+    week. With a new announce once a day, one start in a day costs eight
+    packets and the others six. The choices not taken: every start, as
+    today, and only when it changes. §5.2.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
@@ -1129,21 +1142,8 @@ otherwise.
   requests, the rounds, the limits, and that it answers any caller.
 - Two limits the standard needed and today's node lacks: the largest post
   (1,000,000 bytes) and the relays one device may have (4).
-
-**Not yet decided.** Put to James on 2026-11-19. Until he answers, the
-text carries the writer's proposal.
-
-- *How often a device hands in a new announce of its Distro.* Today a
-  device makes a new one and hands it in at every start, so the network
-  hears of a Distro whenever one of its devices starts. The first write-up
-  of this standard cut that to "when it changes", to keep a start at six
-  packets. The trial of item 6 showed what that costs. The node can only
-  repeat the announce it holds, and a repeat is taken in only where the
-  Distro has been forgotten. So the network would hear of a Distro about
-  once a week, and in each week there could be up to six hours, the time
-  between two of the node's repeats, in which someone new who has only
-  the Distro Address cannot get its key. Today that happens only to a
-  Distro whose devices have all been off for a week. Proposed in §5.2: a
-  new announce at a hello when the last one handed in is a day old. One
-  start in a day then costs eight packets. The other choices are every
-  start, as today, and only when it changes.
+- *"Once a day"* is read as it was put to him: at a start, which begins
+  with a hello, when the device's last hand-in is a day old or more. The
+  day is counted for each node, so a backup node gets a new announce at
+  the device's hellos there. Nothing is sent on a timer: a device that
+  keeps one link for days hands in none until its next hello.
