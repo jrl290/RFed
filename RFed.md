@@ -227,7 +227,8 @@ From the node to a device, on the device's link (§3.4):
 | `/lxmf/delivery` | `bin`: one LXMF message, for the Device Address or for a Distro the device is registered under | `[true]` |
 
 From one node to another: `/node/offer` and `/node/get`. They need no
-identity and no hello; §9.2 has their forms.
+hello. The calling node identifies, and is answered only when it is one of
+the answering node's peers; §9.2 has the rule and their forms.
 
 ### 3.4 Live delivery and its proof
 
@@ -756,14 +757,32 @@ heard it for 14 days, counted from its last announce or from the last
 round with it that worked. A listed peer is never forgotten.
 
 With each peer the node runs rounds. One round: open a link to the peer's
-`rfed.link`, send `/node/offer`, send `/node/get` if anything is wanted,
-close the link. After a round that worked, the next one starts 10 seconds
-later. After one that failed, the wait doubles each time, from 10 seconds
-up to an hour; the peer's announce, or a round that works, ends the wait.
+`rfed.link`, identify with the node's own identity (Reticulum's link
+identify, §3.1), send `/node/offer`, send `/node/get` if anything is
+wanted, close the link. After a round that worked, the next one starts 10
+seconds later. After one that failed or was refused, the wait doubles each
+time, from 10 seconds up to an hour; the peer's announce, or a round that
+works, ends the wait.
 
 ### 9.2 The two requests
 
-Both are answered to any caller. Neither needs an identity.
+Both are answered only to a peer, as an LXMF propagation node hands its
+messages only to its peers. The answering node takes the caller from the
+link's identity (§3.1) and works out the link address that identity gives
+(`rfed.link`, §2):
+
+    no identity on the link                       [false, "no_identity"]
+    that address is not one of its peers (§9.1)   [false, "not_a_peer"]
+    otherwise                                     the answer below
+
+Neither answer below can be mistaken for a refusal: the first is a list of
+pairs, the second a `bin`.
+
+A node knows another as a peer once it has heard its announce, or by its
+settings. So a node that has just started is answered by every node that
+heard the announce it sent at its start. It refuses the others itself
+until their announces reach it, unless its settings list them. Sync
+between the two, in either direction, begins then.
 
 `/node/offer`. Data: the ids of what the asking node holds for its own
 devices' channels and Distros, `[bin(16) id, ...]` (today's nodes send
@@ -868,10 +887,12 @@ LXMF's own settings stay LXMF's, and no tier touches them.
 - The network sees a node's announces, a Distro's announce coming from
   where its node is, and the wake address of a device that hosts it
   (§6.5), which nothing in its announce ties to the device or its Distro.
-- Node peer sync answers any caller with the list of everything a node
-  stores and with any item asked for. The items are encrypted; the list
-  shows which channel hashes and Distro Addresses a node carries, and how
-  much. This is as today.
+- Node peer sync answers a peer with the list of everything a node stores
+  and with any item asked for. The items are encrypted; the list shows
+  which channel hashes and Distro Addresses a node carries, and how much.
+  A peer is not a trusted party: unless a node takes only its listed
+  peers, any node whose announce it has heard is one, as with LXMF. For as
+  long as `rfed.node` is kept, a node also answers any caller there (§11).
 - Anyone who learns an announced wake address can send it a packet. A
   device therefore acts only on a wake that names its home or backup node,
   and all it then does is link and say hello.
@@ -888,7 +909,8 @@ also does the following, and nothing else of the old protocol:
    old-version node does, with the app_data
    `[name, channel stamp cost or nil, 2, LXMF stamp cost or nil, LXMF limit in kB or nil]`.
 2. It answers there `/rfed/offer` and `/rfed/get`, which are `/node/offer`
-   and `/node/get` (§9.2) under their old paths.
+   and `/node/get` (§9.2) under their old paths. There it answers any
+   caller and asks for no identity, as old-version nodes do.
 3. It runs its rounds with an old-version peer on that peer's `rfed.node`,
    with those two paths. An old-version peer is one it knows from an
    `rfed.node` announce, or by an `rfed.node` address in its settings, and
@@ -950,7 +972,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | `/distro/pull` | changed | Answers `[true, [message, ...], more]`; was pairs with the Distro Address |
 | `/distro/list` | gone | No app calls it |
 | (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19 |
-| `/node/offer`, `/node/get` | changed | Bytes are written as `bin` (§9.2). Today they are arrays of integers, a form kept only toward old-version nodes (§11) |
+| `/node/offer`, `/node/get` | changed | Answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin` (§9.2). Today they are arrays of integers, a form kept only toward old-version nodes (§11) |
 | `/node/backup/push` | gone | The app arranges the backup |
 | `/node/capabilities` | gone | No app calls it. The cost of a post is read from the node's announce |
 
@@ -1019,7 +1041,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 ## Appendix B. Decisions
 
 James decided these on 2026-11-19, and his words are quoted. The numbers
-are those of the first draft's questions; 11 came up afterwards.
+are those of the first draft's questions; 11 and 12 came up afterwards.
 
 1. **The VIP tier.** Asked whether to remove it: "No. It stays". §10.
 2. **Three requests no app sends.** "I think we need to have the "Forget
@@ -1105,6 +1127,19 @@ are those of the first draft's questions; 11 came up afterwards.
     week. With a new announce once a day, one start in a day costs eight
     packets and the others six. The choices not taken: every start, as
     today, and only when it changes. §5.2.
+12. **Who a node answers when it is asked what it holds.** "Yes, follow
+    the standard". Today `/node/offer` and `/node/get` are answered to any
+    caller, and no identity is asked: anyone on the network can read the
+    list of everything a node stores and fetch any item, encrypted as it
+    is. Today's specification had listed this as James's decision since
+    2026-10-03. He asked first what LXMF Propagation does, and what
+    separates a peer from a stranger that calls itself one. What he was
+    told: an LXMF node hands its messages only to its peers, and with its
+    default settings any node whose announce it hears becomes a peer, so
+    the one wall is an operator's own list. On that he decided for the
+    standard: the two requests are answered only to a caller that has
+    identified itself and is one of the node's peers. §9.2. On `rfed.node`
+    nothing changes until it goes (§11).
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
@@ -1139,8 +1174,8 @@ otherwise.
   default tier's).
 - *"Default to standard LXMF propagation"* is applied to what was open.
   What today's sync is known to do stays: who the peers are, the two
-  requests, the rounds and the limits. Whether it goes on answering any
-  caller is not yet decided (below).
+  requests, the rounds and the limits. Who is answered was decided
+  afterwards (item 12).
 - Two limits the standard needed and today's node lacks: the largest post
   (1,000,000 bytes) and the relays one device may have (4).
 - *"Once a day"* is read as it was put to him: at a start, which begins
@@ -1148,20 +1183,12 @@ otherwise.
   day is counted for each node, so a backup node gets a new announce at
   the device's hellos there. Nothing is sent on a timer: a device that
   keeps one link for days hands in none until its next hello.
-
-**Not yet decided.** Put to James on 2026-11-19. Until he answers, the
-text describes today's node.
-
-- *Who a node answers when it is asked what it holds.* Today
-  `/node/offer` and `/node/get` are answered to any caller, and no
-  identity is asked (§9.2). So anyone on the network can read the list of
-  everything a node stores, for every channel and every Distro, and fetch
-  any item. What a message says stays hidden, because it is encrypted.
-  What shows is that an address has messages at the node, how many, how
-  large and when they came (§10). Today's specification has listed this
-  as James's decision since 2026-10-03, and it becomes permanent when the
-  standard is frozen. The other choice: the two requests are answered
-  only to a caller that has identified itself and is one of the node's
-  peers (§9.1), while old-version nodes are answered as today until they
-  are retired (§11). Also kept from today, and permanent with the freeze:
-  a node answers with its whole list at every round.
+- *"Follow the standard"* is read as the choice put to him as "only its
+  peers", which makes RFed as open as LXMF and no more. It is not read as
+  changing how the sync works: a node still asks its peer for the whole
+  list at every round and fetches what it wants, where LXMF pushes.
+  LXMF's proof of work between peers has no counterpart, because no node
+  pushes into another. Who the peers are stays as §9.1 has it. LXMF's two
+  limits on peers it finds by itself (heard within 4 hops, 20 at most)
+  are not taken over: today's sync has neither, and they would change who
+  syncs with whom.
