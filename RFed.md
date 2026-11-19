@@ -12,7 +12,9 @@ RFed-rust's `SPEC.md` stay as the record of the old-version node. "Today"
 below means that node (RFed-rust main, e20c938).
 
 James decided the first draft's ten open points on 2026-11-19. Appendix B
-records his answers, and the readings taken of the shorter ones.
+records his answers, and the readings taken of the shorter ones. One point
+he raised afterwards is not yet decided: proof of work between nodes (the
+end of Appendix B).
 
 | | Today | This standard |
 |---|---|---|
@@ -1186,9 +1188,76 @@ otherwise.
 - *"Follow the standard"* is read as the choice put to him as "only its
   peers", which makes RFed as open as LXMF and no more. It is not read as
   changing how the sync works: a node still asks its peer for the whole
-  list at every round and fetches what it wants, where LXMF pushes.
-  LXMF's proof of work between peers has no counterpart, because no node
-  pushes into another. Who the peers are stays as §9.1 has it. LXMF's two
-  limits on peers it finds by itself (heard within 4 hops, 20 at most)
-  are not taken over: today's sync has neither, and they would change who
-  syncs with whom.
+  list at every round and fetches what it wants, where LXMF pushes. Who
+  the peers are stays as §9.1 has it. LXMF's two limits on peers it finds
+  by itself (heard within 4 hops, 20 at most) are not taken over: today's
+  sync has neither, and they would change who syncs with whom. LXMF's
+  proof of work between nodes was left out of this reading, for a reason
+  that does not hold (that no node pushes into another: a node asks every
+  peer for items, which protects it no better). Whether it belongs here
+  is not yet decided (below).
+
+**Not yet decided.** Raised by James on 2026-11-19: "Do we not have any
+proof of work between nodes?" Until he decides, the text describes today's
+node.
+
+- *Proof of work between nodes.* For ordinary LXMF messages there is, and
+  it is LXMF's own (§8). A node that hands messages to another first works
+  out a key for the two of them, at the cost the receiving node announces.
+  Every message keeps its stamp, and each node checks it again at its own
+  cost before it stores the message; a peer whose messages fail is cut off
+  and made to wait.
+
+  RFed's own sync has neither, today and in this text. A post's stamp is
+  checked once, by the node it is posted at, and is not kept (§4.2). A
+  message for a Distro that came through LXMF had its stamp checked by
+  LXMF, and RFed does not keep it (§5.3). A Distro Sync message has none
+  (§5.5, item 9). A node stores what a peer hands it as it comes, under
+  the id it is told (§9.3). And a peer is any node whose announce it has
+  heard, unless its settings take only listed ones (§9.1).
+
+  So the cost of a post, and LXMF's cost of a message to a Distro, are
+  paid only by a sender who comes through a device's link or LXMF's
+  upload. Whoever announces a version-3 link address is asked what it
+  holds by every node that hears it and does not keep to listed peers. It
+  can answer with items of its own making, for any channel those nodes'
+  devices subscribe to and any Distro registered at them (§9.2). Each
+  node stores them, hands them to the devices, queues them, and wakes
+  phones for them. Nothing is paid for any of it, and nothing about an
+  item shows a node whether work was done for it.
+
+  This becomes permanent with the freeze: what a node keeps with an item,
+  how an id is made, and what `/node/get` carries are the standard.
+
+  The choices:
+
+  1. As LXMF does. An item keeps its stamp, the stamp travels with it,
+     and every node checks it at its own cost before it stores the item.
+     That would change:
+     - §4.2: a post is stored with its stamp, and its id is made from
+       `channel | post` (the hash a wake already names, §6.3) and is no
+       longer random, so that one stamp pays for one post however often a
+       peer hands it over;
+     - §5.3: a message for a Distro is stored with LXMF's stamp;
+     - §9.2, §9.3: `/node/get` carries the stamp; the asking node makes
+       the id itself, checks the stamp, and stores nothing that fails; a
+       peer that hands over such items waits as after a failed round;
+     - §5.5: a Distro Sync message has no stamp. It would need a proof of
+       its own that any node can check: a signature made with the
+       Distro's key, which every node with a device under the Distro
+       holds (§5.1). The other way is a stamp for every Distro Sync
+       message, which item 9 set aside;
+     - §10: each node asks its own cost, as with LXMF. A VIP's own cost
+       of a post would count at its node only, and a post from a node
+       that asks no cost would stop at the nodes that ask one;
+     - §11: an old-version node keeps no stamps and makes a post's id at
+       random, so a new-version node could take its items only on its
+       operator's word, from old-version nodes its settings list.
+  2. As today. The cost is paid once, where an item enters, and nodes take
+     each other's items on trust. The standard then says so in plain
+     words, and an operator who will not trust nodes it has only heard of
+     takes only its listed peers (§9.1).
+
+  LXMF's other proof of work, the key for a pair of nodes, is worked out
+  once and prices nothing after that. Taken over alone it would close
+  nothing.
