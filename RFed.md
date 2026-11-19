@@ -533,14 +533,19 @@ Distros and relays.
 
 A node whose settings say `backup = no` announces `backup` false and
 refuses such a hello with `no_backup`. A node refuses with `home_unknown`
-when the home node named is not one it syncs with (§9), because it could
-not tell whether that node is up.
+when it has never heard a version-3 link announce of the home node named,
+or when its settings say `from_static_only` and that node is not listed:
+it could not sync with that node, and so could not tell whether it is up.
+Otherwise it makes the home node a peer (§9.1) if it is not one already,
+and keeps it a peer for as long as a device is registered here in backup
+for it. (→ Decisions 7)
 
 ### 7.2 What a node does
 
 A node counts another node as **heard** from the moment that node's
 announce arrives or a sync with it succeeds, and as **not heard** from the
-moment a sync with it fails. (→ Decisions 7)
+moment a sync with it fails. A home node it has only just made a peer
+counts as not heard until the first of these. (→ Decisions 7)
 
     node, when something arrives for a device registered here:
         if the device holds its link here:
@@ -638,7 +643,8 @@ new but the address it runs on.
 A node's peers are the nodes listed in its settings and the nodes whose
 link announce (version 3) it has heard. A node whose settings say
 `from_static_only` takes only the listed ones. A peer that is not listed is
-forgotten two hours after its last announce. (→ Decisions 10)
+forgotten two hours after its last announce, unless it is the home node of
+a device registered here for backup (§7.1). (→ Decisions 10)
 
 With each peer the node runs rounds. One round: open a link to the peer's
 `rfed.link`, send `/node/offer`, send `/node/get` if anything is wanted,
@@ -947,7 +953,10 @@ part named.
      from the moment a sync with the home node fails, until its announce
      arrives or a sync with it works. Nodes already sync every ten
      seconds, so a failure shows within seconds and needs no timer of its
-     own.
+     own. For this the backup node keeps the home node as a peer for as
+     long as a device is registered for it, whatever becomes of other
+     peers (10): a peer that had been forgotten would never fail a sync,
+     and the backup node would stay quiet for a home node that is gone.
    - *What is queued on taking over.* Recommended: what arrived at the
      backup node since it last heard the home node, and nothing older.
      Anything older was the home node's to deliver and is in its queue
@@ -955,9 +964,9 @@ part named.
      device hundreds of posts it has.
    - *How the app picks its backup.* Recommended: the nearest node (fewest
      hops) that announces backup, and the user can choose another; a node
-     refuses when it does not sync with the home node. The nearest is the
-     one most likely to be reachable from where the device is, and a node
-     that cannot hear the home node cannot stay quiet for it.
+     refuses when it has never heard the home node's announce. The nearest
+     is the one most likely to be reachable from where the device is, and
+     a node that cannot reach the home node cannot stay quiet for it.
 
 8. **Wakes through a bridge.** On 10-25 you decided: registrations at the
    bridges are signed, each phone has an alias that is never announced, the
