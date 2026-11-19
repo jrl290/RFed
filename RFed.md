@@ -186,7 +186,8 @@ Distro Address registered here); `no_backup` (§7.1);
 The device compares lists 1 to 3 with its own and sends only the
 differences: a subscription the node has lost, a row the device no longer
 wants. It pulls each entry of list 4 that it still wants, and fetches from
-LXMF when 5 is not zero. Nothing else is said at a start.
+LXMF when 5 is not zero. Nothing else is said at a start, except a Distro's
+announce when one is due (§5.2).
 
 ### 3.3 Requests
 
@@ -390,9 +391,21 @@ one accepted, and sends it into the network unchanged: at once, and again
 each time the node announces itself, for as long as a device is registered
 under the Distro.
 
-A device hands in an announce after registering when the hello says the
-node holds none (list 2), and whenever the Distro's announce changes. Not
-at a start. What the announce's app_data says is between clients.
+Reticulum takes in an announce it has heard before only where it no longer
+holds a path to the address, and it holds a path for about a week. So the
+node's repeats bring a Distro back where it has been forgotten, and change
+nothing where it is still known. Only a new announce is taken in
+everywhere, and only a device can make one.
+
+A device makes a new announce and hands it in:
+
+- after registering, when the hello says the node holds none (list 2);
+- whenever what the announce says changes;
+- at a hello, when a day or more has passed since it last handed one in at
+  this node.
+
+At any other start it hands in none. What the announce's app_data says is
+between clients.
 
 ### 5.3 Catching a message, and the Distro Fanout
 
@@ -933,7 +946,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | `/notify/clear` | changed | Now `/forget`, Forget me (§3.6): it ends everything the device has registered at the node, its subscriptions and its Distro registrations as well as its relays. Nothing queued for it is deleted |
 | `/distro/register` | changed | `[Distro public key, signature]`, and the device is the caller; was `[device key, Distro key, signature]` from any caller. Ends after a year; never ended before |
 | `/distro/unregister` | changed | `Distro Address`; a device removes itself |
-| `/distro/announce` | changed | `[announce, ratchet]`; was `[flags and announce, Distro key, signature]`. The outer signature is replaced by the rule that the caller is registered under the Distro |
+| `/distro/announce` | changed | `[announce, ratchet]`; was `[flags and announce, Distro key, signature]`. The outer signature is replaced by the rule that the caller is registered under the Distro. Handed in when the node holds none, when what it says changes, and at a hello once a day at most; was handed in at every start |
 | `/distro/pull` | changed | Answers `[true, [message, ...], more]`; was pairs with the Distro Address |
 | `/distro/list` | gone | No app calls it |
 | (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19 |
@@ -1030,11 +1043,27 @@ are those of the first draft's questions.
 5. **Who hosts a wake address.** "Only low data rate connections. Low data
    rate is determined by response time from RFed at start", and then
    "agree about having a radio is enough". §6.5.
-6. **The new-version node is the Python node.** "Yes". Two things want a
-   short trial first, both without touching LXMF's code: sending a
-   Distro's announce on unchanged, and catching a message for a Distro
-   before LXMF stores it. The Rust node stays the old-version node until
-   the transition ends.
+6. **The new-version node is the Python node.** "Yes". Two things wanted a
+   trial first: sending a Distro's announce on unchanged, and catching a
+   message for a Distro before LXMF stores it. Both were tried on
+   2026-11-19 and both work, on Reticulum 1.5.2 and LXMF 1.1.1 as
+   published, with no line of either changed or copied (the record is
+   `RFed-python-trials/REPORT.md` in the workspace). §5.3 and §8 can be
+   met as written. Each of the two leans on a part of the library that its
+   documentation does not describe:
+   - a message is caught by putting RFed's own step in front of one method
+     of LXMF's router, a method that has the same form in LXMF 0.9.4 and
+     1.1.1;
+   - a Distro's announce goes out only when the node hands it to each of
+     its interfaces itself. Reticulum 1.5.2 no longer sends an announce
+     for an address that the node neither hosts nor holds a path to, so
+     the plain way is closed, and a later release could close this one
+     too. Today's node sends the plain way, through the Rust port, which
+     has that rule only in its older and narrower form.
+
+   The trial also showed what a repeated announce does (§5.2, and "Not yet
+   decided" below). The Rust node stays the old-version node until the
+   transition ends.
 7. **Backup.** The app picks the nearest node that takes backup, and the
    user can choose another: "Yes". And: "we might need to establish a
    specific Backup registration for a node. That way it keeps everything
@@ -1100,3 +1129,21 @@ otherwise.
   requests, the rounds, the limits, and that it answers any caller.
 - Two limits the standard needed and today's node lacks: the largest post
   (1,000,000 bytes) and the relays one device may have (4).
+
+**Not yet decided.** Put to James on 2026-11-19. Until he answers, the
+text carries the writer's proposal.
+
+- *How often a device hands in a new announce of its Distro.* Today a
+  device makes a new one and hands it in at every start, so the network
+  hears of a Distro whenever one of its devices starts. The first write-up
+  of this standard cut that to "when it changes", to keep a start at six
+  packets. The trial of item 6 showed what that costs. The node can only
+  repeat the announce it holds, and a repeat is taken in only where the
+  Distro has been forgotten. So the network would hear of a Distro about
+  once a week, and in each week there could be up to six hours, the time
+  between two of the node's repeats, in which someone new who has only
+  the Distro Address cannot get its key. Today that happens only to a
+  Distro whose devices have all been off for a week. Proposed in §5.2: a
+  new announce at a hello when the last one handed in is a day old. One
+  start in a day then costs eight packets. The other choices are every
+  start, as today, and only when it changes.
