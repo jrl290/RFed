@@ -113,8 +113,7 @@ node's `rfed.link`.
 
 1. The device identifies with Reticulum's link identify, using the identity
    its Device Address is made from, and then sends `/hello`. It sends
-   nothing else until the hello is answered. (A device that only wants to
-   be forgotten sends `/forget` in its place, §3.6.)
+   nothing else until the hello is answered.
 2. A node answers any device request on a link whose caller it does not
    know with `[false, "no_identity"]`, at once. It never handles such a
    request as anonymous and never stays silent.
@@ -122,7 +121,7 @@ node's `rfed.link`.
    has failed.
 4. A node handles the packets of one link in the order they arrive.
 5. Until its hello has been answered `true`, a device is refused everything
-   else with `[false, "no_hello"]`, except `/forget`.
+   else with `[false, "no_hello"]`.
 
 **What proves the caller.** Reticulum's identify carries the device's
 public key and a signature, made with the device's private key, over this
@@ -198,6 +197,7 @@ From a device to the node:
 | `/hello` | `nil`, or `bin(16)` home node | see §3.2 | `is_distro`, `no_backup`, `home_unknown` | 3.2 |
 | `/channel/subscribe` | `[bin(16) channel, bool wake]` | `[true]` | `not_allowed`, `is_distro` | 4.1 |
 | `/channel/unsubscribe` | `bin(16)` channel | `[true]` | | 4.1 |
+| `/forget` | `nil` | `[true]` | | 4.1 |
 | `/channel/publish` | `[bin(16) channel, bin post, bin(32) stamp or nil]` | `[true]` | `stamp_invalid`, `too_large`, `is_distro` | 4.2 |
 | `/channel/pull` | `bin(16)` channel | `[true, [bin post, ...], bool more]` | `not_subscribed` | 4.4 |
 | `/distro/register` | `[bin(64) Distro public key, bin(64) signature]` | `[true]` | `bad_signature` | 5.1 |
@@ -209,7 +209,6 @@ From a device to the node:
 | `/notify/unregister` | `[bin(16) wake address, bin(16) bridge or nil]` | `[true]` | | 6.2 |
 | `/propagation/upload` | LXMF's upload, `[float timebase, [bin message]]` | `[true]` | `stamp_invalid`, `too_large` | 8 |
 | `/propagation/get` | as LXMF's `/get` | as LXMF's `/get` | as LXMF | 8 |
-| `/forget` | `nil` | `[true]` | | 3.6 |
 
 From the node to a device, on the device's link (§3.4):
 
@@ -250,20 +249,6 @@ size, and the node takes those items off the queue when the Resource is
 proven. If it is not proven they stay queued, at the front. An empty page
 is an ordinary answer.
 
-### 3.6 Forget me
-
-`/forget` (data `nil`) makes the node forget the caller: its relays, so
-that the node can no longer wake it; its subscriptions and its
-registrations under Distros; what is queued for it; and its registration
-at the node, home or backup. The node answers `[true]`, also when it held
-nothing. A device may send it in place of its hello. Afterwards it is to
-the node what it was before its first hello.
-
-A device sends it to a node it gives up: when the user chooses another
-home or backup node, switches backup off, or removes the identity from the
-app. What LXMF holds for the Device Address is LXMF's and stays. At a
-bridge, `/unregister` forgets the push token (§6.4).
-
 ## 4. Channels
 
 A node knows a channel as a 16-byte hash and nothing more. It stores posts
@@ -282,6 +267,12 @@ registered at it.
 `/channel/unsubscribe` `channel` ends the subscription and drops what is
 queued for the caller under that channel. It answers `[true]` also when
 there was nothing to end.
+
+`/forget` (data `nil`) is **Forget me**. It ends every subscription the
+caller has at this node at once, each as `/channel/unsubscribe` ends one,
+and answers `[true]` also when there was none. It touches nothing else:
+the caller's relays and its registrations under Distros stay until they
+are removed (§5.1, §6.2) or end by themselves (§10).
 
 The node keeps a subscription; it is not sent again at a start. It ends 30
 days after the device's last hello at the node (§10).
@@ -592,7 +583,9 @@ for its own devices.
 A backup registration is **active** while the node does not hear the home
 node (§7.2), and while the device holds its link at this node. At any
 other time it is **silent**. The kind of registration belongs to the
-device at that node and covers everything it has registered there.
+device at that node and covers everything it has registered there. The
+registration lasts while the device holds its link there or has anything
+registered there (§10).
 
 A node whose settings say `backup = no` announces `backup` false and
 refuses such a hello with `no_backup`. A node refuses with `home_unknown`
@@ -668,9 +661,15 @@ node returns and catches up. It knows the item by its hash (§3.4).
         the backup and say hello with home's link address
         pull; post through the node it is linked to
 
-    app, when it gives up a node (another one chosen, or backup switched
-    off):
-        link to that node; /forget (§3.6)
+    app, when it gives up a node (another one chosen, backup switched off,
+    or the identity removed from the app):
+        link to that node; hello, of the kind it said there before
+        empty that node's lists (§3.2): /forget, then unregister each
+        Distro Address and each relay the answer lists
+        if that link cannot be made: nothing more; what the node holds
+        for the device ends by itself (§10)
+    app, when the identity is removed from the app:
+        also /unregister at each of its bridges (§6.4)
 
 "Nearest" is fewest hops. With backup switched off in the app, it registers
 at no second node.
@@ -772,7 +771,7 @@ never both. Stamps are not checked again.
 
 | What | Lives | Ended sooner by |
 |---|---|---|
-| Channel subscription | 30 days after the device's last hello at the node | `/channel/unsubscribe` |
+| Channel subscription | 30 days after the device's last hello at the node | `/channel/unsubscribe`, `/forget` |
 | Distro registration | one year after the device's last hello at the node | `/distro/unregister` |
 | Relay | one year after the device's last hello at the node | `/notify/unregister` |
 | A Distro's announce at the node | while a device is registered under the Distro | a newer one |
@@ -782,8 +781,7 @@ never both. Stamps are not checked again.
 | LXMF message | as LXMF | as LXMF |
 
 A hello is the one thing that renews a device's registrations, and it
-renews all of them at that node. `/forget` ends all of them at once
-(§3.6).
+renews all of them at that node.
 
 ### Limits
 
@@ -915,7 +913,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | `/propagation/offer` | gone | No node sends it on the link; LXMF peers use `lxmf.propagation` |
 | `/notify/register` | changed | One form, `[alias public key, bridge]`; was three forms, with the relay as hex text and a row for each channel. Ends after a year; never ended before |
 | `/notify/unregister` | changed | `[wake address, bridge]` |
-| `/notify/clear` | changed | Now `/forget` (§3.6): the node forgets the device altogether, its relays included |
+| `/notify/clear` | changed | Now `/forget`, Forget me (§4.1): it ends every subscription of the device at once, and with them every "wake me for this channel". A relay is removed with `/notify/unregister` |
 | `/distro/register` | changed | `[Distro public key, signature]`, and the device is the caller; was `[device key, Distro key, signature]` from any caller. Ends after a year; never ended before |
 | `/distro/unregister` | changed | `Distro Address`; a device removes itself |
 | `/distro/announce` | changed | `[announce, ratchet]`; was `[flags and announce, Distro key, signature]`. The outer signature is replaced by the rule that the caller is registered under the Distro |
@@ -995,7 +993,8 @@ are those of the first draft's questions.
 1. **The VIP tier.** Asked whether to remove it: "No. It stays". §10.
 2. **Three requests no app sends.** "I think we need to have the "Forget
    me" capability. We don't need "which devices". The standard way of
-   learning cost should be applied". So: `/forget` (§3.6); no request that
+   learning cost should be applied". Asked how much Forget me should erase
+   at a node: "Only subscriptions". So: `/forget` (§4.1); no request that
    lists a Distro's devices; no capabilities request, and the cost of a
    post is read from the node's announce (§2).
 3. **One hello at a start.** "Yes". §3.2.
@@ -1038,9 +1037,11 @@ are those of the first draft's questions.
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
 
-- *"Forget me"* is written as forgetting the device altogether, not only
-  its relays. That is what an app needs when it leaves a node, and with at
-  most four relays a device can already remove those one at a time.
+- *"Only subscriptions"* is read as the device's channel subscriptions at
+  that node, with their wake flags and what is queued under them. Forget me
+  leaves the device's relays and its registrations under Distros, so the
+  node goes on waking it for its messages. An app that gives up a node
+  removes those too (§7.3).
 - *"The standard way of learning cost"* is read as LXMF's: the cost is in
   the announce. An announce is the same for everyone, so a VIP's own cost
   is the one cost the hello still tells (§3.2). A changed cost reaches a
