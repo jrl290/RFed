@@ -1139,7 +1139,8 @@ otherwise.
   default tier's).
 - *"Default to standard LXMF propagation"* is applied to what was open.
   What today's sync is known to do stays: who the peers are, the two
-  requests, the rounds, the limits, and that it answers any caller.
+  requests, the rounds and the limits. Whether it goes on answering any
+  caller is not yet decided (below).
 - Two limits the standard needed and today's node lacks: the largest post
   (1,000,000 bytes) and the relays one device may have (4).
 - *"Once a day"* is read as it was put to him: at a start, which begins
@@ -1147,3 +1148,20 @@ otherwise.
   day is counted for each node, so a backup node gets a new announce at
   the device's hellos there. Nothing is sent on a timer: a device that
   keeps one link for days hands in none until its next hello.
+
+**Not yet decided.** Put to James on 2026-11-19. Until he answers, the
+text describes today's node.
+
+- *Who a node answers when it is asked what it holds.* Today
+  `/node/offer` and `/node/get` are answered to any caller, and no
+  identity is asked (§9.2). So anyone on the network can read the list of
+  everything a node stores, for every channel and every Distro, and fetch
+  any item. What a message says stays hidden, because it is encrypted.
+  What shows is that an address has messages at the node, how many, how
+  large and when they came (§10). Today's specification has listed this
+  as James's decision since 2026-10-03, and it becomes permanent when the
+  standard is frozen. The other choice: the two requests are answered
+  only to a caller that has identified itself and is one of the node's
+  peers (§9.1), while old-version nodes are answered as today until they
+  are retired (§11). Also kept from today, and permanent with the freeze:
+  a node answers with its whole list at every round.
