@@ -1,19 +1,18 @@
-# Stages 1 to 3 of the RFed node in Python: report
+# Stages 1 to 4 of the RFed node in Python: report
 
-Stage 1 was written on 2026-11-19, stages 2 and 3 on 2026-11-20.
+Stage 1 was written on 2026-11-19, stages 2, 3 and 4 on 2026-11-20.
 
 Built from the standard `RFed-spec-next/RFed.md`, branch `next-protocol`.
-Stage 3 was built from commit `cc29833` ("RFed.md: what building Distros and
-LXMF propagation changed"), which was still the newest commit when stage 3
-ended. Stage 1 was built from `b2dd1e5` and stage 2 from `d80971b`. What each
-later commit changed in the sections already built is what the stage before
-it had built, so that code needed no change for it.
+Stage 4 was built from commit `1a43a8e` ("RFed.md: a silent registration
+takes every request"), which was still the newest commit when stage 4 ended.
+Stage 1 was built from `b2dd1e5`, stage 2 from `d80971b` and stage 3 from
+`cc29833`. What each later commit changed in the sections already built is
+what the stage before it had built, so that code needed no change for it.
 
 ## 1. What is built
 
-The node of sections 2, 3, 4, 5, 6 and 8 of the standard, with the limits,
-lifetimes and settings of section 10 that those sections use. It runs as
-`python -m rfed`, on RNS 1.5.2 and LXMF 1.1.1 as they are installed in the
+The node of sections 2 to 8 of the standard, with section 10: its limits,
+lifetimes and settings, and its two tiers. It runs as `python -m rfed`, on RNS 1.5.2 and LXMF 1.1.1 as they are installed in the
 workspace `.venv`. It imports both and changes or copies nothing of either.
 Nothing was translated from `RFed-rust/` or from the Rust ports.
 
@@ -86,7 +85,7 @@ Nothing was translated from `RFed-rust/` or from the Rust ports.
   is off for the caller's tier. A relay ends with `/forget`, and one year
   after the device's last hello. A device that has only a relay registered
   stays registered while it holds no link.
-- **Section 6.1, when a node wakes a device.** The one hook `Links.queued`
+- **Section 6.1, when a node wakes a device.** The one place `Links.queued`
   asks the table for whatever was not given live. An LXMF message for the
   Device Address wakes, and so does a message for the Distro. A Distro Sync
   message wakes at the two bounds of section 5.5. A post wakes when the
@@ -105,29 +104,76 @@ Nothing was translated from `RFed-rust/` or from the Rust ports.
   scripted device does the second, only so that the node's side can be
   checked. Nothing here talks to Apple or Google.
 
+### Stage 4
+
+- **Section 7.1, the registration's state.** A device's registration at a
+  node is active or silent. The last hello decides, and the node keeps the
+  state with the device for as long as the device is registered there. The
+  setting `[node] backup` (default yes) is what the announce's `backup`
+  says. With `backup = no` the announce says false, and a silent hello is
+  refused `no_backup`. A silent registration takes every request an active
+  one takes: the device subscribes, registers under a Distro, hands in the
+  Distro's announce, registers relays, posts and pulls there as at its home
+  node, and its silent hello renews what it has registered.
+- **Section 7.2, what a node does for a silent registration.** Nothing is
+  queued for the device, nothing is pushed to it, and it is woken for
+  nothing, whether it holds its link or not. The item is kept in the store
+  as for any device, and LXMF holds an LXMF message as always. Everything
+  that arrives for a device comes through one place, `Links.hand`
+  (`Links.hand_lxmf` for an LXMF message), and that is where a silent device
+  gets nothing, whichever way the item came in: a post made here, a message
+  for a Distro that LXMF took in from a device or from another LXMF node, a
+  Distro Sync message, an LXMF message for the Device Address. What node
+  peer sync brings (stage 5) comes through the same place.
+- **A hello that makes a silent registration active and gives `since`**
+  (3.2, step 4; 7.2). The node queues what arrived here for the device in
+  the last `since` seconds: the posts of its channels and the messages of
+  its Distros, Distro Sync messages among them, that the store holds with an
+  arrival time in that span. The answer lists them as waiting, and the
+  device pulls them. No push and no wake comes of it. An item already queued
+  for the device is not queued a second time, and the queue's limits apply.
+  At any other hello `since` is ignored.
+- **A hello that makes an active registration silent** (7.2). Nothing more
+  is queued or woken for. What is queued stays until it is pulled or
+  expires. A push that was on its way at that moment, and is then not
+  confirmed, stays queued in the same way and wakes no one.
+- **Section 10, the VIP tier.** `[vip] subscribers` holds the Device
+  Addresses of the VIP devices, and `[policy.vip]` the VIP tier's six
+  settings. `Settings.tier(device)` sorts a device into its tier, and each
+  of the six acts for a device of its tier: the cost and the flexibility of
+  its posts, its queue, the items in its pull page, whether it may
+  subscribe, whether it may register relays. Position 6 of the hello's
+  answer tells a VIP device its tier's stamp cost of a post, with 0 for "no
+  stamp asked". For a device of the default tier it is nil.
+- **Not built, as the brief says:** node peer sync and old-version nodes
+  (sections 9 and 11, stage 5), so a backup node holds only what arrived at
+  it; the app's side (7.3), which the scripted device plays in the checks;
+  and a push bridge, as before.
+
 ### How the code is laid out
 
 | File | The part of the standard |
 |---|---|
-| `rfed/settings.py` | Section 10: the settings, the tiers, the fixed limits and lifetimes |
+| `rfed/settings.py` | Section 10: the settings, the two tiers and which devices are VIP, the fixed limits and lifetimes |
 | `rfed/store.py` | Everything RFed keeps, in one SQLite file, and every statement that touches it |
 | `rfed/node.py` | Section 2: the address and the announce |
-| `rfed/link.py` | Section 3, in the standard's own order: 3.1 to 3.6 |
+| `rfed/link.py` | Section 3, in the standard's own order: 3.1 to 3.6. Section 7 is here too: the state a hello sets, the hello with `since`, and the one place where a silent device gets nothing |
 | `rfed/channels.py` | Section 4, in the standard's own order: 4.1 to 4.4 |
 | `rfed/distros.py` | Section 5, in the standard's own order: 5.1 to 5.5 |
 | `rfed/wakes.py` | Section 6: the relays (6.2), the table of 6.1, and the wake (6.3) |
 | `rfed/propagation.py` | Section 8: LXMF's router, the two requests on the device's link, and the three cases |
 
-What node peer sync (stage 5) needs is in one place each, for a post as stage
-1 had it, and now for a Distro message:
+What node peer sync (stage 5) needs is in one place each, for a post and for
+a Distro message:
 
 | | A post (section 4.2) | A Distro message (sections 5.3 and 5.5) |
 |---|---|---|
 | What the node stores | the `items` table in `rfed/store.py` | the same table |
-| | its id, its channel, the post, its stamp as it came, when it arrived | its id, its Distro Address, the message without the mark and without the stamp, its stamp as it came, whether it came with the mark (the row's `kind`), when it arrived |
+| | its id, its channel, the hash a wake names it by, when it arrived here, its stamp as it came, the post | its id, its Distro Address, whether it came with the mark (the row's `kind`), the hash a wake names it by, when it arrived here, its stamp as it came, the message without the mark and without the stamp |
 | How its id is made | `post_id` in `rfed/channels.py` | `message_id` in `rfed/distros.py` |
 | How its stamp is checked | `stamp_value` and `stamp_passes` in `rfed/channels.py` | LXMF's `LXStamper.validate_pn_stamp`, over the message, or over the mark and the message together |
 | The hash a wake names it by | `post_hash` in `rfed/channels.py` | `message_hash` in `rfed/distros.py` |
+| What a hello's `since` is measured against (section 7.2) | when the post arrived at this node | when the message arrived at this node |
 
 ### How the node keeps things
 
@@ -152,21 +198,26 @@ What node peer sync (stage 5) needs is in one place each, for a post as stage
   once that transaction is on disk, from one thread of its own. No request
   waits for a wake to be encrypted or sent. A wake that is due is in memory
   only, until it has left or been dropped.
+- Whether a device's registration is active or silent is kept in the
+  device's row, so it is the same after a restart. The row ends when the
+  device has nothing registered here and holds no link, and the state ends
+  with it.
+- A hello with `since` asks each of the device's channels and Distros by
+  itself, for no more items than the device's queue may hold, and reads no
+  item's body: the store keeps the small things of an item in front of its
+  body, and has an index by channel or Distro Address and arrival time. So
+  the work is bounded by what is for the device, whatever else the store
+  holds. Timed with the store alone, no Reticulum: 4 ms for a device with
+  500 items in its span, 200 of them of 500,000 bytes each, in a store of
+  118 MB that also held 100,000 posts of other channels.
 
-### The parts that belong to later stages
+### The parts that belong to stage 5
 
-Where an answer has a part of a later stage, it has the empty or neutral
-value, and the place in the code names the section it waits for:
-
-| Place | Value today | Waits for |
+| Place | Today | Waits for |
 |---|---|---|
-| The announce's `backup` | false, whatever the settings say | section 7 (stage 4) |
-| A silent hello | refused `no_backup`, as a node that takes no backup does | section 7.1 (stage 4) |
-| The hello's `since` | checked for its form, then ignored | section 7.2 (stage 4) |
-| The hello's position 6 (a VIP's own cost) | nil | section 10 (stage 4) |
-| The VIP tier | every device is in the default tier | section 10 (stage 4) |
-| A Distro message on its way to another RFed node | it does not travel yet: RFed takes it out of LXMF's hands, and node peer sync is not built | section 9 (stage 5) |
-| The settings of later stages | taken, and the node says it does not act on them yet | sections 7, 9, 10 |
+| An item at another RFed node | A post, a Distro message and a Distro Sync message stay at the node that took them: node peer sync is not built. So a backup node holds only what arrived at it, from a device or through LXMF's own sync | section 9 |
+| The settings `[storage] channel_transfer_limit_mb` and `channel_sync_limit_mb`, and `[peering] static_peers` and `from_static_only` | taken as they are written; the node says at its start that it does not act on them yet | section 9 |
+| Old-version nodes, and the address `rfed.node` | not there | section 11 |
 
 ## 2. The checks
 
@@ -197,6 +248,13 @@ each wake with its alias and compares the wake's `node`, `message` and
 `channel` with what it then pulls or fetches: `message` must be the hash the
 device works out by itself from the item.
 
+For section 7 the scripted device plays the app of section 7.3 against two
+nodes, a home node and a backup node. Each node is joined to the checks' own
+Reticulum instance alone. The two do not hear each other, and nothing syncs
+between them: node peer sync is stage 5. Where section 7.2 needs "what
+arrived here", the check hands the same post or message to both nodes
+itself.
+
 How to run them (on the M5, from this folder on the M1):
 
     rsync -a --delete --exclude runs/ --exclude __pycache__/ --exclude .git/ ./ 192.168.2.120:/Users/james/Offline/Reticulum/RFed-python/
@@ -204,60 +262,67 @@ How to run them (on the M5, from this folder on the M1):
     ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/stock.py'
 
 Results on the M5 on 2026-11-20, with Python 3.13.16 and stock rns 1.5.2 and
-lxmf 1.1.1, on the code of commit `13de1c3`. Every check was run three times
+lxmf 1.1.1, on the code of commit `00ab759`. Every check was run three times
 in a row:
 
 | | Passed | Failed | Time |
 |---|---|---|---|
-| `tests/run.py`, first run | 472 | 0 | 188.1 s |
-| `tests/run.py`, second run | 472 | 0 | 188.9 s |
-| `tests/run.py`, third run | 472 | 0 | 188.8 s |
-| `tests/stock.py`, once | 23 | 0 | 35.8 s |
+| `tests/run.py`, first run | 594 | 0 | 217.9 s |
+| `tests/run.py`, second run | 594 | 0 | 217.9 s |
+| `tests/run.py`, third run | 594 | 0 | 217.9 s |
+| `tests/stock.py`, once | 23 | 0 | 35.7 s |
 
-Stage 2 had 362 checks. 361 of them are still there and pass: 356 word for
-word, and 5 with their words moved on to stage 3 (four that came to the place
-where the node decides about a wake now say what it decides there; the last
-check counts more answers). One is gone: the check that a request of a later
-stage is refused `failed`, since every device request is served now (point
-3). Stage 1's 170 checks are among them, all but that one.
+Stage 3 had 472 checks. 471 of them are still there and pass: 466 word for
+word, and 5 with their words moved on to stage 4. The default announce now
+says `backup` true. The settings a node takes without acting on them are
+stage 5's alone. Two checks of the `peers` run count a fifth message, the
+one for a device whose registration is silent. The last check counts more
+answers. One check is gone from where it was: that every node refuses a
+silent hello with `no_backup`. A node takes backup registrations now, and
+the refusal is checked at a node with `backup = no`. The checks of stages 1
+and 2 are among them, all but that one and the one stage 3 let go (point 3).
 
 The checks, by the section each one proves:
 
-| Section | Stage 1 | Stage 2 | Now |
-|---|---|---|---|
-| 2, the address and the announce | 8 | 8 | 8 |
-| 3.1, opening the link | 11 | 11 | 11 |
-| 3.2, the hello | 16 | 27 | 34 |
-| 3.3, requests | 8 | 8 | 7 |
-| 3.4, live delivery | 13 | 17 | 17 |
-| 3.5, pulling | 16 | 20 | 21 |
-| 3.6, forget me | 11 | 17 | 18 |
-| 4.1, subscribing | 8 | 9 | 9 |
-| 4.2, posting | 22 | 24 | 24 |
-| 4.3, Channel Fanout | 5 | 5 | 5 |
-| 4.4, pulling a channel | 2 | 2 | 2 |
-| 5.1, registering under a Distro | | 11 | 11 |
-| 5.2, the Distro's announce | | 20 | 20 |
-| 5.3, catching a message, and the Distro Fanout | | 11 | 11 |
-| 5.4, pulling Distro messages | | 10 | 10 |
-| 5.5, Distro Sync, and its two bounds for a wake | | 21 | 28 |
-| 6.1, when a node wakes a device | | | 28 |
-| 6.2, the alias and the relays | | | 16 |
-| 6.3, the wake | | | 18 |
-| 6.4, the stand-in bridge speaking as a bridge would | | | 8 |
-| 8, the LXMF propagation node | | 43 | 44 |
-| 10, lifetimes, limits and settings | 25 | 45 | 55 |
-| The program itself: it stops when it is told to, it closes its links, it wrote no error and broke the 5-second rule nowhere | 25 | 53 | 67 |
-| All | 170 | 362 | 472 |
+| Section | Stage 1 | Stage 2 | Stage 3 | Now |
+|---|---|---|---|---|
+| 2, the address and the announce | 8 | 8 | 8 | 8 |
+| 3.1, opening the link | 11 | 11 | 11 | 11 |
+| 3.2, the hello | 16 | 27 | 34 | 46 |
+| 3.3, requests | 8 | 8 | 7 | 7 |
+| 3.4, live delivery | 13 | 17 | 17 | 18 |
+| 3.5, pulling | 16 | 20 | 21 | 21 |
+| 3.6, forget me | 11 | 17 | 18 | 18 |
+| 4.1, subscribing | 8 | 9 | 9 | 9 |
+| 4.2, posting | 22 | 24 | 24 | 25 |
+| 4.3, Channel Fanout | 5 | 5 | 5 | 6 |
+| 4.4, pulling a channel | 2 | 2 | 2 | 2 |
+| 5.1, registering under a Distro |  | 11 | 11 | 11 |
+| 5.2, the Distro's announce |  | 20 | 20 | 22 |
+| 5.3, catching a message, and the Distro Fanout |  | 11 | 11 | 11 |
+| 5.4, pulling Distro messages |  | 10 | 10 | 10 |
+| 5.5, Distro Sync, and its two bounds for a wake |  | 21 | 28 | 28 |
+| 6.1, when a node wakes a device |  |  | 28 | 29 |
+| 6.2, the alias and the relays |  |  | 16 | 16 |
+| 6.3, the wake |  |  | 18 | 18 |
+| 6.4, the stand-in bridge speaking as a bridge would |  |  | 8 | 8 |
+| 7.1, the registration's state, and a node that takes no backup registrations |  |  |  | 19 |
+| 7.2, what a node does for a silent registration, and the hello with `since` |  |  |  | 35 |
+| 7.3, the app's side, as the scripted device plays it |  |  |  | 8 |
+| 8, the LXMF propagation node |  | 43 | 44 | 45 |
+| 10, lifetimes, limits, settings and the two tiers | 25 | 45 | 55 | 85 |
+| The program itself: it stops when it is told to, it closes its links, it wrote no error and broke the 5-second rule nowhere | 25 | 53 | 67 | 78 |
+| All | 170 | 362 | 472 | 594 |
 
 The folders of these runs are on the M5 under `tests/runs/`:
-`rfed-20261120-024353`, `rfed-20261120-024701` and `rfed-20261120-025010`,
-and `stock-20261120-025319`. Each holds `result.json` with every check, each
+`rfed-20261120-041634`, `rfed-20261120-042012` and `rfed-20261120-042350`,
+and `stock-20261120-042728`. Each holds `result.json` with every check, each
 node's output and each node's stores. Nothing of this work is left running on
 the M5.
 
-The checks run against eleven nodes, one after the other, each the real
-program with its own settings:
+The checks are thirteen runs, one after the other. Each has a node of its
+own, the real program with its own settings; the last two have two nodes
+each:
 
 | Run | Its node | What it checks |
 |---|---|---|
@@ -265,13 +330,15 @@ program with its own settings:
 | `main` | cost 6, flexibility 2, a 3-second announce interval | most of sections 2, 3 and 4, and their lifetimes |
 | `no-cost` | `stamp_cost = 0` | nil cost in the announce, nil stamps, the default queue of 256 and page of 25, the whole queue of 4096 |
 | `small` | a queue of 5, a page of 3, storage of 3000 bytes | the tier's settings, the storage limit, `failed` |
-| `closed` | `allow_subscription = no`, `allow_notify_registration = no` | `not_allowed`, for a subscription and for a relay |
-| `settings` | four wrong settings files, and a store made by another build | the node does not start, and says why |
+| `closed` | `allow_subscription = no`, `allow_notify_registration = no`, `backup = no` | `not_allowed`, for a subscription and for a relay; `no_backup` for a silent hello, and the announce's `backup` false |
+| `settings` | fifteen wrong settings files, eleven of them wrong forms of `backup`, `[vip] subscribers` and `[policy.vip]`; and a store made by another build | the node does not start, and says why |
 | `distros` | LXMF's cost 13 with a flexibility of 10, a 3-second announce interval | sections 5 and 8 through two devices under one Distro, a stock LXMF client and a third instance that listens; their lifetimes |
 | `limits` | storage of 1500 bytes, a queue of 5, a page of 3, LXMF's limit of 2 kB a message | `too_large` and `failed` for Distro messages and uploads; the queue and page limits across posts and Distro messages |
-| `peers` | LXMF's cost 13 | a stock LXMF propagation node beside the node: the three cases of section 8 for messages that come from a peer, what a device uploads going out to the peer, and a device with a relay woken for what the peer brought |
+| `peers` | LXMF's cost 13 | a stock LXMF propagation node beside the node: the three cases of section 8 for messages that come from a peer, what a device uploads going out to the peer, a device with a relay woken for what the peer brought, and a device whose registration is silent getting nothing of it |
 | `wakes` | no stamp for a post, LXMF's cost 13 with a flexibility of 13; the stand-in bridge beside the node | section 6 through devices that host their wake address, devices behind the bridge, and one with both: the relays and their limit; every row of the table of 6.1 in every state; both ways a wake travels, with the sizes; no path, and no key for a bridge; the replaced link of 3.2; a node that stops with pushes on their way; the relays' year |
 | `bounds` | the same settings | the two bounds of section 5.5, each from one below it |
+| `backup` | a home node and a backup node, both with no stamp for a post and LXMF's cost 13 with a flexibility of 13 | section 7: a silent registration takes every request; every row of the table of 6.1 for a silent device, with its link and without; the hello with `since`, by the clock; back to silent, with pushes on their way; two hellos on one link; the app of 7.3 through a home node that goes down and comes back; the state after a restart; a silent registration's lifetimes |
+| `vip` | two nodes that list two VIP devices: one with the two tiers set apart, and one whose VIP tier asks no stamp, which is then started again with a VIP tier left at its defaults | section 10: each of the six settings for a VIP device and a default device side by side; position 6 as a number, as 0 and as nil; the queue's limits at a hello with `since`; what the node stores for a VIP's post |
 
 The table of section 6.1 is checked row by row for one device with one
 relay: an LXMF message for the Device Address, a message for the Distro, a
@@ -283,13 +350,74 @@ all: nine for the nine cases the table wakes for, and one for a message that
 was then handed in a second time and woke no one again (section 8, case 3:
 once).
 
+The same five rows are run again for a device whose registration is silent,
+each with the device holding its link and holding none: ten cases. The device
+has a relay and a flagged channel, so an active device would have been pushed
+to, or woken, in every one. In all ten nothing was queued, not one push
+reached the device and not one wake left, and the node's log names each item
+as kept and nothing more. Then the device's hello makes the registration
+active with a `since` that covers the ten. The eight posts and Distro
+messages are listed as waiting and pulled in the order they arrived, and the
+two LXMF messages are fetched from LXMF.
+
+The span is checked by the clock. A post arrives; two seconds later another
+post and two Distro messages arrive; two seconds after that the device says a
+hello with `since` = 3, on a link it opened beforehand. What arrived one
+second inside the span is queued, and what arrived one second outside it is
+not.
+
+The app of section 7.3 is played through once against the two nodes. It
+registers at both and brings the backup node's lists in step. Items reach
+both nodes while its home node serves it. The home node is stopped. The
+app's link to it cannot be made, so it links to the backup node, says an
+active hello with `since` = the seconds since it last heard from its home
+node, and pulls what it missed. The backup node then serves it and wakes it.
+The home node comes back, the app pulls there what had waited, makes its
+registration at the backup node silent again, and at the end gives the
+backup node up with `/forget`.
+
 The lifetimes are checked on the real program with no test switch in it. The
 node is stopped, every time in its store is moved into the past, and the node
 is started again. So the checks see a queue entry still there after 6 days
 and 23 hours and gone after 7 days and 1 hour, the same for the 30-day
 lifetimes, and a Distro registration still there after 364 days and 23 hours
 and ended after 365 days and 1 hour. A relay is still there an hour short of
-365 days and ended an hour past them, and a hello in between renews it.
+365 days and ended an hour past them, and a hello in between renews it. A
+silent registration's lifetimes are checked the same way, 20 and 31 days
+after its hello and then 366 days after the last one: a silent hello renews
+as an active one does, and what is not renewed ends at the same times.
+
+**The checks were tried against a node broken on purpose.** The node's code
+was changed in 21 ways, one at a time, in a copy on the M5, and the runs
+concerned were run against each copy. Every one of the 21 was noticed:
+
+| The break | Checks that failed |
+|---|---|
+| `Links.hand` does not look at the state: a silent device is queued and pushed posts and Distro messages | 27 |
+| `Links.hand_lxmf` does not look at it: a silent device is pushed LXMF messages and woken for them | 3 |
+| `Links.queued` does not look at it: a push on its way when the device went silent wakes it | 2 |
+| `since` is honoured at every active hello, not only at one that makes a silent registration active | 1 |
+| `since` is never honoured | 14 |
+| An item already queued is queued a second time | 1 |
+| A later hello does not change the state | 1: the run stopped at the first wake that did not come |
+| The span is 1.5 seconds shorter than `since` | 5 |
+| The span is 1.5 seconds longer than `since` | 5 |
+| An entry that a hello with `since` queues is as old as its item | 1 |
+| A hello with `since` queues the newest item first | 7 |
+| A hello with `since` queues posts and no Distro messages | 9 |
+| A hello with `since` queues Distro messages and no posts | 14 |
+| Of more items than a queue may hold, a hello with `since` queues the oldest | 2 |
+| Every device is in the default tier | 3, and the run stopped there |
+| Position 6 is always nil | 4 |
+| Position 6 is nil for a VIP whose cost is 0 | 1 |
+| A device's queue holds one entry more than its tier allows | 7 |
+| The announce always says `backup` false | 1 |
+| The announce always says `backup` true | 1 |
+| A node with `backup = no` takes a silent hello | 4 |
+
+One of them was first missed: the check of a span larger than the queue used
+one channel, where the newest and the oldest come to the same. It uses two
+channels now. The copy and the script that made it are gone from the M5.
 
 What the checks do not cover:
 
@@ -331,6 +459,33 @@ What the checks do not cover:
   interval (checked at 3 seconds).
 - **Low data rate links.** The 5-second watch is off for a link whose round
   trip is over 1 second. No such link was tried.
+- **Node peer sync bringing an item to a backup node.** It is stage 5. In
+  the checks of section 7 the same post or message is handed to both nodes
+  by the check itself. What LXMF's own sync brings from a stock LXMF node is
+  checked, for an active device and for a silent one.
+- **The apps' side of section 7.3.** The scripted device plays it once, in
+  the standard's order. How an app measures "the seconds since it last heard
+  from its home node", and how long it waits before it gives a link up, are
+  the apps': the scripted device gives up after 5 seconds and rounds `since`
+  up to a whole second.
+- **A home node and a backup node over more than one hop, or over a slow
+  interface.**
+- **A node whose `backup` is switched off while it holds silent
+  registrations.** Read in the code, not tried (point 71).
+- **A node killed while a hello with `since` is queueing.** The hello is one
+  transaction, so all of it is in the store or none. Killing the node at
+  that moment was not tried.
+- **A queue that already holds entries when a hello with `since` overflows
+  it.** More items than a queue may hold is checked with nothing waiting
+  before. With entries already waiting, the older entries go first (point
+  68): read in the code, not tried.
+- **A hello with `since` at a store of a node's real size, over Reticulum.**
+  The lookup was timed with the store alone (section 1). The largest span in
+  the checks queues eight items.
+- **The VIP tier at LXMF.** The tiers are RFed's, and the VIP tier's cost is
+  the cost of a post. LXMF's stamp cost, for `/propagation/upload`, for a
+  Distro Sync message and at `lxmf.propagation`, is the same for every
+  device.
 
 ## 3. The points that were to be settled by trying
 
@@ -459,46 +614,135 @@ came up on the way, for the standard to know: points 53, 54, 61 and 62.
 **5. An alias key that is the caller's own key** is refused `invalid`, as a
 Distro key is. It is a reading (point 49).
 
-## 4. What each later stage plugs into
+### Stage 4
 
-**Stage 4: backup and the VIP tier (sections 7 and 10).**
+**1. What "arrived here for the device" takes in when a subscription or a
+Distro registration was made after the item arrived.** The span is measured
+on the items alone. At the hello that makes the registration active, the node
+takes the device's channels and Distros as they stand at that moment, and
+queues every post and Distro message of theirs that the store holds with an
+arrival time in the span. The node keeps no time for a subscription or a
+registration, so it cannot tell one made after an item arrived from one made
+before.
 
-- `Node.takes_backup` and the setting `[node] backup`.
-- In `Links._hello`: the branch that refuses a silent hello, and step 4
-  (`since`). The `devices` table gets the state, active or silent.
-- In `Links.hand` and `Links.hand_lxmf`: a comment marks where a device whose
-  registration is silent is sent and queued nothing. Both places come before
-  the node decides about a wake, so such a device is not woken either.
-- A device registers the same relays at its backup node with the same two
-  requests. `rfed/wakes.py` needs nothing for it: every wake names the node
-  that sends it (`Wakes.node`), and a relay belongs to the device's row at
-  that node. What stage 4 has to settle is whether a device whose
-  registration is silent may send `/notify/register`: today every request
-  but `/hello` and `/forget` needs an active hello first.
-- `Settings.tier(device)` is the one place that sorts a device into a tier.
-  Every limit and cost of RFed's own is already taken from the caller's
-  tier, and so is `allow_notify_registration`.
-- The hello's position 6.
+- A device that subscribed, or registered under a Distro, after an item
+  arrived is still queued the item, when the span covers it. Checked: a
+  silent device subscribes and registers after two posts and a message have
+  arrived, says an active hello with `since`, and is queued all three.
+- A channel or a Distro that the device adds only after that hello gets
+  nothing of the span. The device can make its registration silent and
+  active again with a `since`: each such hello queues by its own span
+  (checked).
+- The node keeps no record of what a device has had either. A hello with
+  `since` queues every item of the span that is not in the device's queue at
+  that moment, also one the device was pushed or pulled before (checked).
+  The device knows an item by its hash (3.4), as it must for the same item
+  from its home node and its backup node (7.2).
+- The store keeps no sender with an item. So the span takes in the device's
+  own posts, which Channel Fanout hands a poster's own device anyway (4.3),
+  and also its own Distro Sync messages, which the node did not hand back to
+  it when they were handed in (5.5). Checked. Point 65 puts that to the
+  standard.
 
-**Stage 5: node peer sync and old-version nodes (sections 9 and 11).**
+**2. What becomes of the state when the device's row ends and it says hello
+again.** The state ends with the row. A device's row ends when it has nothing
+registered here and holds no link. Its next hello is a first hello: nothing
+says that the registration was silent, `since` is ignored, and nothing is
+registered that anything could be queued for. Checked twice: for a silent
+device that removes everything, closes its link and then says an active hello
+with `since` while the store still holds posts of its old channel; and for
+two devices with silent registrations, once everything they had registered
+has expired after 366 days. That first hello may itself be silent or active,
+as any first hello.
 
-- Taking a post in from a peer (section 9.3) is the second half of
-  `Channels._publish`: `post_hash(channel, post)` once, then
-  `stamp_passes(hash, stamp, settings.default)`, `post_id(hash)`,
-  `store.holds`, `store.put`, `Channels.fanout`.
-- Taking a Distro message in from a peer is `Distros.catch` for one without
-  the mark, and the second half of `Distros._sync` for one with it:
-  `LXStamper.validate_pn_stamp`, then `message_hash`, `message_id`,
-  `store.holds`, `store.put`, `Distros.fanout`.
-- An item that comes from a peer wakes as any other. Both `fanout` calls
-  take the hash a wake names the item by, and come to `Links.hand` and so to
-  the table of section 6.1.
-- What a node offers and hands over is the `items` table: id, kind, channel
-  or Distro Address, body, stamp, arrival time.
+**3. Whether a silent device that holds its link is handed anything, and
+LXMF's own `/propagation/get`.** It is handed nothing. A push starts in two
+places only, `Links.hand` and `Links.hand_lxmf`, and a wake in one,
+`Links.queued`. All three look at the state first.
+
+- Checked for every row of the table of 6.1 with the device holding its
+  link and holding none: in ten cases not one push reached the device and
+  not one wake left, though it has a relay and a flagged channel. The node's
+  log names each item as kept and nothing more. The same is checked for what
+  LXMF's own sync brings from a stock LXMF node.
+- What the device asks for on that link is answered as ever: its hello, its
+  pulls, its `/propagation/get`. Those are answers, not deliveries.
+- LXMF's `/propagation/get` is untouched by the state. RFed's code for it
+  never looks at the state: it hands the request to LXMF. Checked: LXMF
+  messages that arrived while the registration was silent are counted in
+  position 5 at every hello, silent or active, and the device fetches them
+  on a link whose last hello was silent. LXMF's own address
+  `lxmf.propagation` knows nothing of RFed's registrations at all.
+
+**4. A VIP's post at the cost of its tier.** The node stores it with the
+stamp it came with, as any post: its id, its channel, the post, the stamp.
+Nothing kept with it says whose it was or which tier it was weighed at
+(looked up in a stopped node's store: three posts with stamps worth 4, 2 and
+3, at a node whose default tier takes nothing under 4). Here it is fanned out
+as any post, to devices of either tier (checked).
+
+For stage 5 to know:
+
+- Section 9.3 has every node check a post at its own default tier's cost,
+  and already says that a post at a VIP's own cost stops at the nodes that
+  ask more. So a VIP's post reaches as far as its stamp is worth, and one
+  with no stamp reaches only nodes that ask none.
+- This node will therefore hold, and offer its peers, posts worth less than
+  its own default tier asks.
+- A post that comes from a peer is weighed at the default tier here, never
+  at the VIP tier: the node cannot know who posted it.
+- What a peer needs to decide, a post's worth, can be worked out from two
+  things the store keeps with the post, its hash and its stamp, without
+  reading the post.
+
+**5. What sections 7 and 10 need that stock RNS 1.5.2 and LXMF 1.1.1 cannot
+give, or give only through an undocumented call.** Nothing. Stage 4 adds no
+call into either: the state, the span and the tiers are the node's own store
+and settings.
+
+## 4. What stage 5 plugs into
+
+**Node peer sync and old-version nodes (sections 9 and 11).**
+
+- **An item from a peer comes through the one place every item comes
+  through.**
+  - Taking a post in (section 9.3) is the second half of
+    `Channels._publish`: `post_hash(channel, post)` once, then
+    `stamp_passes(hash, stamp, settings.default)`, `post_id(hash)`,
+    `store.holds`, `store.put`, `Channels.fanout`.
+  - Taking a Distro message in is `Distros.catch` for one without the mark,
+    and the second half of `Distros._sync` for one with it:
+    `LXStamper.validate_pn_stamp`, then `message_hash`, `message_id`,
+    `store.holds`, `store.put`, `Distros.fanout`.
+  - Both `fanout` calls come to `Links.hand`. That is where the table of
+    section 6.1 wakes a device, and where a device whose registration is
+    silent gets nothing. Stage 5 has nothing to add for wakes or for backup.
+- **A peer's post is weighed at the default tier**, never at the VIP tier:
+  `stamp_passes(hash, stamp, settings.default)`. `Settings.tier(device)` is
+  for a device that posts on its own link.
+- **`store.put(item, kind, hash, body, stamp, digest, now)`: `now` is when
+  the item arrived at this node.** A hello's `since` is measured against it
+  (section 7.2), and the item's 30 days count from it. An item from a peer
+  gets the time this node took it in, not the time its first node did.
+- **What a node offers and hands over is the `items` table:** id, kind,
+  channel or Distro Address, the hash a wake names it by, arrival time,
+  stamp, body. The body is the last column, and two indexes lead to an item
+  without it: by arrival time, and by channel or Distro Address with arrival
+  time. A post's worth is `stamp_value` over the hash and the stamp kept
+  with it, so an offer can say it without reading the post.
+- **Some of what a node holds is worth less than its own default tier
+  asks:** a VIP's posts (point 78). A peer checks each at its own default
+  tier's cost.
+- **A device's own Distro Sync message can reach it through a peer** (point
+  65): an item carries no sender.
 - `/node/offer` and `/node/get` need no hello and have their own rule for the
   caller, so they get their own registration, not `Links.serve`.
-- The settings `[peering]`, `channel_transfer_limit_mb` and
-  `channel_sync_limit_mb` are in `OF_A_LATER_STAGE`.
+- The settings `[storage] channel_transfer_limit_mb` and
+  `channel_sync_limit_mb`, and `[peering] static_peers` and
+  `from_static_only`, are taken as they are written: nothing reads their
+  values yet. They are the four entries of `OF_A_LATER_STAGE` in
+  `rfed/settings.py`, and the node says at its start that it does not act on
+  them yet.
 - `rfed.node`, kept for old-version nodes, is a second address in
   `rfed/node.py`.
 - Between RFed nodes LXMF's own sync already runs, as between any two LXMF
@@ -508,12 +752,17 @@ Distro key is. It is a reading (point 49).
   message RFed has taken is not in LXMF's store, so LXMF's sync does not
   carry it on: until node peer sync is built, a Distro message stays at the
   node that took it, and reaches only the Distro's devices registered there.
+- So until node peer sync is built, a backup node has a device's LXMF
+  messages when LXMF's own sync brought them, and has posts and Distro
+  messages only when they were handed to it directly. The checks of section
+  7 hand each item to both nodes themselves.
 
 ## 5. Calls into parts of RNS and LXMF that their documentation does not describe
 
 Each is marked `UNDOCUMENTED` in the code, with its reason. Stage 1 has six,
-stage 2 adds six, and stage 3 adds none: every call `rfed/wakes.py` makes is
-one RNS documents (`RNS.Transport.has_path` and `request_path`,
+stage 2 adds six, and stages 3 and 4 add none. Stage 4 adds no call into RNS
+or LXMF at all: backup and the tiers are the node's own store and settings.
+Every call `rfed/wakes.py` makes is one RNS documents (`RNS.Transport.has_path` and `request_path`,
 `RNS.Identity.recall`, `Identity.encrypt`, `RNS.Identity.full_hash`,
 `RNS.Destination` and its static `hash`, `RNS.Packet` with `create_receipt`,
 and `Packet.send`).
@@ -571,9 +820,9 @@ do is a documented call.
 
 ## 6. Where the standard could not be met as written, or had to be read one way
 
-Points 1 to 22 are stage 1's, 23 to 48 stage 2's, and 49 onward stage 3's.
-The standard has taken many of them in, so they are its text now and no
-longer readings. Each of those is marked below.
+Points 1 to 22 are stage 1's, 23 to 48 stage 2's, 49 to 62 stage 3's, and 63
+onward stage 4's. The standard has taken many of them in, so they are its
+text now and no longer readings. Each of those is marked below.
 
 - At `d80971b`, of stage 1's: 1, 7, 8, 10, 12, 16, 17, and 19 (left as it
   is).
@@ -581,6 +830,10 @@ longer readings. Each of those is marked below.
   under 37, 39, 40, 42, 43, 45, and 38 (left as it is). The same commit wrote
   the rule for a link that a new hello replaces (3.2, step 2) before stage 3
   was built; stage 3 builds it as written.
+- At `90a1e2e`, of stage 3's: 49 to 56, each as it is built. Points 57 to 62
+  were for the standard to know.
+- At `1a43a8e`: the answer to the question stage 3 left for stage 4. A silent
+  registration takes every request an active one takes (7.1).
 
 ### Could not be met as written on stock RNS
 
@@ -847,13 +1100,18 @@ longer readings. Each of those is marked below.
       key, and finds out only when it encrypts to them. So the node encrypts
       to the alias once as it takes the relay, and a wake never meets a key
       it cannot be encrypted to.
+
+    *(The standard now names what is `invalid`, `not_allowed` and `too_many`
+    here. It sets no order among them.)*
 50. **One relay is a wake address with a bridge, or with none.** The same
     pair registered again is answered `[true]` and stays one relay, also
     when the device already has four. `/notify/unregister` for a pair the
     node does not keep is answered `[true]` and removes nothing. Relays under
     two aliases count together towards the four, as they do while a device
     replaces its alias. List 3 of the hello is in the order of the wake
-    addresses, a relay with no bridge before one with a bridge.
+    addresses, a relay with no bridge before one with a bridge. *(The
+    standard now says how a relay registered twice, and one removed that is
+    not there, are answered.)*
 51. **The node does not look at a relay's far end when the relay is
     registered.** Any 16 bytes are taken for a bridge: a node need not have
     heard a bridge's announce when a device names it. A relay with no bridge
@@ -863,7 +1121,8 @@ longer readings. Each of those is marked below.
     Where the key it knows for the address does not make that address an
     `rfed.push` address, it sends nothing and says so in its log (checked
     with an address of another kind). Nothing tells the device that a relay
-    leads nowhere: the relay stays, and no wake comes through it.
+    leads nowhere: the relay stays, and no wake comes through it. *(The
+    standard now says this.)*
 52. **Which key a wake is encrypted to.** The standard says "as Reticulum
     encrypts a packet to a single destination". Reticulum encrypts such a
     packet to the ratchet of the address's last announce when that announce
@@ -879,7 +1138,7 @@ longer readings. Each of those is marked below.
     opens the push would need that ratchet as well as the alias (tried in
     `tests/stock.py`: the alias alone does not open it). The standard may
     want to say that the copy for a bridge is encrypted to the alias's own
-    key.
+    key. *(The standard now says this.)*
 53. **Each dropped wake asks the network once, and nothing spaces the
     asking.** Reticulum 1.5.2 sends every path request a program makes, out
     of every interface. So a relay that cannot be reached costs one path
@@ -887,7 +1146,8 @@ longer readings. Each of those is marked below.
     in a flagged channel, for a device whose bridge is away, are a hundred
     path requests. The standard says to ask and to drop, and sets no bound on
     the asking. For the standard to decide whether that is wanted where a
-    node has a slow interface.
+    node has a slow interface. *(The standard now says it as it is built:
+    each dropped wake asks once, and nothing spaces the asking.)*
 54. **A node that runs no transport has no paths after a restart.**
     Reticulum 1.5.2 loads its path table at its start only in an instance
     that runs transport (read in its code). So at a node that runs none, the
@@ -896,7 +1156,7 @@ longer readings. Each of those is marked below.
     with no path. The standard may want to name it, since a device announces
     its wake address at most once a day (6.5): after a restart it is the
     node's path request that brings the path back, not the device's next
-    announce.
+    announce. *(The standard now says this.)*
 55. **A node that stops, or starts, wakes no one for what was on its way.**
     A node that is stopped closes its devices' links itself (point 21). A
     push still unconfirmed at that moment is "otherwise" in the table of 6.1,
@@ -908,6 +1168,7 @@ longer readings. Each of those is marked below.
     a device that slept behind a link that still looked open gets no wake for
     those items, and finds them at its next start or its next wake. For the
     standard to decide. (Checked for the stop and for the start after it.)
+    *(The standard now says it as it is built.)*
 56. **The bounds of section 5.5, as built.**
     - "Messages of this Distro waiting" counts the device's queue entries
       under the Distro: messages for the Distro and Distro Sync messages
@@ -922,7 +1183,8 @@ longer readings. Each of those is marked below.
 
     Both bounds are checked from one below them. The standard may want one
     wake at a bound and none beyond it; as written it is a wake for each
-    message.
+    message. *(The standard now says it as it is built: each further message
+    brings a wake.)*
 57. **One wake for each item, to every relay.** A hundred posts in a channel
     a device has flagged are a hundred wakes, and through a bridge a hundred
     pushes. `id` is made from the message, so a bridge's collapse id folds
@@ -958,21 +1220,145 @@ longer readings. Each of those is marked below.
     of is not held, so the path request of a dropped wake brings the path in.
     The checks space their devices' announces 0.75 seconds apart.
 
+### Read one way: sections 7 and 10
+
+63. **"What arrived here for the device" is measured on the items alone.**
+    At the hello that makes a registration active, the node takes the
+    device's channels and Distros as they stand at that moment, and queues
+    every post and Distro message of theirs that the store holds with an
+    arrival time in the span. The node keeps no time for a subscription or a
+    registration. So a device that subscribed, or registered under a Distro,
+    after an item arrived is still queued the item when the span covers it
+    (checked). A channel or a Distro the device adds only after that hello
+    gets nothing of the span, until the device makes its registration silent
+    and active again with a `since`.
+64. **The node keeps no record of what a device has had.** A hello with
+    `since` queues every item of the span that is not in the device's queue
+    at that moment, also one the device was pushed, or pulled, before
+    (checked). So an item can reach a device twice from one node, as it can
+    from its home node and its backup node (7.2). The device knows an item
+    by its hash (3.4). A registration can be made silent and active any
+    number of times, and each activating hello queues by its own span.
+65. **A device's own Distro Sync message comes back to it at a hello with
+    `since`.** Section 5.5 hands a Distro Sync message to the Distro's other
+    devices, not back to the caller. The store keeps no sender with an item,
+    so a hello with `since` cannot leave the device's own Distro Sync
+    messages out of the span: it queues them as it queues any message of the
+    Distro (checked). Node peer sync will do the same, and 5.5 already says
+    so for another node: it hands the message "to every device of the
+    Distro", and an item carries no sender. The device knows its own message
+    by its hash. For the standard to decide: say that a device may be handed
+    its own Distro Sync message at a hello with `since`, or have a node keep
+    the sender with a Distro Sync message that a device hands it. That would
+    be one more thing kept with an item, and it would not cover what node
+    peer sync brings.
+66. **The span.** `since` is a whole number of seconds, 0 or more, or nil;
+    anything else is `invalid`, as before. An item is in the span when its
+    arrival time at this node is not earlier than the hello's time less
+    `since`: the edge counts as inside. Checked with a clock, one second
+    inside and one second outside. `since` = 0 queues nothing. A `since`
+    longer than the store's 30 days queues what the store still holds. A
+    hello that makes a registration active with `since` nil queues nothing:
+    the registration is active from then on, and what arrived before stays
+    in the store, where a later hello with `since` can still find it.
+67. **A queue entry made by a hello with `since` counts its 7 days from that
+    hello**, not from the item's arrival. It is a queue entry like any
+    other, and the node keeps one time for an entry: when it was queued. So
+    a post that arrived 11 days ago and is queued today can be pulled for 7
+    days from today (checked). The item itself leaves the store 30 days
+    after it arrived, and an entry that still waits then takes the item's
+    bytes with it, as any waiting entry does.
+68. **More items than the device's queue may hold.** The queue's limits
+    apply as at any time: a queue keeps its newest entries. Of the span's
+    items the newest are queued, in the order they arrived (checked for both
+    tiers). Entries that waited before the hello are older in the queue than
+    everything the hello queues, so where the queue overflows they go first
+    (read in the code, not tried).
+69. **A push on its way when a hello makes the registration silent.** If the
+    device confirms it, it is delivered. If it does not, the entry joins the
+    queue and stays there, as "what is queued stays", and the device is not
+    woken for it though it has a relay. For an LXMF message the same: LXMF
+    holds it, position 5 counts it, and no wake is sent. All checked.
+70. **The state ends with the device's row.** The row ends when the device
+    has nothing registered here and holds no link (7.1: "the registration
+    lasts while the device holds its link there or has anything registered
+    there"). Its next hello is a first hello: nothing says that it was
+    silent, `since` is ignored, and nothing is registered that anything
+    could be queued for (checked).
+71. **A refused silent hello changes nothing.** At a node with `backup = no`
+    a silent hello is refused `no_backup`, whatever its `since`. Where it is
+    the link's first hello, the link has no hello yet: the next request is
+    refused `no_hello`, and `/forget` is still answered `[true]`, so the app
+    of 7.3 can give such a node up. Where the device said an active hello on
+    the link before, the link stays its link, its registration stays active
+    and it is served as before. All checked. Read in the code and not tried:
+    a node whose `backup` is switched to no later keeps the silent
+    registrations it has. They stay silent, their devices' silent hellos are
+    refused from then on and renew nothing, and what those devices
+    registered ends when its time is up, unless a device says an active
+    hello there.
+72. **Two hellos on one link.** The last hello decides, on one link as on
+    two. Active then silent leaves the link the device's link and open, and
+    nothing more is pushed on it. Silent then active makes the next item go
+    out on it again, and with a `since` queues the span (checked). A hello
+    on the link the device already holds replaces no link, so nothing that
+    is on its way there is taken off it.
+73. **A silent device's own post is not handed back to it.** Channel Fanout
+    includes the poster's own device (4.3). Where that device's registration
+    is silent it gets nothing, as any silent device (7.2): its post through
+    its backup node is stored and is not queued for itself (checked). The
+    channel's other subscribers there get it as any post.
+74. **A setting left out of `[policy.vip]` has the VIP tier's own default,
+    whatever `[policy.default]` says.** The table of section 10 gives each
+    tier its own defaults: cost 16 and 8, flexibility 3 and 2, queue 256 and
+    1024. So a node whose settings say only `[policy.default] stamp_cost = 0`
+    and list a VIP device asks that device a stamp worth 6 or more, and asks
+    every other device none (checked). An operator who lowers the default
+    tier has to lower the VIP tier too, or the VIP devices are worse off
+    than the rest. For the standard to decide: leave it so, or have a VIP
+    setting that is left out follow the default tier's.
+75. **`allow_subscription` and `allow_notify_registration` refuse the
+    request and touch nothing that exists.** A subscription or a relay made
+    while the device's tier allowed it stays until the device removes it or
+    it expires, also after the settings have changed (checked, by starting a
+    node again with other settings). Removing is always allowed.
+76. **`[vip] subscribers`** is read as a list of Device Addresses, each 32
+    hex digits in capitals or not, with commas between them. An empty value
+    is no VIP device. Anything else stops the node at its start (checked for
+    three wrong forms of the list). The node keeps no tier with a device: it asks the
+    list each time, so a changed list holds for everything from the node's
+    next start.
+77. **Position 6** is the VIP tier's `stamp_cost` for a listed device, at
+    every hello, silent or active: a uint, 0 when the VIP tier asks no
+    stamp, and given also when it is the same as the announced cost. For
+    every other device it is nil (checked, each).
+78. **A VIP's post at another node.** The node stores a VIP's post with the
+    stamp it came with and keeps nothing that says whose it was (checked in
+    the store). Section 9.3 already has it stop at the nodes that ask more.
+    What follows for stage 5: a node holds, and offers its peers, posts
+    worth less than its own default tier asks, down to posts with no stamp
+    where the VIP tier asks none. For the standard and stage 5 to know.
+79. **The store's build number is 4.** Stage 4 changed its tables: a
+    device's state, the hash kept with each item, the order of an item's
+    columns and one more index. A store made by stage 3's build stops the
+    node at its start (point 48). Nothing is converted, since no node of
+    this code keeps a store that matters yet.
+
 ## 7. Left for later
 
-- Nothing in stages 1 to 3 is open.
-- The points of stage 3 that ask the standard for a decision:
-  - 52: which key the copy of a wake for a bridge is encrypted to;
-  - 53: the asking for a path is not spaced;
-  - 55: a node that stops, or starts, wakes no one for what was on its way;
-  - 56: beyond a bound of section 5.5, each Distro Sync message wakes.
-- Points 49, 50 and 51 are readings for the standard to take or change.
-  Points 54, 57, 58, 59, 61 and 62 are for it to know.
+- Nothing in stages 1 to 4 is open.
+- The points of stage 4 that ask the standard for a decision:
+  - 65: a device's own Distro Sync message comes back to it at a hello with
+    `since`, and will through node peer sync;
+  - 74: a setting left out of `[policy.vip]` has the VIP tier's own default,
+    so lowering only the default tier leaves VIP devices paying more.
+- Points 63, 64, 66 to 73 and 75 to 77 are readings for the standard to take
+  or change. Points 78 and 79 are for it, and for stage 5, to know.
+- Node peer sync is stage 5. Until it is built a backup node holds only what
+  arrived at it: what a device handed it, and what LXMF's own sync brought.
 - No real push bridge was touched. Whether the bridges are rebuilt in Python
   or changed in place is James's decision, and has not been put to him.
   `tests/bridge.py` shows what section 6.4 asks of one, and point 60 the two
   things it leaves to a real bridge.
-- Stage 4 has one thing to settle that touches section 6: whether a device
-  whose registration is silent may register relays (section 4 above).
 - The folder name `RFed-python` and the default node folder `~/.rfed-python`
   are working names.
