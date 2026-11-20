@@ -37,7 +37,7 @@ import RNS
 
 import harness
 from device import (MARK, QUIET, Device, Distro, Node, Outsider, Peer, Rig, Session, channel, lxmf_app_data, pn_stamp, pn_stamp_value,
-                    stamp, stamp_value, synced, transient_id, unpack, upload)
+                    stamp, stamp_value, synced, transient_id, unpack, upload, upload_at_lxmf)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
 
 HOUR = 3600
@@ -1735,6 +1735,15 @@ def limits(rig, c, cleanup):
                   "by /distro/sync, and by /propagation/upload",
             [m.ask("/distro/sync", MARK + of_size(box.address, 1600)[1]), up(g, of_size(box.address, 1600)[1])], [[False, "failed"]] * 2)
     c.check("10", "and none of it was handed on", w.quiet(0))
+    mark = len(node.lines)
+    received = upload_at_lxmf(propagation_address(node), of_size(box.address, 1600)[1])
+    c.check("10", "at lxmf.propagation LXMF has no way to refuse a message, and its sender holds Reticulum's proof of the transfer "
+                  "before the node looks at it. There the node drops such a message for a Distro, says so in its log, and hands "
+                  "nothing on", received and logs(node, "A message for a Distro was dropped", mark) and w.quiet(0))
+    for_guest = of_size(guest.address, 300)
+    c.check("8", "and LXMF goes on as before: the next message that comes in the same way, for the Device Address of a device that "
+                 "holds its link, is pushed to it",
+            upload_at_lxmf(propagation_address(node), for_guest[1]) and same(g.wait_pushes(1), [["/lxmf/delivery", for_guest[0]]]))
     (a, a_whole), (b, b_whole), (d, d_whole) = [of_size(box.address, 632) for _ in range(3)]      # 600 bytes each in the store
     for whole in (a_whole, b_whole, d_whole):       # the third pushes the first out of the store
         up(g, whole)

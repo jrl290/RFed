@@ -489,6 +489,22 @@ def upload(message, stamp):
     return [time.time(), [message + stamp]]
 
 
+def upload_at_lxmf(address, whole):
+    """Upload one message with its stamp (`whole`) at a node's lxmf.propagation address, as LXMF's client does it
+    for a message that does not fit one packet: a link, and LXMF's upload value as a Resource. Stock RNS calls only.
+    True when Reticulum reports the Resource received and proven."""
+    up, done = threading.Event(), threading.Event()
+    link = RNS.Link(RNS.Destination(RNS.Identity.recall(address), RNS.Destination.OUT, RNS.Destination.SINGLE, "lxmf", "propagation"),
+                    established_callback=lambda link: up.set())
+    if not up.wait(NETWORK_BOUND):
+        raise TestFailure("a link to the node's lxmf.propagation was not established within 5 s")
+    resource = RNS.Resource(umsgpack.packb([time.time(), [whole]]), link, callback=lambda resource: done.set())
+    done.wait(NETWORK_BOUND)
+    received = resource.status == RNS.Resource.COMPLETE
+    link.teardown()
+    return received
+
+
 def synced(message, stamp):
     """The data of /distro/sync: mark | message | stamp, the stamp made over the mark and the message (section 5.5)."""
     return MARK + message + stamp

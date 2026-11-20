@@ -44,7 +44,8 @@ class Router(LXMF.LXMRouter):
 
     rfed = None     # the `Propagation` this router belongs to
 
-    def lxmf_propagation(self, lxmf_data, *args, stamp_value=None, stamp_data=None, **kwargs):
+    def lxmf_propagation(self, lxmf_data, *args, stamp_value=None, stamp_data=None, refuses=False, **kwargs):
+        """`refuses` is RFed's own argument: the caller can refuse the message to its sender."""
         def keep():
             return super(Router, self).lxmf_propagation(lxmf_data, *args, stamp_value=stamp_value, stamp_data=stamp_data, **kwargs)
 
@@ -53,7 +54,17 @@ class Router(LXMF.LXMRouter):
             # uses of this method (a paper message, a message this router
             # fetched for itself) come without a stamp. They are LXMF's alone.
             return keep()
-        return self.rfed.take_in(lxmf_data, stamp_data, keep)
+        try:
+            return self.rfed.take_in(lxmf_data, stamp_data, keep)
+        except Full as full:
+            if refuses:
+                raise       # on the device's link the request is answered `failed` (section 10)
+            # LXMF's own handlers have no way to refuse a message: its sender holds
+            # its proof already, and an error raised here would cost the other
+            # messages of the same transfer. So the node does what LXMF does when
+            # it cannot write a message: it says so, and goes on.
+            RNS.log(f"A message for a Distro was dropped: {full}", RNS.LOG_WARNING)
+            return False
 
 
 class Propagation:
@@ -119,7 +130,7 @@ class Propagation:
         if transient_id is None:
             return refuse("stamp_invalid")
         try:
-            self.router.lxmf_propagation(message, stamp_value=value, stamp_data=stamp)
+            self.router.lxmf_propagation(message, stamp_value=value, stamp_data=stamp, refuses=True)
         except Full as full:
             RNS.log(f"A message for a Distro was refused: {full}", RNS.LOG_WARNING)
             return refuse("failed")
