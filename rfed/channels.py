@@ -8,9 +8,11 @@ under that hash and hands them to the devices subscribed to it.
     4.3  Channel Fanout
     4.4  /channel/pull
 
-`post_id` and `stamp_value` are the one place where a post's id is made and
-its stamp is weighed. Node peer sync (section 9.3, stage 5) makes the same id
-and checks the same stamp again with them.
+`post_id` is the one place where a post's id is made, and `stamp_value` and
+`stamp_passes` the one place where its stamp is weighed. Node peer sync
+(section 9.3, stage 5) makes the same id and checks the same stamp again with
+them, at the default tier's cost. What the node stores for a post is the
+`items` table of store.py.
 """
 
 import time
@@ -43,6 +45,14 @@ def stamp_value(channel, post, stamp):
     # UNDOCUMENTED, in that LXMF describes no stamper calls at all. The standard names these two.
     workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(channel + post), expand_rounds=STAMP_ROUNDS)
     return LXStamper.stamp_value(workblock, stamp)
+
+
+def stamp_passes(channel, post, stamp, tier):
+    """valid when  value >= cost - flexibility,  the cost and the flexibility being those of `tier`.
+
+    A missing stamp is worth 0, so it passes only where the tier asks no more.
+    """
+    return stamp_value(channel, post, stamp) >= tier.stamp_cost - tier.stamp_flexibility
 
 
 class Channels:
@@ -91,10 +101,7 @@ class Channels:
         channel, post, stamp = data
         if len(post) > POST_BYTES:
             return refuse("too_large")
-        # valid when  value >= cost - flexibility, both those of the caller's tier.
-        # A missing stamp is worth 0, so it passes only where the tier asks no more.
-        tier = self.settings.tier(caller.device)
-        if stamp_value(channel, post, stamp) < tier.stamp_cost - tier.stamp_flexibility:
+        if not stamp_passes(channel, post, stamp, self.settings.tier(caller.device)):
             return refuse("stamp_invalid")
         item, now = post_id(channel, post), time.time()
         with self.store as store:

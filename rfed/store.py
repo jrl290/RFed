@@ -116,10 +116,6 @@ class Store:
         finally:
             self.lock.release()
 
-    def close(self):
-        with self.lock:
-            self.db.close()
-
     def _one(self, sql, args=()):
         row = self.db.execute(sql, args).fetchone()
         return row[0] if row else None

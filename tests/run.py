@@ -274,6 +274,13 @@ def the_hello(node, c, need):
     c.equal("3.2", "step 2: the new link is the device's link: a live delivery goes to it",
             newer.wait_pushes(1), [["/channel/delivery", [A, b"to the newer link"]]])
     c.check("3.2", "step 2: and none to the earlier one", same(session.pushes, []))
+    newer.answer = None
+    publish(poster, A, b"unanswered on the earlier link", need)
+    newer.wait_pushes(2)
+    newest, answer = device.hello(node)
+    c.check("3.2", "step 2: a push still unanswered on the earlier link was not delivered: the new hello lists the post as waiting",
+            same(answer[4], [[A, 1]]) and newer.wait_closed(), answer[4])
+    c.equal("3.2", "step 2: and the device pulls it on the new link", newest.pull(A), ([True, [b"unanswered on the earlier link"], False], True))
 
     # ---- step 5, and list 4
     away = Device("away")
@@ -287,7 +294,8 @@ def the_hello(node, c, need):
     c.check("3.2", "step 5: the hello starts no delivery", session.quiet(0))
     c.equal("3.2", "step 5: the device pulls what the answer lists",
             [session.pull(A), session.pull(B)], [([True, [b"one", b"two"], False], True), ([True, [b"three"], False], True)])
-    c.note("3.2", "is_distro", "not checked: no Distro Address can be registered before stage 2 (section 5)")
+    c.note("3.2", "the refusal is_distro, here and in sections 4.1 and 4.2",
+           "not checked: no Distro Address can be registered before stage 2 (section 5)")
 
 
 def the_requests(node, c):
@@ -436,6 +444,12 @@ def live_delivery(node, c, need):
             session.ask("/hello", HELLO)[4], [[X, 1]])
     c.check("3.4", "the push is not sent a second time on the link", session.quiet(1))
     c.equal("3.4", "the device pulls it instead", session.pull(X), ([True, [b"refused by the device"], False], True))
+    session.answer = [1]
+    mark = len(node.lines)
+    publish(poster, X, b"answered [1]", need)
+    session.wait_pushes(2)
+    node.wait_log(f"A push to {pretty(busy.address)} was not confirmed (the device answered [1]", NETWORK_BOUND, mark)
+    c.equal("3.4", "[true] alone is the proof: a push answered [1] was not delivered either", session.ask("/hello", HELLO)[4], [[X, 1]])
     session.ask("/channel/unsubscribe", X)
     session.close()
 
@@ -508,6 +522,19 @@ def pulling(node, c, need):
     c.equal("3.5", "a page whose Resource is not proven stays queued", answer[4], [[X, 4]])
     c.equal("3.5", "at the front: the next pull begins with the same items",
             session.drain(X), [[unproven + [b"posted after the unproven page"], False, True]])
+    session.close()
+
+    # ---- two pulls at once
+    both = [f"pulled twice at once {n:02}".encode() for n in range(27)]
+    for post in both:
+        publish(poster, X, post, need)
+    session, _ = reader.hello(node)
+    pulls = [session.send("/channel/pull", X), session.send("/channel/pull", X)]
+    pages = [pull.wait() for pull in pulls]
+    c.check("3.5", "two pulls sent back to back hand each item over once: one takes a page of 25, the other the 2 that are left "
+                   "(how this build reads a pull that comes while a page is still unproven)",
+            all(type(page) is list and len(page) == 3 for page in pages) and sorted(len(page[1]) for page in pages) == [2, 25]
+            and sorted(pages[0][1] + pages[1][1]) == both and sorted(page[2] for page in pages) == [False, True], pages)
     session.close()
 
     # ---- ending a subscription

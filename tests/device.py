@@ -214,8 +214,11 @@ class Pending:
         self.as_resource = False        # whether the answer arrived as a Reticulum Resource
 
     def _progress(self, receipt):
-        # Reticulum reports progress only for an answer that arrives as a Resource,
-        # and the first report comes when the Resource is advertised.
+        # Reticulum reports progress before an answer is ready only when the answer
+        # arrives as a Resource, and first when the Resource is advertised. (It
+        # reports once more when any answer is ready; that report says nothing.)
+        if receipt.get_status() == RNS.RequestReceipt.READY:
+            return
         first, self.as_resource = not self.as_resource, True
         if first and self.on_resource:
             self.on_resource()

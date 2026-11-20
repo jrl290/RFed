@@ -85,7 +85,8 @@ class Node:
             self.announce()
 
     def stop(self):
+        """Close the devices' links and end. The store needs no closing: each of its
+        transactions is on disk when it ends, and one cut short was never answered."""
         self.stopping.set()
         self.links.close_all()
-        self.store.close()
         RNS.log("RFed node stopped", RNS.LOG_NOTICE)

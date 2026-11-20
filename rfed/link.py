@@ -57,12 +57,17 @@ def is_count(value):
     return type(value) is int and value >= 0
 
 
+def link_id(link):
+    """The id Reticulum names a link by when it hands a request to its handler."""
+    return link.link_id             # UNDOCUMENTED attribute `Link.link_id`: RNS has no getter for it
+
+
 class Held:
     """One link that a caller holds open to this node."""
 
     def __init__(self, link):
         self.link = link
-        self.id = link.link_id      # UNDOCUMENTED attribute: RNS gives a request handler only the link's id, and has no getter for it
+        self.id = link_id(link)
         self.device = None          # the caller's Device Address, once Reticulum has proven who the caller is
         self.hello = False          # whether a hello has been answered true on this link
 
@@ -80,10 +85,10 @@ class Links:
         self.destination = destination
         self.store = store
         self.settings = settings
-        # Both change only inside `with self.store`.
+        # These two change only inside `with self.store`.
         self.links = {}         # link id -> Held: every link open to this node
         self.of_device = {}     # Device Address -> Held: the device's link at this node (section 3.2, step 2)
-        self.served = set()     # the request paths that have a handler
+        self.served = set()     # the request paths that have a handler; filled at the node's start
         destination.set_link_established_callback(self._opened)
         self.serve("/hello", self._hello, before_hello=True)
         self.serve("/forget", self._forget, before_hello=True)
@@ -95,12 +100,12 @@ class Links:
         # link is known here before its first request is handled.
         link.set_link_closed_callback(self._closed)
         with self.store:
-            self.links[link.link_id] = Held(link)
+            self.links[link_id(link)] = Held(link)
 
     def _closed(self, link):
         """Reticulum reports the link closed: the device no longer holds it (section 3.4)."""
         with self.store as store:
-            held = self.links.pop(link.link_id, None)
+            held = self.links.pop(link_id(link), None)
             if held is None:
                 return
             self._gone(store, held)
@@ -238,7 +243,9 @@ class Links:
         """An item has joined a device's queue: the device holds no link here, or did not confirm the push."""
         # Section 6.1 (stage 3): this is the one place where the node wakes
         # the device, by the rule of what was queued. For a post: only if the
-        # subscription (device, hash) has the wake flag.
+        # subscription (device, hash) has the wake flag. It is called inside
+        # the store's transaction, so the wake is noted here and leaves once
+        # the transaction is done, as a push does.
 
     def push(self, pushes, path, data):
         """Send the pushes that `hand` returned, each as the request `path` on the device's link."""
@@ -247,12 +254,16 @@ class Links:
 
     def _push(self, pushes, path, data):
         for held, seq in pushes:
-            started = time.time()
-            # No timeout is given: Reticulum's own request timeout decides (section 3.4).
-            receipt = held.link.request(path, data,
-                                        response_callback=lambda receipt, held=held, seq=seq, started=started:
-                                            self._answered(held, seq, receipt, started),
-                                        failed_callback=lambda receipt, seq=seq: self._unconfirmed(seq, "the request failed"))
+            watch = Moving(self, held, "a push")
+            try:
+                # No timeout is given: Reticulum's own request timeout decides (section 3.4).
+                receipt = held.link.request(
+                    path, data,
+                    response_callback=lambda receipt, seq=seq, watch=watch: self._answered(seq, receipt, watch),
+                    failed_callback=lambda receipt, seq=seq: self._unconfirmed(seq, "the request failed"))
+            except Exception:
+                RNS.log(f"A push could not be sent:\n{traceback.format_exc()}", RNS.LOG_ERROR)
+                receipt = False
             if receipt is False:
                 self._unconfirmed(seq, "the request could not leave")
             elif receipt.packet_receipt is not None:
@@ -265,16 +276,22 @@ class Links:
                 # within Reticulum's own request timeout".
                 receipt.packet_receipt.set_timeout_callback(
                     lambda packet_receipt, seq=seq: self._unconfirmed(seq, "no answer within Reticulum's request timeout"))
+            else:
+                # The push was too large for a packet and travels as a Resource.
+                # UNDOCUMENTED attribute `RequestReceipt.resource` and method
+                # `Resource.progress_callback`: RNS documents no way to follow a
+                # request on its way out, and the 5-second rule needs one.
+                receipt.resource.progress_callback(lambda resource, watch=watch: watch.moved())
 
-    def _answered(self, held, seq, receipt, started):
+    def _answered(self, seq, receipt, watch):
         """The device's [true] is the proof of delivery. Anything else means the item was not delivered."""
-        if receipt.get_response() == OK:
+        watch.moved()
+        answer = receipt.get_response()
+        if type(answer) is list and len(answer) == 1 and answer[0] is True:
             with self.store as store:
                 store.delivered(seq)
-            if receipt.packet_receipt is not None:      # UNDOCUMENTED attribute, as above: the push left in one packet
-                self._on_time(held, started, "a push")
         else:
-            self._unconfirmed(seq, f"the device answered {receipt.get_response()!r}")
+            self._unconfirmed(seq, f"the device answered {answer!r}")
 
     def _unconfirmed(self, seq, why):
         """The node goes on as if the device held no link. The push is never sent a second time."""
@@ -337,7 +354,7 @@ class Links:
                 store.unregister_if_idle(caller.device)
         return OK
 
-    # ---- DESIGN_PRINCIPLES.md section 1 ---------------------------------------
+    # ---- DESIGN_PRINCIPLES.md section 1: the 5-second rule ---------------------
 
     def fast(self, held):
         """Whether the link is a high-speed one: its round trip, as Reticulum measured it when the
@@ -345,17 +362,17 @@ class Links:
         # UNDOCUMENTED attribute `Link.rtt`: RNS has no getter for a link's round trip.
         return held.link.rtt is not None and held.link.rtt <= 1.0
 
-    def _on_time(self, held, started, what):
-        elapsed = time.time() - started
-        if elapsed > 5.0 and self.fast(held):  # NEVER REMOVE EVER — see DESIGN_PRINCIPLES.md §1
-            RNS.log(f"DESIGN_PRINCIPLES 1: {what} on {held.link} succeeded only after {elapsed:.1f} s. "
-                    f"A late success hides a fault upstream; find it.", RNS.LOG_ERROR)
-
 
 class Moving:
-    """A transfer in progress. A Resource may take minutes; what it may not do, on a high-speed
-    link, is stand still for more than 5 seconds (DESIGN_PRINCIPLES.md section 1, "Bulk transfers").
-    The silence is logged as a fault. It never fails the transfer: the Resource's own conclusion does."""
+    """Something on its way to a device: a push, or a pulled page.
+
+    On a high-speed link it may not stand still for more than 5 seconds
+    (DESIGN_PRINCIPLES.md section 1). A push in one packet moves once, when it
+    is answered; a Resource moves with each part, and may take minutes in all
+    ("Bulk transfers"). A silence is logged as a fault to be found. It never
+    fails the transfer and nothing is sent again: Reticulum's own conclusion
+    decides what happens to the item.
+    """
 
     def __init__(self, links, held, what):
         self.links, self.held, self.what = links, held, what
@@ -366,4 +383,4 @@ class Moving:
         silence, self.last = now - self.last, now
         if silence > 5.0 and self.links.fast(self.held):  # NEVER REMOVE EVER — see DESIGN_PRINCIPLES.md §1
             RNS.log(f"DESIGN_PRINCIPLES 1: {self.what} on {self.held.link} stood still for {silence:.1f} s. "
-                    f"Find what held it up.", RNS.LOG_ERROR)
+                    f"A late success hides a fault upstream; find it.", RNS.LOG_ERROR)
