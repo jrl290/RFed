@@ -11,8 +11,9 @@ simplifications James decided on 2026-11-19
 RFed-rust's `SPEC.md` stay as the record of the old-version node. "Today"
 below means that node (RFed-rust main, e20c938).
 
-James decided the first draft's ten open points on 2026-11-19, and four
-more that came up afterwards. Appendix B records his answers, the
+James decided the first draft's ten open points on 2026-11-19, four more
+that came up afterwards, and one on 2026-11-20 while the node was being
+built. Appendix B records his answers, the
 readings taken of the shorter ones, and what building the node has
 changed.
 
@@ -1078,7 +1079,7 @@ has its own values of six settings, under `[policy.vip]` and
 
 | Setting | Default tier | VIP tier | What it sets for a device of the tier |
 |---|---|---|---|
-| `stamp_cost` | 16 | 8 | the cost of its posts; 0 asks none. The default tier's is the cost the node announces, and the one it asks of every post another node hands it (§9.3) |
+| `stamp_cost` | 0 | 0 | the cost of its posts; 0 asks none, so no post needs a stamp until the operator sets a cost. The default tier's is the cost the node announces, and the one it asks of every post another node hands it (§9.3) |
 | `stamp_flexibility` | 3 | 2 | how far below the cost a stamp may fall |
 | `deferred_queue_limit` | 256 | 1024 | its queue |
 | `deferred_pull_batch_limit` | 25 | 25 | the items in one of its pull pages |
@@ -1086,7 +1087,8 @@ has its own values of six settings, under `[policy.vip]` and
 | `allow_notify_registration` | yes | yes | whether it may register relays |
 
 A setting left out of `[policy.vip]` has the VIP tier's default above,
-whatever `[policy.default]` says, as at today's node. The two `allow`
+whatever `[policy.default]` says. So a node whose operator sets a cost for
+the default tier alone asks its VIP devices none. The two `allow`
 settings refuse the request. What a device registered while its tier
 allowed it stays until the device removes it or it expires, and removing
 is always allowed.
@@ -1278,8 +1280,8 @@ old-version node is gone, this section and `rfed.node` go with it.
 | Today | Now | How, or why |
 |---|---|---|
 | `name`, `announce_interval_minutes`, `announce_at_start` | kept | |
-| `[policy.default]` `stamp_cost`, `stamp_flexibility`, `deferred_queue_limit`, `deferred_pull_batch_limit`, `allow_notify_registration`, `allow_subscription` | kept | The default tier (§10). Two defaults differ: here a `stamp_cost` left out is 16 and a `stamp_flexibility` left out is 3. At today's node a cost left out asks no stamp of a post, and a flexibility left out is 0 |
-| `[policy.vip]` (the same six), `[vip] subscribers` | kept | The VIP tier (§10). The list holds Device Addresses; today identity hashes |
+| `[policy.default]` `stamp_cost`, `stamp_flexibility`, `deferred_queue_limit`, `deferred_pull_batch_limit`, `allow_notify_registration`, `allow_subscription` | kept | The default tier (§10). A `stamp_cost` left out asks no stamp, as today. One default differs: a `stamp_flexibility` left out is 3 here and 0 at today's node |
+| `[policy.vip]` (the same six), `[vip] subscribers` | kept | The VIP tier (§10). The list holds Device Addresses; today identity hashes. A VIP `stamp_cost` left out asks no stamp. Today's node has 8 for it and never applies it: it asks every poster what the default tier asks |
 | `limit_mb`, `channel_transfer_limit_mb`, `channel_sync_limit_mb` | kept | |
 | `static_peers`, `from_static_only` | kept | They name link addresses now |
 | `primary_node`, `secondary_nodes`, `owner_offline_secs`, `trusted_backup_peers`, and `trusted_backup_only` in each tier | gone | With the node-arranged backup. New: `backup` |
@@ -1292,7 +1294,8 @@ old-version node is gone, this section and `rfed.node` go with it.
 ## Appendix B. Decisions
 
 James decided these on 2026-11-19, and his words are quoted. The numbers
-are those of the first draft's questions; 11 to 14 came up afterwards.
+are those of the first draft's questions; 11 to 14 came up afterwards, and
+15 on 2026-11-20 while the node was being built.
 
 1. **The VIP tier.** Asked whether to remove it: "No. It stays". §10.
 2. **Three requests no app sends.** "I think we need to have the "Forget
@@ -1419,9 +1422,23 @@ are those of the first draft's questions; 11 to 14 came up afterwards.
     shared with every node of a Distro, to hide that an app sends to its
     own other devices. So the mark is in the open (§10). §5.5, §9.2,
     §9.3, §11.
+15. **Proof of work for a post when the operator sets no cost.** Asked
+    "Keep proof of work for a post on by default at the new node?", he
+    answered: "None, as today". Today's node asks no stamp of a post
+    unless its operator sets a cost. This standard had 16 for the default
+    tier and 8 for the VIP tier where none was set, and it said so when he
+    decided item 13. Now no post needs a stamp until a node's operator
+    sets a cost, and until then a node takes any post another node hands
+    it (§9.3). Item 13 stands: where a cost is set, the stamp stays with
+    the post and every node checks it. §2, §10.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
+
+- *"None, as today"* is read for both tiers: a VIP is asked no stamp
+  either, until the operator sets the VIP tier's cost. Today's node has 8
+  for a VIP where none is set and never applies it: it asks every poster
+  what the default tier asks.
 
 - *"Anything that is a registration"* is read as everything a hello
   renews: the device's subscriptions, its registrations under Distros and
@@ -1618,8 +1635,7 @@ to both nodes themselves. No app is built (§7.3). From that build:
   sync brings.
 - Found while checking that build: at today's node a `stamp_cost` left
   out of `[policy.default]` asks no stamp of a post, where this standard's
-  node asks 16 (Appendix A, "Settings"). The standard is left as it was.
-  Which default it should be is James's to say.
+  node asked 16. James decided it the same day (item 15).
 - For §9: a node holds, and offers its peers, a VIP's posts worth less
   than its own default tier asks. §9.3 already has such a post stop at the
   nodes that ask more.
