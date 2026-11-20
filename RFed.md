@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 5 and 8 are built, with the parts of section 10 they use (`RFed-python/` in the workspace). The rest is not built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 6 and 8 are built, with the parts of section 10 they use (`RFed-python/` in the workspace). Of section 6 it is the node's side: no push bridge and no app is built yet. The rest is not built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -533,6 +533,12 @@ other devices here, not back to the caller:
         waiting, or the node's queue holds three-quarters or more of all
         the entries it may (§10)
 
+The first count is of what waits for the device under the Distro: messages
+for the Distro and Distro Sync messages together, the new one included.
+The second is of the whole queue, all devices together. While either
+bound is met, each further Distro Sync message brings a wake, as it does
+at today's node.
+
 So a user's own traffic wakes none of their devices; they fetch it at
 their next start or wake. The mark travels with the message to other
 nodes (§9). Each of them checks the stamp as it does any item's (§9.3)
@@ -558,6 +564,10 @@ A wake goes to each of the device's relays. A device with no relay is not
 woken. For a device whose registration is silent, nothing is queued or
 sent at all (§7.2).
 
+Each item brings its own wake. A node that stops sends no wake for a push
+still unconfirmed at that moment, and none at its next start: what was on
+its way waits, and the device's next hello counts it.
+
 ### 6.2 The alias and the relays
 
 A device makes one identity for wakes alone, its **alias**, and keeps it.
@@ -582,6 +592,16 @@ bridge]` removes one. A relay ends one year after the device's last hello
 at the node (§10). A device that replaces its alias registers again, here
 and at its bridges, and removes the old rows or lets them end.
 
+A relay is a wake address with a bridge, or with none. One the node
+already keeps is answered `[true]` and stays one relay, and
+`/notify/unregister` for one it does not keep is answered `[true]`. An
+alias public key that is the caller's own key, or 64 bytes that are no
+key, is `invalid`.
+
+A node takes a relay as it is given. It does not look whether the bridge
+exists or whether the device hosts its wake address, and nothing tells the
+device that a relay leads nowhere: no wake comes through it.
+
 There is no relay for a channel: "wake me for this channel" is the flag on
 the subscription (§4.1).
 
@@ -597,19 +617,37 @@ the subscription (§4.1).
   Sync message (§5.5). For a post it is the hash of `channel (16) | post`.
 - `channel`: the channel, for a post; `nil` otherwise.
 
-The node encrypts the packed wake to the alias, as Reticulum encrypts a
-packet to a single destination, so that only the device can read it.
+The node encrypts the packed wake to the alias, so that only the device
+can read it. A wake is one packet either way: the largest, a post's
+through a bridge, is 199 bytes of the 383 an encrypted packet carries.
 
-- **Straight to the device.** The encrypted wake is the packet, sent to the
-  wake address. With no path to it, the node asks the network for the path
-  and drops this wake.
-- **Through a bridge.** The node sends the bridge one packet,
+- **Straight to the device.** The wake is the packet, sent to the wake
+  address. Reticulum encrypts it as it does any packet to a single
+  destination: to the ratchet of the wake address's last announce when
+  that announce had one, and to the alias's own key when it had none. With
+  no path to the wake address, the node asks the network for the path and
+  drops this wake.
+- **Through a bridge.** The node encrypts the wake to the alias's own key
+  and to no ratchet (Reticulum's `Identity.encrypt`), so that the device
+  opens it with the alias alone, whatever it has announced. It sends the
+  bridge one packet,
 
       [ bin(16) wake address, bin(16) id, bin encrypted wake ]
 
   where `id` is the first 16 bytes of the hash of `wake address (16) |
   message (32)`. With no path to the bridge, or no key for it yet, the
-  node asks the network and drops this wake.
+  node asks the network and drops this wake. Where the key it knows for
+  that address does not make it an `rfed.push` address, the node sends
+  nothing.
+
+A node hands Reticulum no packet it has no path for: Reticulum would send
+such a packet out of every interface. Each dropped wake asks the network
+once, and nothing spaces the asking. The answer is the address's announce,
+from its host or from a transport node that has heard it, and brings the
+path and the key together. The next wake then goes out, and the dropped
+one is never sent later. Reticulum keeps no paths over a restart in an
+instance that runs no transport: at such a node the first wake for each
+relay after a restart is dropped.
 
 A device that gets a wake decrypts it with its alias. If `node` is its home
 node or its backup node, it opens the link there, says hello and pulls
@@ -631,7 +669,8 @@ with its alias (Reticulum's link identify, proven as §3.1 says) and sends:
 The bridge files the token under the wake address of the link's identity,
 so only the holder of the alias can set or move it. `environment` is
 `"sandbox"` or `"production"` for Apple and `nil` for Google. A request on
-a link with no identity is refused with `[false, "no_identity"]`. A token
+a link with no identity is refused with `[false, "no_identity"]`, and data
+of another form with `[false, "invalid"]`. A token
 ends one year after it was last registered, or when Apple or Google reports
 it dead.
 
@@ -1483,3 +1522,35 @@ listened. From that build:
 - Written in ahead of the build of §6: a push still unconfirmed on a link
   that the same device's new hello replaces is not woken for, since the
   hello's answer counts it (§3.2).
+
+§6 was built next, on 2026-11-20: the node's side of it, tried against a
+stand-in push bridge and a scripted device that hosts its wake address. No
+push bridge and no app is built (§6.4, §6.5), and whether the bridges are
+rebuilt or changed in place is not decided. From that build:
+
+- §6 is met with calls Reticulum documents, and needed no other.
+- Where the standard was silent, the build's reading is now the
+  standard's: what one relay is, that registering one twice or removing
+  one the node does not keep is `[true]`, and that an alias key which is
+  the caller's own, or no key at all, is `invalid` (§6.2); a node takes a
+  relay as it is given (§6.2); the copy of a wake for a bridge is
+  encrypted to the alias's own key and to no ratchet, so that whatever
+  opens the push needs the alias alone (§6.3); a node sends nothing to a
+  bridge address that is no `rfed.push` address (§6.3); a bridge refuses
+  data of another form with `invalid` (§6.4); how the two bounds of
+  Distro Sync count, and that each further message wakes while a bound is
+  met, as at today's node (§5.5).
+- Three things Reticulum does by itself are now said (§6.3): a packet for
+  an address it has no path to leaves on every interface, so a node looks
+  first; the answer to a path request brings the path and the key
+  together; an instance that runs no transport keeps no paths over a
+  restart.
+- Left as it is: each dropped wake asks the network once, and nothing
+  spaces the asking. A relay that cannot be reached costs one path request
+  for each item that would have woken through it. Stock LXMF asks the same
+  way for each message it has no path for.
+- Left as it is: around a node's restart a wake can be missed, for a push
+  still unconfirmed when the node stopped (§6.1), and for the first wake
+  for each relay after the start of a node that runs no transport (§6.3).
+  The item waits, and comes with the device's next start or wake. Asking
+  for the bridges' paths at a node's start would save the second.
