@@ -12,7 +12,7 @@ RFed-rust's `SPEC.md` stay as the record of the old-version node. "Today"
 below means that node (RFed-rust main, e20c938).
 
 James decided the first draft's ten open points on 2026-11-19, four more
-that came up afterwards, and one on 2026-11-20 while the node was being
+that came up afterwards, and two on 2026-11-20 while the node was being
 built. Appendix B records his answers, the
 readings taken of the shorter ones, and what building the node has
 changed.
@@ -1371,7 +1371,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 
 James decided these on 2026-11-19, and his words are quoted. The numbers
 are those of the first draft's questions; 11 to 14 came up afterwards, and
-15 on 2026-11-20 while the node was being built.
+15 and 16 on 2026-11-20 while the node was being built.
 
 1. **The VIP tier.** Asked whether to remove it: "No. It stays". §10.
 2. **Three requests no app sends.** "I think we need to have the "Forget
@@ -1507,6 +1507,12 @@ are those of the first draft's questions; 11 to 14 came up afterwards, and
     sets a cost, and until then a node takes any post another node hands
     it (§9.3). Item 13 stands: where a cost is set, the stamp stays with
     the post and every node checks it. §2, §10.
+16. **The push bridges.** Asked "Go on to the push bridge next, built in
+    Python beside the two old ones?", he answered: "add the new form to
+    the Rust bridges". So no bridge is built in Python. The two bridges
+    that run today, Apple's and Google's, each take `rfed.push` beside the
+    addresses they hold for old-version nodes (§11). Item 6 stands for the
+    node. §6.4.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
@@ -1655,8 +1661,9 @@ listened. From that build:
 
 §6 was built next, on 2026-11-20: the node's side of it, tried against a
 stand-in push bridge and a scripted device that hosts its wake address. No
-push bridge and no app is built (§6.4, §6.5), and whether the bridges are
-rebuilt or changed in place is not decided. From that build:
+push bridge and no app is built (§6.4, §6.5). Whether the bridges are
+rebuilt or changed in place James decided afterwards (item 16). From that
+build:
 
 - §6 is met with calls Reticulum documents, and needed no other.
 - Where the standard was silent, the build's reading is now the
