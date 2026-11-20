@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 4 are built, with the parts of section 10 they use (`RFed-python/` in the workspace). The rest is not built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 5 and 8 are built, with the parts of section 10 they use (`RFed-python/` in the workspace). The rest is not built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -163,7 +163,10 @@ The node:
 1. records the device's registration here as active or silent (the last
    hello decides);
 2. makes this link the device's link at this node: live deliveries go to it
-   from now on, and an earlier link of the same device is closed;
+   from now on, and an earlier link of the same device is closed. A push
+   still unconfirmed on the earlier link counts as not delivered, and the
+   device is not woken for it: this answer counts what waits (list 4 and
+   position 5);
 3. renews everything the device has registered here (§10);
 4. if the hello makes a silent registration active and gives `since`,
    queues what arrived here for the device in that time (§7.2). At any
@@ -202,7 +205,8 @@ A request is a Reticulum link request: a path, and one msgpack value as
 data (`nil` when there is nothing to say). One too large for a packet
 travels as a Resource, as Reticulum does by itself. Every answer to a
 device is an array that starts with a bool: `[true, ...]`, or `[false,
-reason]` with the reason as a str. Any request can also be refused with
+reason]` with the reason as a str. The one exception is what LXMF answers
+to `/propagation/get` (§8). Any request can also be refused with
 `no_identity`, `no_hello`, `invalid` (the data is not what this standard
 describes) or `failed` (the node could not store what it was given).
 
@@ -375,7 +379,8 @@ Distro's identity is never used as a device's.
 Channels and Distros are separate systems. At a node a hash is one or the
 other, never both: a Distro Address registered at a node cannot be
 subscribed to or posted under (§4), and what arrives for it goes to the
-Distro Fanout only.
+Distro Fanout only. A subscription made under a hash before it was
+registered here as a Distro Address stays, and gets nothing more.
 
 ### 5.1 Registering a device
 
@@ -383,8 +388,9 @@ Distro Fanout only.
 under the Distro. `signature` is the Distro identity's signature over the
 caller's own 64-byte public key: it proves that a holder of the Distro's
 key wants this device in. The node checks it against the public key of the
-link's identity and refuses with `bad_signature`. This is the only
-signature in any payload.
+link's identity and refuses with `bad_signature`. A Distro public key that
+is the caller's own key is `invalid`. This is the only signature in any
+payload.
 
 `/distro/unregister` `Distro Address` removes the caller from the Distro at
 this node. A device removes only itself.
@@ -404,19 +410,41 @@ the Distro's identity:
 
     public key (64) | name hash (10) | random hash (10) | ratchet (32, only when `ratchet` is true) | signature (64) | app_data
 
-The node checks that the caller is registered here under the address the
-public key gives (`not_registered`), that the name hash is that of
-`lxmf.delivery`, and that the signature is valid as Reticulum checks an
-announce (`bad_signature`). It keeps one announce for a Distro, the last
-one accepted, and sends it into the network unchanged: at once, and again
-each time the node announces itself, for as long as a device is registered
-under the Distro.
+An announce shorter than this layout, or longer than the 464 bytes a
+Reticulum packet carries, is `invalid`. The node checks that the caller is
+registered here under the address the public key gives (`not_registered`),
+that the name hash is that of `lxmf.delivery`, and that the signature is
+valid as Reticulum checks an announce (`bad_signature`). It keeps one
+announce for a Distro, the one accepted last whatever the time inside it,
+and sends it into the network unchanged: at once, and again each time the
+node announces itself, for as long as a device is registered under the
+Distro.
+
+What the node sends is a new announce packet with that data, on each
+interface Reticulum would announce one of the node's own addresses on. To
+the network the Distro Address then lies where the node is, and messages
+for it come to the node's `lxmf.propagation` by LXMF's own ways. The node
+answers no path request for a Distro Address. A transport node that has
+heard the announce does, as for any address.
 
 Reticulum takes in an announce it has heard before only where it no longer
 holds a path to the address, and it holds a path for about a week. So the
 node's repeats bring a Distro back where it has been forgotten, and change
 nothing where it is still known. Only a new announce is taken in
-everywhere, and only a device can make one.
+everywhere, and only a device can make one. Reticulum counts an announce
+as new only when the time inside it, in whole seconds, is later than that
+of the last one it took in: of two that a device makes within one second,
+the network keeps the first.
+
+A node's repeats leave one after the other. Reticulum holds back announces
+that arrive that fast when they are of addresses it does not know, and
+takes them in later (Reticulum 1.5.2: after a quarter of a minute or more,
+one every 5 seconds, holding at most 256 for an interface). So a forgotten
+Distro comes back a little after the repeat, and where a neighbour has
+forgotten more than 256 at once, the rest come back with later repeats.
+Reticulum does not slow a node's own announces on their way out: a node
+sends every announce it keeps on each of those interfaces, a slow one
+included.
 
 A device makes a new announce and hands it in:
 
@@ -438,6 +466,11 @@ and the stamp apart. RFed stores both. The message's id is the first 16
 bytes of SHA-256 of the message without the stamp, so it is the same at
 every node. A message the node already holds is not fanned out again.
 
+RFed takes what arrives while the address is registered here. A message
+LXMF stored for the address before that stays in LXMF's store, where a
+device that holds the Distro's identity can fetch it as any LXMF client
+does.
+
 Distro Fanout, for each device registered under the Distro at this node:
 
     if the device holds its link here:
@@ -454,7 +487,8 @@ checks the stamp again and then fans the message out (§9.3).
 ### 5.4 Pulling
 
 `/distro/pull` answers the Distro messages queued for the caller, of every
-Distro at once (§3.5). Each message starts with its Distro Address.
+Distro at once (§3.5). Each message starts with its Distro Address. Distro
+Sync messages are among them, each without its mark (§5.5).
 
 ### 5.5 Distro Sync
 
@@ -763,10 +797,18 @@ On the link a device has the same two operations without a second link:
 - `/propagation/upload` takes LXMF's upload value with one message, stamped
   at the cost the node's `lxmf.propagation` announce asks, which a device
   learns as any LXMF client does. The node handles it as LXMF handles a
-  client's upload and answers `[true]`, or refuses with `stamp_invalid`,
-  `too_large` or `invalid`.
+  client's upload and answers `[true]`, also for a message LXMF already
+  holds. It refuses with `stamp_invalid`, with `invalid`, or with
+  `too_large` when the message with its stamp is larger than the limit for
+  one message that the node's `lxmf.propagation` announce gives. (At
+  `lxmf.propagation` itself LXMF leaves that limit to the sender, and
+  refuses only an upload larger than its limit for a whole sync.)
 - `/propagation/get` is LXMF's `/get`: the same data and the same answers,
-  LXMF's error numbers included.
+  LXMF's error numbers included. LXMF's answer is handed on as it is: a
+  list of message ids, a list of messages, or a number. It is the one
+  answer on the link that does not start with a bool. A refusal of RFed's
+  own is `[false, reason]` here as everywhere, and a device knows it by
+  that `false`.
 
 What RFed does when LXMF takes in a message, from a device or from a peer:
 
@@ -778,8 +820,18 @@ What RFed does when LXMF takes in a message, from a device or from a peer:
    the device's next `/propagation/get` reports it as had or LXMF expires
    it.
 3. If that push is not confirmed, or the device holds no link, the node
-   wakes the device (§6, §7.2). It wakes for a message once, when LXMF
-   first stores it.
+   wakes the device (§6, §7.2).
+
+The node pushes and wakes for a message once, when LXMF first stores it: a
+message LXMF already holds is neither pushed nor woken for again.
+
+LXMF does not know of a message RFed has taken. So each LXMF peer that
+offers the node such a message hands it over once more; the node knows it
+by its id and hands it on to no one again. LXMF does the same with a
+message for an address of its own.
+
+The node has LXMF announce `lxmf.propagation` each time it announces
+itself, as LXMF's own daemon does at its interval.
 
 ## 9. Node peer sync
 
@@ -918,7 +970,7 @@ messages.
 A hello is the one thing that renews a device's registrations, and it
 renews all of them at that node. Holding a link renews nothing: a device
 that keeps one link for weeks says hello on it again before the 30 days
-are over.
+are over. A year is 365 days.
 
 ### Limits
 
@@ -930,7 +982,9 @@ are over.
   1,048,511 bytes. A post: 1,000,000 bytes. A Distro Sync message: the
   node's LXMF limit. Relays for one device: 4.
 - Storage: when the store is full the oldest items are dropped to make
-  room; if that is not enough the new item is refused (`failed`).
+  room; if that is not enough the new item is refused (`failed`). A
+  message for a Distro that came in at `lxmf.propagation` cannot be
+  refused there, and is dropped.
 - Node peer sync: 100 MB in one answer, 1000 MB an hour.
 - Distro Sync wakes a device only at 64 messages waiting, or with the queue
   three-quarters full.
@@ -961,7 +1015,11 @@ has its own values of six settings, under `[policy.vip]` and
 | `allow_subscription` | yes | yes | whether it may subscribe to channels |
 | `allow_notify_registration` | yes | yes | whether it may register relays |
 
-LXMF's own settings stay LXMF's, and no tier touches them.
+LXMF's own settings stay LXMF's, and no tier touches them. A node reads
+them from a section `[propagation]`, each under the name LXMF's own daemon
+reads it by, and hands them to LXMF unchanged. One that is left out is
+left to LXMF, but for the size of LXMF's store, where the node takes the
+daemon's 500 MB.
 
 ### Privacy
 
@@ -1388,3 +1446,40 @@ otherwise.
 - Left as it is: a node takes in a request of any size before it refuses
   it. Reticulum can cap the size, but a request over the cap then fails at
   the device with no reason given. LXMF sets no cap either.
+
+§5 and §8 were built next, on 2026-11-20, and tried against a stock LXMF
+client, a stock LXMF propagation node and a third Reticulum instance that
+listened. From that build:
+
+- §8 and §5.2 are met only through parts of LXMF and Reticulum that their
+  documentation does not describe. LXMF has no entry for an upload or a
+  `/get` that arrives on another address's link, and no callback where a
+  message enters its store: the node calls LXMF's own handlers, and
+  extends the one method every message passes on its way in. Reticulum
+  has no call that sends an announce the program did not sign: the node
+  sends it as a packet, on each interface by name. A later release could
+  close either.
+- Where the standard was silent, the build's reading is now the
+  standard's: LXMF's answer to `/propagation/get` does not start with a
+  bool (§3.3, §8); what `too_large` measures on the link, and `[true]`
+  for a message LXMF already holds (§8); a push, like a wake, comes once,
+  when LXMF first stores the message (§8); a Distro key that is the
+  caller's own, and an announce of the wrong length, are `invalid` (§5.1,
+  §5.2); the announce kept is the one handed in last, whatever the time
+  inside it (§5.2); a message LXMF stored before the address was
+  registered stays LXMF's (§5.3); a subscription under a hash that later
+  becomes a Distro Address (§5); a pull hands over Distro Sync messages
+  too (§5.4); a year is 365 days, and where LXMF's settings are read
+  (§10).
+- Three things Reticulum and LXMF do by themselves are now said: an
+  announce is new only by a later second, and a run of announces is held
+  back by a neighbour (§5.2); each LXMF peer hands the node a message
+  RFed has taken once more (§8).
+- Left as it is: a node sends its repeats one after the other, though a
+  neighbour holds such a run back for a short while. A forgotten Distro
+  comes back a little later for it, and nothing is lost. Spreading the
+  repeats over the time between two of the node's announces would avoid
+  it.
+- Written in ahead of the build of §6: a push still unconfirmed on a link
+  that the same device's new hello replaces is not woken for, since the
+  hello's answer counts it (§3.2).
