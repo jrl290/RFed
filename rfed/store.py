@@ -14,7 +14,7 @@ Ten tables:
                    arrived: the store may have let the item itself go long before
     queue          what waits for a device, one entry for each device and item
     peers          the nodes this node syncs with, each with the wait before its next round
-    given_ids      the ids old-version nodes gave to items this node took from them, each
+    given_ids      the ids under which old-version nodes handed this node items, each
                    remembered as long as its item's own id
 
 A queue entry points at its item in the store, so a post that waits for a
@@ -137,10 +137,10 @@ CREATE TABLE remembered (
 ) WITHOUT ROWID;
 CREATE INDEX remembered_by_age ON remembered (arrived);
 
--- The id an old-version node gave to an item this node took from it (section 11). The item is
--- stored under the id this standard gives it; this node does not ask for the given id again,
--- and names the item by it at `rfed.node`. A given id is remembered with its item's own id,
--- and forgotten with it.
+-- The id under which an old-version node handed this node an item (section 11). The item is
+-- stored under the id this standard gives it, or was stored earlier and is remembered by that
+-- id; this node does not ask for the given id again, and names the item by it at `rfed.node`.
+-- A given id is remembered with its item's own id, and forgotten with it.
 CREATE TABLE given_ids (
     given BLOB PRIMARY KEY,
     item  BLOB NOT NULL             -- the item's own id, which `remembered` holds
