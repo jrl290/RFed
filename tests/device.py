@@ -8,7 +8,12 @@ two are joined by one TCP connection on 127.0.0.1.
 
 A device here does what RFed.md asks of a device, with stock RNS calls only:
 it opens a link to the node's `rfed.link`, identifies, sends requests, and
-answers the node's pushes on the same link.
+answers the node's pushes on the same link. What it sends as LXMF is made by
+stock LXMF (`LXMF.LXMessage`), and a Distro's announce by stock RNS.
+
+An `Outsider` is a third Reticulum instance, in a process of its own
+(tests/outsider.py), joined to the node alone. It hears what the node sends
+into the network, and it runs a stock LXMF client.
 
 Time is moved by ageing: with the node stopped, `Node.age` moves every time in
 its store into the past. So the lifetimes of RFed.md section 10 are checked on
@@ -23,6 +28,7 @@ import sys
 import threading
 import time
 
+import LXMF
 import RNS
 from LXMF import LXStamper
 from RNS.vendor import umsgpack
@@ -41,7 +47,7 @@ class Rig:
         self.port = port
         self.node_loglevel = node_loglevel
         self.answers = []                   # (path, answer): every answer a device was given
-        harness.check_ports_free([port])
+        harness.check_ports_free([port, port + 1])
         configdir = os.path.join(log.rundir, "devices", "rns")
         # Its own log shows warnings and errors only; they go to this program's output.
         harness.write_rns_config(configdir, servers=[("devices", port)], loglevel=2)
@@ -50,7 +56,8 @@ class Rig:
         # that a run that is stopped still stops its node.
         for number in (signal.SIGINT, signal.SIGTERM):
             signal.signal(number, self._interrupted)
-        self.heard = []                     # [time, destination hash, identity, app_data] of every announce
+        self.heard = []                     # [time, destination hash, identity, app_data] of every announce of an rfed.link
+        self.heard_else = []                # the same, of every other address (a node's lxmf.propagation)
         self.heard_more = threading.Condition()
         RNS.Transport.register_announce_handler(self)
 
@@ -61,9 +68,19 @@ class Rig:
     aspect_filter = None                    # every announce, whatever its address
 
     def received_announce(self, destination_hash, announced_identity, app_data):
+        link_address = destination_hash == RNS.Destination.hash(announced_identity, "rfed", "link")
         with self.heard_more:
-            self.heard.append([time.time(), destination_hash, announced_identity, app_data])
+            (self.heard if link_address else self.heard_else).append([time.time(), destination_hash, announced_identity, app_data])
             self.heard_more.notify_all()
+
+    def wait_other(self, address, count, bound, what):
+        """The announces heard of another address than an rfed.link, once there are `count` of them."""
+        def of_it():
+            return [entry for entry in self.heard_else if entry[1] == address]
+        with self.heard_more:
+            if not self.heard_more.wait_for(lambda: len(of_it()) >= count, bound):
+                raise TestFailure(f"{what} was not heard within {bound:.1f} s")
+            return of_it()
 
     def wait_announce(self, after, bound, what="an announce"):
         """The first announce heard beyond the first `after` ones."""
@@ -81,18 +98,21 @@ class Rig:
 class Node:
     """The node under test: the real program, in a folder of its own."""
 
-    def __init__(self, rig, name, settings=None):
+    def __init__(self, rig, name, settings=None, outside=False):
         self.rig = rig
         self.name = name
+        self.outside = rig.port + 1 if outside else None    # where an Outsider joins the node
         self.folder = os.path.join(rig.log.rundir, name)
         self.rnsconfig = os.path.join(self.folder, "rns")
         self.proc = None
+        self.ended = None                   # when the program was last seen to have ended
         self.hash = None
         self.starts = 0
         self.lines = []                     # everything the program has written, over all its starts
         self.wrote = threading.Condition()
         os.makedirs(self.folder)
-        harness.write_rns_config(self.rnsconfig, clients=[("to_devices", rig.port)], loglevel=rig.node_loglevel)
+        harness.write_rns_config(self.rnsconfig, servers=[("outside", self.outside)] if outside else [],
+                                 clients=[("to_devices", rig.port)], loglevel=rig.node_loglevel)
         if settings is not None:            # with none, the node has no settings file and runs on its defaults
             with open(os.path.join(self.folder, "config"), "w", encoding="utf-8") as f:
                 f.write(settings)
@@ -103,11 +123,18 @@ class Node:
     def start(self, announces=True):
         """Start the program and wait until it says it is up and, with `announces`, until its
         announce is heard. Returns how many announces had been heard before."""
+        if self.proc is not None:
+            # Reticulum takes an announce as new only when its time, which it keeps in whole
+            # seconds, is later than that of the last one it took in. A node that is started again
+            # within the second of its last announce is therefore heard at its next announce only.
+            # The checks wait for the announce at the start, so they let that second pass.
+            time.sleep(max(0.0, int(self.ended or time.time()) + 1 - time.time()))
         before = len(self.rig.heard)
         mark = len(self.lines)
         self.starts += 1
         self.proc = subprocess.Popen(self.command(), cwd=harness.REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf-8")
+        self.ended = None
         threading.Thread(target=self._read, args=(self.proc, os.path.join(self.folder, f"output-{self.starts}.log")),
                          daemon=True).start()
         self.wait_log("is up", START_BOUND, mark)
@@ -152,14 +179,17 @@ class Node:
         if self.proc is None:
             return f"{self.name} was never started"
         if self.proc.poll() is not None:
+            self.ended = self.ended or time.time()
             return f"{self.name} had exited ({self.proc.returncode})"
         how = harness.stop_process(self.proc)
+        self.ended = time.time()
         return f"{self.name} {how} ({self.proc.returncode})"
 
     def kill(self):
         """End the program at once (SIGKILL), as a crash or a power cut would."""
         self.proc.kill()
         self.proc.wait()
+        self.ended = time.time()
 
     # ---- the node's store, looked at only while the node is stopped ----------
 
@@ -183,13 +213,18 @@ class Node:
         db.close()
         return rows
 
+    def lxmf_keeps(self, transient_id):
+        """Whether LXMF's own store holds the message: LXMF names each file after the message's id."""
+        self._db().close()
+        return any(name.startswith(transient_id.hex()) for name in os.listdir(os.path.join(self.folder, "lxmf", "messagestore")))
+
 
 class Device:
     """A scripted device: one identity. Its Device Address is the `lxmf.delivery` address of that identity."""
 
-    def __init__(self, name):
+    def __init__(self, name, identity=None):
         self.name = name
-        self.identity = RNS.Identity()
+        self.identity = identity or RNS.Identity()
         self.address = RNS.Destination.hash(self.identity, "lxmf", "delivery")
 
     def link(self, node, identify=True):
@@ -199,6 +234,66 @@ class Device:
         """A new link, identified, with an active hello. Returns (session, the hello's answer)."""
         session = Session(self, node, True)
         return session, session.ask("/hello", [True, None])
+
+    def message_to(self, identity, content, title=""):
+        """One LXMF message from this device to the `lxmf.delivery` address of `identity`, addressed and
+        encrypted as LXMF would upload it, made by stock LXMF. Without a propagation stamp."""
+        to = RNS.Destination(identity, RNS.Destination.OUT, RNS.Destination.SINGLE, "lxmf", "delivery")
+        sender = RNS.Destination(self.identity, RNS.Destination.OUT, RNS.Destination.SINGLE, "lxmf", "delivery")
+        message = LXMF.LXMessage(to, sender, content, title, desired_method=LXMF.LXMessage.PROPAGATED)
+        message.pack()
+        return umsgpack.unpackb(message.propagation_packed)[1][0]      # LXMF's upload value is [timebase, [message]]
+
+    def read(self, message):
+        """The content of an LXMF message for this device's own address, read with its identity."""
+        plain = self.identity.decrypt(message[16:])
+        if plain is None:
+            raise TestFailure(f"{self.name}: a message for its address could not be decrypted with its identity")
+        return LXMF.LXMessage.unpack_from_bytes(message[:16] + plain).content.decode("utf-8")
+
+
+class Distro:
+    """A Distro, as the user's devices hold it: one LXMF identity they share (section 5).
+    Its Distro Address is the `lxmf.delivery` address of that identity."""
+
+    def __init__(self, rig, name, ratchets=True):
+        self.name = name
+        self.identity = RNS.Identity()
+        self.key = self.identity.get_public_key()
+        # What a device makes the Distro's announces with, and reads its messages with. Nothing
+        # announces it here: an announce is only made (`announce`), and the node sends it on.
+        self.destination = RNS.Destination(self.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "lxmf", "delivery")
+        if ratchets:        # as an LXMF address has them
+            self.destination.enable_ratchets(os.path.join(rig.log.rundir, "devices", f"{self.identity.hexhash}.ratchets"))
+        self.address = self.destination.hash
+        self.announced = 0      # the second, in whole seconds, in which its last announce was made
+
+    def signature(self, device):
+        """The Distro identity's signature over a device's own 64-byte public key (section 5.1)."""
+        return self.identity.sign(device.identity.get_public_key())
+
+    def registration(self, device):
+        """The data of /distro/register for a device."""
+        return [self.key, self.signature(device)]
+
+    def announce(self, app_data=None):
+        """A new announce of the Distro Address, made and signed by stock RNS, as the data of
+        /distro/announce: [announce, whether it holds a ratchet] (section 5.2)."""
+        # An announce carries the time it was made, in whole seconds, and Reticulum takes one in as new
+        # only when that time is later than the last one's. So no two are made within one second here.
+        while int(time.time()) <= self.announced:
+            time.sleep(0.05)
+        self.announced = int(time.time())
+        packet = self.destination.announce(app_data=app_data, send=False)
+        return [packet.data, packet.context_flag == RNS.Packet.FLAG_SET]
+
+    def read(self, message):
+        """Read a message for the Distro as one of its devices would: (title, content, whether a ratchet opened it)."""
+        plain = self.destination.decrypt(message[16:])
+        if plain is None:
+            raise TestFailure(f"a message for {self.name} could not be decrypted with the Distro's identity")
+        read = LXMF.LXMessage.unpack_from_bytes(message[:16] + plain)
+        return read.title.decode("utf-8"), read.content.decode("utf-8"), self.destination.latest_ratchet_id is not None
 
 
 class Pending:
@@ -287,21 +382,22 @@ class Session:
     def ask(self, path, data=None, bulk=False):
         return self.send(path, data).wait(bulk)
 
-    def pull(self, channel, bulk=False):
-        """One page: (the answer, whether it arrived as a Resource)."""
-        pending = self.send("/channel/pull", channel)
+    def pull(self, channel=None, bulk=False):
+        """One page of a channel's posts, or with no channel of the Distro messages (section 5.4):
+        (the answer, whether it arrived as a Resource)."""
+        pending = self.send("/channel/pull", channel) if channel is not None else self.send("/distro/pull", None)
         return pending.wait(bulk), pending.as_resource
 
-    def drain(self, channel, bulk=False):
+    def drain(self, channel=None, bulk=False):
         """Pull until `more` is false. Returns the pages as [items, more, arrived as a Resource]."""
         pages = []
         while not pages or pages[-1][1]:
             answer, as_resource = self.pull(channel, bulk)
             if not (type(answer) is list and len(answer) == 3 and answer[0] is True):
-                raise TestFailure(f"{self.device.name}: /channel/pull was answered {harness.brief(answer)}")
+                raise TestFailure(f"{self.device.name}: the pull was answered {harness.brief(answer)}")
             pages.append([answer[1], answer[2], as_resource])
             if len(pages) > 500:
-                raise TestFailure(f"{self.device.name}: /channel/pull still says `more` after 500 pages")
+                raise TestFailure(f"{self.device.name}: the pull still says `more` after 500 pages")
         return pages
 
     def wait_pushes(self, count, bulk=False):
@@ -354,3 +450,103 @@ def stamp(channel, post, exactly=None, at_least=None):
 
 def unpack(app_data):
     return umsgpack.unpackb(app_data)
+
+
+# ---- what a device makes (sections 5 and 8) ----------------------------------
+
+MARK = b"rfed.distro.sync"      # the 16 ASCII bytes in front of a Distro Sync message (section 5.5)
+
+
+def pn_stamp(data, exactly=None, at_least=None):
+    """An LXMF propagation stamp for `data`, worth `exactly` so much, or `at_least` so much. `data` is
+    a message without its stamp, or for Distro Sync the mark and the message together.
+
+        workblock = LXStamper.stamp_workblock(SHA-256(data), expand_rounds = LXMF's 1000 for a propagation stamp)
+    """
+    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(data), expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
+    while True:
+        candidate = os.urandom(32)
+        worth = LXStamper.stamp_value(workblock, candidate)
+        if worth == exactly or (at_least is not None and worth >= at_least):
+            return candidate
+
+
+def pn_stamp_value(data, stamp):
+    """What a propagation stamp is worth for `data`, worked out as LXMF does."""
+    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(data), expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
+    return LXStamper.stamp_value(workblock, stamp)
+
+
+def lxmf_app_data(name):
+    """What an LXMF address says in its announce: its display name, and the stamp cost it asks (none here)."""
+    return umsgpack.packb([name.encode("utf-8"), None])
+
+
+def upload(message, stamp):
+    """LXMF's upload value with one message: [float timebase, [message and its stamp]] (section 8)."""
+    return [time.time(), [message + stamp]]
+
+
+def synced(message, stamp):
+    """The data of /distro/sync: mark | message | stamp, the stamp made over the mark and the message (section 5.5)."""
+    return MARK + message + stamp
+
+
+def transient_id(message):
+    """LXMF's id of a message: SHA-256 of the message without its propagation stamp."""
+    return RNS.Identity.full_hash(message)
+
+
+# ---- a third instance ----------------------------------------------------------
+
+class Outsider:
+    """A third Reticulum instance, in a process of its own, joined to the node and to nothing else.
+    It hears what the node sends into the network, and holds a stock LXMF client (tests/outsider.py)."""
+
+    STOCK_BOUND = 90.0      # LXMF's client works in rounds of 4 seconds and makes its stamps itself: not a network wait
+
+    def __init__(self, rig, node, name):
+        self.name = name
+        self.child = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "outsider.py"), "--name", name,
+                                             "--rundir", rig.log.rundir, "--port", str(node.outside)], name)
+        ready = self.child.wait_event("ready", START_BOUND)
+        self.address = bytes.fromhex(ready["address"])      # the client's own lxmf.delivery address
+        self.key = bytes.fromhex(ready["key"])
+        self.sent = 0
+
+    def stop(self):
+        return f"{self.name} {self.child.stop()}"
+
+    def ask(self, cmd, bound=NETWORK_BOUND, **args):
+        return self.child.request(cmd, bound, **args)
+
+    def heard(self, address, bound=NETWORK_BOUND):
+        """The next announce of `address` this instance takes in: (app_data, the announced public key, when)."""
+        event = self.child.wait_event("announce", bound, address=address.hex())
+        return (bytes.fromhex(event["app_data"]) if event["app_data"] is not None else None), bytes.fromhex(event["key"]), event["t"]
+
+    def hears_none(self, address, within):
+        return self.child.no_event("announce", within, address=address.hex())
+
+    def send(self, to, content, key=None):
+        """Hand the stock client one message for `to`, to send through the propagation node it uses.
+        Returns the number `sent` knows it by."""
+        self.sent += 1
+        self.ask("send", to=to.hex(), key=key.hex() if key else None, content=content, n=self.sent)
+        return self.sent
+
+    def wait_sent(self, n):
+        """LXMF's own word that the message was propagated: its id at the node (LXMF's transient id)."""
+        event = self.child.wait_for(lambda ev: ev.get("event") in ("sent", "failed") and ev.get("n") == n,
+                                    self.STOCK_BOUND, f"the stock client's message {n} to be propagated")
+        if event["event"] == "failed":
+            raise TestFailure(f"{self.name}: LXMF reports that message {n} failed")
+        return bytes.fromhex(event["transient_id"])
+
+    def fetch(self):
+        """The stock client fetches its messages from the propagation node, as LXMF does it. Returns how many came."""
+        return self.ask("fetch", self.STOCK_BOUND, within=self.STOCK_BOUND - 10)
+
+    def received(self, content):
+        """Whether LXMF delivered a message with this content to the stock client, and whether its signature was valid."""
+        return self.child.wait_event("received", NETWORK_BOUND, content=content)["verified"]

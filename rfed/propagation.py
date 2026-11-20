@@ -60,7 +60,7 @@ class Propagation:
     def __init__(self, identity, folder, links, store, settings):
         self.links = links
         self.store = store
-        self.intake = threading.Lock()
+        self.intake = threading.Lock()      # held while LXMF's list of stored messages is changed or read from here
         # Section 5.3: distros.py puts its `catch` here. Until then no address is a Distro Address.
         self.catch = lambda message, stamp: None
         # LXMF keeps everything of its own under `folder`/lxmf. Its settings
@@ -151,7 +151,10 @@ class Propagation:
         # UNDOCUMENTED method `LXMRouter.message_get_request`: the handler LXMF itself
         # registers for /get on `lxmf.propagation`. It needs only the caller's
         # identity, not LXMF's link, so it is called as Reticulum would call it.
-        return self.router.message_get_request(LXMPeer.MESSAGE_GET_PATH, data, request, identity, at or time.time())
+        # It walks LXMF's list of stored messages, which LXMF does not guard: so
+        # it does not run while a message is on its way into that list.
+        with self.intake:
+            return self.router.message_get_request(LXMPeer.MESSAGE_GET_PATH, data, request, identity, at or time.time())
 
     def holds(self, identity):
         """How many messages LXMF holds for the identity's `lxmf.delivery` address: position 5 of
@@ -182,6 +185,7 @@ class Propagation:
             return taken
         # One message can come in on two links at once. The lock lets LXMF
         # look at them one after the other, so the message is new only once.
+        # It is never held together with the store's lock.
         with self.intake:
             new = keep()                                    # 2
         if new is True:

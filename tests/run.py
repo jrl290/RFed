@@ -1,25 +1,30 @@
-"""Stage 1 of the RFed node, checked against RFed.md: sections 2, 3 and 4, and
-the parts of section 10 they use.
+"""Stages 1 and 2 of the RFed node, checked against RFed.md: sections 2, 3, 4,
+5 and 8, and the parts of section 10 they use.
 
     python tests/run.py [--base-port N] [--only RUN ...]
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices on
-stock RNS (tests/device.py). Six runs, each with a node of its own:
+stock RNS (tests/device.py). Eight runs, each with a node of its own:
 
-    defaults   no settings file: the defaults of section 10
+    defaults   no settings file: the defaults of section 10, and LXMF's own
     main       most of sections 2, 3 and 4, and the lifetimes of section 10
     no-cost    a node that asks no stamp; the default queue and page limits
     small      small limits: the tier's settings and the storage limit
     closed     a node whose settings take no subscriptions
-    settings   settings files the node must not start with
+    settings   settings files, and a store, the node must not start with
+    distros    sections 5 and 8: Distros and the LXMF propagation node, with a
+               third Reticulum instance that listens and a stock LXMF client
+    limits     the limits of section 10 as they meet Distro messages
 
-Run it on a machine where nothing else uses the ports. It starts Reticulum
-instances that reach only 127.0.0.1, and stops every one of them at its end.
+Run it on a machine where nothing else uses the ports (the base port and the
+one after it). It starts Reticulum instances that reach only 127.0.0.1, and
+stops every one of them at its end.
 """
 
 import argparse
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -28,7 +33,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import RNS
 
 import harness
-from device import Device, Node, Rig, Session, channel, stamp, stamp_value, unpack
+from device import (MARK, QUIET, Device, Distro, Node, Outsider, Rig, Session, channel, lxmf_app_data, pn_stamp, pn_stamp_value, stamp,
+                    stamp_value, synced, transient_id, unpack, upload)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
 
 HOUR = 3600
@@ -56,8 +62,8 @@ REQUESTS = {
     "/propagation/upload": [0.0, [b"a message"]],
     "/propagation/get": [None, None],
 }
-BUILT = ("/hello", "/forget", "/channel/subscribe", "/channel/unsubscribe", "/channel/publish", "/channel/pull")
-OF_A_LATER_STAGE = [path for path in REQUESTS if path not in BUILT]
+OF_A_LATER_STAGE = ["/notify/register", "/notify/unregister"]      # section 6, stage 3
+BUILT = [path for path in REQUESTS if path not in OF_A_LATER_STAGE]
 
 
 def all_are(answers, want):
@@ -85,8 +91,52 @@ def subscribe(device, node, *channels, stay=False):
     return session
 
 
+def register(device, node, *distros, stay=False):
+    """A new link and a hello, then a registration under each Distro. The link is closed unless `stay`."""
+    session, _ = device.hello(node)
+    for distro in distros:
+        answer = session.ask("/distro/register", distro.registration(device))
+        if not same(answer, [True]):
+            raise TestFailure(f"{device.name}: /distro/register under {distro.name} was answered {harness.brief(answer)}")
+    if not stay:
+        session.close()
+    return session
+
+
 def pretty(address):
     return RNS.prettyhexrep(address)
+
+
+def logs(node, text, mark=0, bound=NETWORK_BOUND):
+    """Whether the node writes a line that holds `text`, from its line `mark` on, within `bound` seconds."""
+    try:
+        node.wait_log(text, bound, mark)
+        return True
+    except TestFailure:
+        return False
+
+
+def not_given_live(device, what, under):
+    """The line the node writes where section 6.1 decides a wake (Links.queued). No wake is sent before stage 3."""
+    return f"Not given live to {pretty(device.address)}: {what} under {pretty(under)}"
+
+
+def propagation_address(node):
+    """The node's lxmf.propagation address: the same identity as its rfed.link."""
+    return RNS.Destination.hash(RNS.Identity.recall(node.hash), "lxmf", "propagation")
+
+
+def lxmf_says(address):
+    """What a node's lxmf.propagation announce says, learned as an LXMF client learns it: Reticulum is
+    asked for the path, and the node answers with the announce LXMF gave the address."""
+    RNS.Transport.request_path(address)
+    ends = time.time() + NETWORK_BOUND
+    while RNS.Identity.recall_app_data(address) is None and time.time() < ends:
+        time.sleep(0.05)
+    said = RNS.Identity.recall_app_data(address)
+    if said is None:
+        raise TestFailure("the node did not answer for its lxmf.propagation address within 5 s")
+    return unpack(said)
 
 
 def the_end(node, c, session=None):
@@ -128,9 +178,48 @@ def defaults(rig, c, cleanup):
             session.ask("/channel/publish", [X, post(2), stamp(X, post(2), exactly=12)]), [False, "stamp_invalid"])
     c.equal("4.2", "default tier: a missing stamp is refused [false, \"stamp_invalid\"]",
             session.ask("/channel/publish", [X, post(3), None]), [False, "stamp_invalid"])
-    c.check("2", "the default announce interval is long: one announce was heard in the whole run", len(rig.heard) == first + 1,
+    lxmf_defaults(node, c)
+    c.check("2", "the default announce interval is long: one announce of rfed.link was heard in the whole run", len(rig.heard) == first + 1,
             f"{len(rig.heard) - first} heard")
     the_end(node, c, session)
+
+
+def lxmf_defaults(node, c):
+    """A node with no settings: LXMF's own defaults, which no RFed setting touches (sections 8 and 10)."""
+    said = lxmf_says(propagation_address(node))
+    c.check("8", "with no settings LXMF's own defaults stand: the node's lxmf.propagation announce asks a stamp cost of 16 with a "
+                 "flexibility of 3, and takes 256 kB a message", said[3] == 256 and same(said[5][:2], [16, 3]), said)
+    home = Distro(node.rig, "defaults")
+    one, two = Device("member"), Device("second member")
+    session = register(one, node, home, stay=True)
+    other = register(two, node, home, stay=True)
+
+    message = one.message_to(RNS.Identity(), "at LXMF's default cost")
+    c.equal("8", "LXMF's default cost 16, flexibility 3: an upload with a stamp worth 13 or more is accepted",
+            session.ask("/propagation/upload", upload(message, pn_stamp(message, at_least=13))), [True])
+    message = one.message_to(RNS.Identity(), "one short of it")
+    c.equal("8", "and one with a stamp worth exactly 12 is refused [false, \"stamp_invalid\"]",
+            session.ask("/propagation/upload", upload(message, pn_stamp(message, exactly=12))), [False, "stamp_invalid"])
+
+    # LXMF's limit for one message: 256 kB, counted as LXMF stores a message, with its stamp.
+    def of_size(size):
+        return home.address + os.urandom(size - 32 - 16)
+    fits, over = of_size(256_000), of_size(256_001)
+    c.equal("5.5", "a Distro Sync message may be as large as the node's LXMF limit: 256,000 bytes with its stamp is accepted",
+            session.ask("/distro/sync", synced(fits, pn_stamp(MARK + fits, at_least=13)), bulk=True), [True])
+    c.equal("5.5", "and reaches the Distro's other device whole", other.wait_pushes(1, bulk=True), [["/lxmf/delivery", fits]])
+    c.equal("5.5", "one of 256,001 bytes is refused [false, \"too_large\"]",
+            session.ask("/distro/sync", synced(over, bytes(32)), bulk=True), [False, "too_large"])
+    fits, over = RNS.Identity().hash + os.urandom(256_000 - 32 - 16), RNS.Identity().hash + os.urandom(256_001 - 32 - 16)
+    c.equal("8", "/propagation/upload has the same limit: a message of 256,000 bytes with its stamp is accepted",
+            session.ask("/propagation/upload", upload(fits, pn_stamp(fits, at_least=13)), bulk=True), [True])
+    c.equal("8", "and one of 256,001 bytes is refused [false, \"too_large\"]",
+            session.ask("/propagation/upload", upload(over, bytes(32)), bulk=True), [False, "too_large"])
+    session.close()
+    other.close()
+    heard = node.rig.wait_other(propagation_address(node), 1, 30.0, "LXMF's own announce of lxmf.propagation")
+    c.check("8", "LXMF announces lxmf.propagation itself, 20 seconds after the node turned its propagation node on",
+            17.0 <= heard[0][0] - node.up_at <= 23.0, f"{heard[0][0] - node.up_at:.1f} s after the node was up")
 
 
 # ==============================================================================
@@ -251,7 +340,7 @@ def the_hello(node, c, need):
     answers = [session.ask("/hello", data) for data in forms]
     c.check("3.2", f"a hello that is not [bool active, uint since or nil] is refused [false, \"invalid\"] ({len(forms)} forms)",
             all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
-    c.equal("3.2", "a silent hello is refused [false, \"no_backup\"] by a node that announces backup false (stage 1: every node)",
+    c.equal("3.2", "a silent hello is refused [false, \"no_backup\"] by a node that announces backup false (before stage 4: every node)",
             session.ask("/hello", [False, None]), [False, "no_backup"])
     c.equal("3.2", "a device's first hello is answered [true, [], [], [], [], 0, nil]", session.ask("/hello", HELLO), [True, [], [], [], [], 0, None])
     c.equal("3.2", "step 4: `since` is ignored at a hello that activates no backup registration",
@@ -294,8 +383,6 @@ def the_hello(node, c, need):
     c.check("3.2", "step 5: the hello starts no delivery", session.quiet(0))
     c.equal("3.2", "step 5: the device pulls what the answer lists",
             [session.pull(A), session.pull(B)], [([True, [b"one", b"two"], False], True), ([True, [b"three"], False], True)])
-    c.note("3.2", "the refusal is_distro, here and in sections 4.1 and 4.2",
-           "not checked: no Distro Address can be registered before stage 2 (section 5)")
 
 
 def the_requests(node, c):
@@ -828,7 +915,8 @@ def closed(rig, c, cleanup):
 def settings(rig, c, cleanup):
     files = (("a misspelt setting", "[node]\nnmae = rfed\n", "nmae"),
              ("a section the standard does not have", "[nodes]\nname = rfed\n", "[nodes] name"),
-             ("a value that cannot be read", "[policy.default]\nstamp_cost = -1\n", "stamp_cost"))
+             ("a value that cannot be read", "[policy.default]\nstamp_cost = -1\n", "stamp_cost"),
+             ("a setting LXMF does not have under [propagation]", "[propagation]\npropagation_stamp_cost = 13\n", "propagation_stamp_cost"))
     for n, (what, text, names) in enumerate(files):
         node = Node(rig, f"settings-{n}", text)
         try:
@@ -838,8 +926,863 @@ def settings(rig, c, cleanup):
         except subprocess.TimeoutExpired:
             c.check("10", f"{what} stops the node at its start, and the node says which", False, "the program kept running")
 
+    node = Node(rig, "settings-store")
+    db = sqlite3.connect(os.path.join(node.folder, "rfed.db"))
+    db.execute("CREATE TABLE devices (address BLOB PRIMARY KEY, hello REAL NOT NULL)")
+    db.commit()
+    db.close()
+    try:
+        done = subprocess.run(node.command(), cwd=harness.REPO, capture_output=True, text=True, timeout=START_BOUND)
+        c.check("node", "a store made by another build of the node stops the node at its start, and the node says so",
+                done.returncode != 0 and "another build" in done.stderr and "is up" not in done.stdout, [done.returncode, done.stderr.strip()[-300:]])
+    except subprocess.TimeoutExpired:
+        c.check("node", "a store made by another build of the node stops the node at its start, and the node says so", False, "the program kept running")
 
-RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings}
+
+# ==============================================================================
+# distros: sections 5 and 8
+# ==============================================================================
+
+DISTROS = """
+[node]
+announce_interval_minutes = 0.05
+
+[policy.default]
+stamp_cost = 0
+
+[propagation]
+propagation_stamp_cost_target = 13
+propagation_stamp_cost_flexibility = 10
+propagation_message_max_accepted_size = 1300
+"""
+NEED = 3        # the least a propagation stamp may be worth at that node: LXMF's cost 13 less its flexibility 10
+
+
+def stamped(sender, to, content):
+    """(message, stamp): an LXMF message from a device for the lxmf.delivery address of the identity `to`,
+    made by stock LXMF, and a propagation stamp for it that is worth enough at the `distros` node."""
+    message = sender.message_to(to, content)
+    return message, pn_stamp(message, at_least=NEED)
+
+
+def send_up(session, sender, to, content):
+    """Upload one such message on the device's link (section 8). Returns the message."""
+    message, its_stamp = stamped(sender, to, content)
+    answer = session.ask("/propagation/upload", upload(message, its_stamp))
+    if not same(answer, [True]):
+        raise TestFailure(f"{sender.name}: /propagation/upload was answered {harness.brief(answer)}")
+    return message
+
+
+def distros_run(rig, c, cleanup):
+    node = Node(rig, "distros", DISTROS, outside=True)
+    cleanup(node.stop)
+    node.start()
+    outsider = Outsider(rig, node, "outsider")      # a third Reticulum instance: it hears the node, and holds a stock LXMF client
+    cleanup(outsider.stop)
+    # Looked at in the stopped node's store: what RFed stores, what LXMF took no copy of, what LXMF kept, the announces kept.
+    later = {"items": [], "taken": [], "kept": [], "announces": []}
+
+    the_lxmf_node(node, c)
+    registering(node, c)
+    the_distro_announce(node, c, outsider)
+    catching(node, c, outsider, later)
+    distro_pulling(node, c)
+    distro_sync(node, c, later)
+    large_messages(node, c)
+    lxmf_on_the_link(node, c, outsider, later)
+    forgetting_distros(node, c)
+    how = outsider.stop()
+    c.check("node", "the third instance stops when it is told to", how.endswith("exited"), how)
+    distro_lifetimes(rig, node, c, later)
+
+
+def the_lxmf_node(node, c):
+    said = lxmf_says(propagation_address(node))
+    c.check("8", "the node is an LXMF propagation node: it answers at lxmf.propagation under the node's own identity, and what that "
+                 "address announces is what the node's [propagation] settings say (1300 kB a message, a stamp cost of 13 with a "
+                 "flexibility of 10)", said[2] is True and said[3] == 1300 and same(said[5][:2], [13, 10]), said)
+
+
+def registering(node, c):
+    rig = node.rig
+    home, work = Distro(rig, "home"), Distro(rig, "work")
+    phone, tablet = Device("phone"), Device("tablet")
+    session, _ = phone.hello(node)
+
+    # ---- 5.1 /distro/register
+    key, signature = home.registration(phone)
+    forms = [None, key, [key], [key, signature, None], [key[:63], signature], [key + b"\x00", signature], [key, signature[:63]],
+             [key, signature + b"\x00"], [key.hex(), signature], [key, None], {"key": key, "signature": signature}]
+    answers = [session.ask("/distro/register", data) for data in forms]
+    c.check("5.1", f"/distro/register: data that is not [bin(64) Distro public key, bin(64) signature] is refused "
+                   f"[false, \"invalid\"] ({len(forms)} forms)", all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+    own = phone.identity.get_public_key()
+    c.equal("5.1", "a Distro's identity is never used as a device's: a device that names its own key as the Distro's is refused "
+                   "[false, \"invalid\"]", session.ask("/distro/register", [own, phone.identity.sign(own)]), [False, "invalid"])
+    wrong = {"the Distro's signature over another device's key": [key, home.signature(tablet)],
+             "another identity's signature over the caller's key": [key, work.identity.sign(own)],
+             "the device's own signature over its key": [key, phone.identity.sign(own)],
+             "the Distro's signature over its own key": [key, home.identity.sign(key)],
+             "64 bytes that are no signature": [key, bytes(64)],
+             "64 bytes that are no key": [bytes(64), signature]}
+    answers = {what: session.ask("/distro/register", data) for what, data in wrong.items()}
+    c.check("5.1", f"the signature must be the Distro identity's, over the caller's own 64-byte public key: anything else is refused "
+                   f"[false, \"bad_signature\"] ({len(wrong)} cases)",
+            all_are(answers, [False, "bad_signature"]), others(answers, [False, "bad_signature"]))
+    c.equal("5.1", "none of them registered anything", session.ask("/hello", HELLO)[2], [])
+
+    c.equal("5.1", "/distro/register [Distro public key, the Distro identity's signature over the caller's public key] is answered [true]",
+            session.ask("/distro/register", [key, signature]), [True])
+    c.equal("3.2", "list 2 of the hello names the device's Distro Address here, with false while the node holds no announce of the Distro",
+            session.ask("/hello", HELLO)[2], [[home.address, False]])
+    c.equal("5.1", "registering again is answered [true], and changes nothing",
+            [session.ask("/distro/register", [key, signature]), session.ask("/hello", HELLO)[2]], [[True], [[home.address, False]]])
+    second = register(tablet, node, home, stay=True)
+    session.ask("/distro/register", work.registration(phone))
+    c.equal("5.1", "a Distro has as many devices as register under it, and a device may be under more than one Distro",
+            [sorted(session.ask("/hello", HELLO)[2]), second.ask("/hello", HELLO)[2]],
+            [sorted([[home.address, False], [work.address, False]]), [[home.address, False]]])
+
+    # ---- the refusal is_distro (sections 3.2, 4.1 and 4.2)
+    itself = Device("the Distro's own identity", identity=home.identity)
+    wrong = itself.link(node)
+    c.equal("3.2", "a hello whose caller's own LXMF address is a Distro Address registered here is refused [false, \"is_distro\"]",
+            wrong.ask("/hello", HELLO), [False, "is_distro"])
+    c.equal("3.2", "and it opens nothing", wrong.ask("/distro/pull"), [False, "no_hello"])
+    wrong.close()
+    c.equal("4.1", "/channel/subscribe to a hash that is a Distro Address registered here is refused [false, \"is_distro\"]",
+            session.ask("/channel/subscribe", [home.address, False]), [False, "is_distro"])
+    c.equal("4.2", "and so is a post under it", session.ask("/channel/publish", [home.address, b"a post", None]), [False, "is_distro"])
+
+    # ---- 5.1 /distro/unregister
+    forms = [None, b"short", [home.address], home.address.hex(), home.address + b"\x00", 1]
+    answers = [session.ask("/distro/unregister", data) for data in forms]
+    c.check("5.1", f"/distro/unregister: data that is not a Distro Address is refused [false, \"invalid\"] ({len(forms)} forms)",
+            all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+    c.equal("5.1", "/distro/unregister (Distro Address) is answered [true], and the hello's list 2 no longer names the Distro",
+            [session.ask("/distro/unregister", work.address), session.ask("/hello", HELLO)[2]], [[True], [[home.address, False]]])
+    c.equal("5.1", "it is answered [true] also when there was nothing to end",
+            [session.ask("/distro/unregister", work.address), session.ask("/distro/unregister", channel("never a Distro"))], [[True], [True]])
+    c.equal("5.1", "one device's unregistering leaves the Distro's other devices as they were: the address is still a Distro Address here",
+            [session.ask("/distro/unregister", home.address), second.ask("/hello", HELLO)[2],
+             session.ask("/channel/subscribe", [home.address, False])], [[True], [[home.address, False]], [False, "is_distro"]])
+    second.ask("/distro/unregister", home.address)
+    as_device, answer = itself.hello(node)
+    c.equal("3.2", "once no device is registered under it, the address is a Distro Address here no longer: a channel may have that "
+                   "hash, and its identity may say hello", [session.ask("/channel/subscribe", [home.address, False]), answer[0]], [[True], True])
+    as_device.close()
+
+    # At a node a hash is a channel or a Distro Address, never both. This one was a channel first.
+    session.ask("/distro/register", home.registration(phone))
+    c.equal("4.2", "(how this build reads a channel whose hash becomes a Distro Address: the subscription stays listed, and from then "
+                   "on a post under the hash is refused is_distro)",
+            [session.ask("/hello", HELLO)[1], session.ask("/channel/publish", [home.address, b"a post", None])],
+            [[[home.address, False]], [False, "is_distro"]])
+    session.ask("/forget")
+    session.close()
+    second.close()
+
+
+def the_distro_announce(node, c, outsider):
+    rig = node.rig
+    club, plain, elsewhere = Distro(rig, "club"), Distro(rig, "plain", ratchets=False), Distro(rig, "elsewhere")
+    member, guest = Device("member"), Device("guest")
+    session = register(member, node, club, plain, stay=True)
+    stranger, _ = guest.hello(node)
+    said, plain_said = lxmf_app_data("The club"), lxmf_app_data("A Distro whose announce holds no ratchet")
+    announce, ratchet = club.announce(said)
+    plain_announce, plain_ratchet = plain.announce(plain_said)
+    c.check("5.2", "(the announces are made and signed by stock RNS with the Distro's identity: public key, name hash, random hash, "
+                   "a ratchet where the address has ratchets as an LXMF address does, signature, app_data)",
+            ratchet is True and announce[:64] == club.key and len(announce) == 64 + 10 + 10 + 32 + 64 + len(said)
+            and plain_ratchet is False and len(plain_announce) == 64 + 10 + 10 + 64 + len(plain_said), [ratchet, len(announce), len(plain_announce)])
+
+    # ---- its form
+    forms = [None, announce, [announce], [announce, 1], [announce, None], [announce.hex(), True], [announce, True, None],
+             [announce[:179], True], [plain_announce[:147], False], [announce + bytes(300), True]]
+    answers = [session.ask("/distro/announce", data) for data in forms]
+    c.check("5.2", f"/distro/announce: data that is not [bin announce, bool ratchet], or an announce shorter than its layout or longer "
+                   f"than a Reticulum packet carries, is refused [false, \"invalid\"] ({len(forms)} forms)",
+            all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+
+    # ---- who may hand it in
+    tampered = announce[:-1] + bytes([announce[-1] ^ 1])
+    answers = {"a device that is not registered under the Distro": stranger.ask("/distro/announce", [announce, ratchet]),
+               "the same, with an announce that is not valid either": stranger.ask("/distro/announce", [tampered, ratchet]),
+               "a registered device, with the announce of a Distro it is not registered under":
+                   session.ask("/distro/announce", elsewhere.announce())}
+    c.check("5.2", f"the caller must be registered here under the address the announce's public key gives: [false, \"not_registered\"] "
+                   f"({len(answers)} cases)", all_are(answers, [False, "not_registered"]), others(answers, [False, "not_registered"]))
+
+    # ---- what it must be
+    other_address = RNS.Destination(club.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "lxmf", "elsewhere").announce(send=False)
+    answers = {"an announce whose app_data was changed after it was signed": session.ask("/distro/announce", [tampered, ratchet]),
+               "a valid Reticulum announce of another address of the same identity":
+                   session.ask("/distro/announce", [other_address.data, False]),
+               "an announce with a ratchet, handed in as one without": session.ask("/distro/announce", [announce, False]),
+               "an announce without a ratchet, handed in as one with": session.ask("/distro/announce", [plain_announce, True])}
+    c.check("5.2", f"the name hash must be that of lxmf.delivery, and the signature valid as Reticulum checks an announce: "
+                   f"[false, \"bad_signature\"] ({len(answers)} cases)",
+            all_are(answers, [False, "bad_signature"]), others(answers, [False, "bad_signature"]))
+    c.equal("5.2", "none of them was kept: the hello's list 2 says the node holds no announce",
+            sorted(session.ask("/hello", HELLO)[2]), sorted([[club.address, False], [plain.address, False]]))
+
+    # ---- accepted: kept, and sent into the network
+    sent_line = f"Sent the announce of Distro {pretty(club.address)}"
+    mark, asked = len(node.lines), time.time()
+    c.equal("5.2", "/distro/announce [announce, ratchet] from a device registered under the Distro is answered [true]",
+            session.ask("/distro/announce", [announce, ratchet]), [True])
+    app_data, key, at = outsider.heard(club.address)
+    c.check("5.2", "the node sends it into the network at once, unchanged: a third Reticulum instance, joined to the node alone, takes "
+                   "it in as an announce of the Distro Address, with the Distro's key and its app_data",
+            app_data == said and key == club.key and at - asked < 1.0 and logs(node, sent_line, mark),
+            [app_data, f"{at - asked:.2f} s after the request"])
+    c.equal("5.2", "so that instance now knows the Distro's key, as a sender must",
+            outsider.ask("known_key", address=club.address.hex()), club.key.hex())
+    c.equal("3.2", "and list 2 of the hello says the node holds this Distro's announce",
+            sorted(session.ask("/hello", HELLO)[2]), sorted([[club.address, True], [plain.address, False]]))
+
+    # ---- the repeats, and what Reticulum does with an announce it has heard before
+    mark = len(node.lines)
+    untouched = outsider.hears_none(club.address, 7.0)
+    repeats = len(node.log_lines(sent_line, mark))
+    c.check("5.2", "the node sends the announce again each time it announces itself (every 3 seconds here), and an instance that holds "
+                   "a path to the address takes in none of the repeats", untouched and repeats >= 2, f"{repeats} repeats in 7 s")
+    c.equal("5.2", "(Reticulum holds a path for a week)", RNS.Transport.PATHFINDER_E, 7 * DAY)
+    renamed = lxmf_app_data("The club, renamed")
+    c.equal("5.2", "a new announce, made by a device, is accepted in place of the one before",
+            session.ask("/distro/announce", club.announce(renamed)), [True])
+    app_data, key, _ = outsider.heard(club.address)
+    c.check("5.2", "only a new announce is taken in where the address is still known: the third instance takes it in at once",
+            app_data == renamed and key == club.key, app_data)
+    outsider.ask("drop_path", 20.0, address=club.address.hex())
+    app_data, key, _ = outsider.heard(club.address, 8.0)
+    c.check("5.2", "where the path to the address is no longer held, the node's next repeat is taken in again: the repeats bring a "
+                   "Distro back where it has been forgotten. It is the last announce the node accepted: it keeps one for a Distro",
+            app_data == renamed and key == club.key, app_data)
+    c.check("5.2", "and once the address is known again, the repeats change nothing", outsider.hears_none(club.address, 4.0))
+
+    # ---- a Distro whose announce holds no ratchet
+    c.equal("5.2", "an announce without a ratchet, handed in as such, is accepted",
+            session.ask("/distro/announce", [plain_announce, False]), [True])
+    app_data, key, _ = outsider.heard(plain.address)
+    c.check("5.2", "and taken in by the third instance as it is", app_data == plain_said and key == plain.key, app_data)
+
+    # ---- for as long as a device is registered under the Distro
+    session.ask("/distro/unregister", plain.address)
+    session.ask("/distro/register", plain.registration(member))
+    c.equal("5.2", "the node keeps a Distro's announce for as long as a device is registered under the Distro: when the last one "
+                   "unregisters it lets go of the announce (a device that registers afterwards is told that the node holds none)",
+            sorted(session.ask("/hello", HELLO)[2]), sorted([[club.address, True], [plain.address, False]]))
+    mark = len(node.lines)
+    c.check("5.2", "and sends it no more, while the other Distro's announce still goes out each time",
+            not logs(node, f"Sent the announce of Distro {pretty(plain.address)}", mark, 4.0) and len(node.log_lines(sent_line, mark)) >= 1)
+    session.ask("/forget")
+    session.close()
+    stranger.close()
+
+
+def catching(node, c, outsider, later):
+    rig = node.rig
+    family = Distro(rig, "family")
+    there, away = Device("there"), Device("away")
+    live = register(there, node, family, stay=True)     # holds its link
+    register(away, node, family)                        # holds none
+    kept = family.announce(lxmf_app_data("Family"))
+    live.ask("/distro/announce", kept)
+    outsider.heard(family.address)
+    later["announces"].append((family, kept))
+
+    # ---- a stock LXMF client that knows the Distro by its announce alone
+    outsider.ask("use_node", address=propagation_address(node).hex())
+    mark = len(node.lines)
+    number = outsider.send(family.address, "to the family, from a stock LXMF client")
+    sent = outsider.wait_sent(number)
+    pushes = live.wait_pushes(1)
+    path, message = pushes[0]
+    c.check("5.3", "a stock LXMF client sends a message for the Distro Address through the node's lxmf.propagation, and LXMF tells it "
+                   "that the message is propagated. The node takes the message and hands it to a device registered under the Distro "
+                   "that holds its link: /lxmf/delivery, one LXMF message, which starts with the Distro Address",
+            path == "/lxmf/delivery" and type(message) is bytes and message[:16] == family.address, pushes)
+    c.equal("5.3", "it is the message as LXMF uploaded it, without its stamp: its SHA-256 is the id LXMF knows it by at the client",
+            transient_id(message), sent)
+    title, content, by_ratchet = family.read(message)
+    c.check("5.3", "a device reads it with the Distro's identity; the client had encrypted it to the ratchet of the announce the node sent on",
+            content == "to the family, from a stock LXMF client" and by_ratchet, [title, content, by_ratchet])
+    c.check("5.3", "for a device registered under the Distro that holds no link the message is queued, and the node comes to where it "
+                   "wakes the device (section 6: no wake is sent before stage 3; the log names what stage 3 decides by)",
+            logs(node, not_given_live(away, "a Distro message", family.address), mark))
+    session, answer = away.hello(node)
+    c.equal("3.2", "list 4 of that device's hello names the Distro Address, and how many messages wait under it", answer[4], [[family.address, 1]])
+    c.equal("5.4", "and /distro/pull hands the message over, as a Resource", session.pull(), ([True, [message], False], True))
+    later["items"].append(("the stock client's message for a Distro", message, 1, family.address, message, 13))
+    later["taken"].append(sent)
+
+    # ---- a message the node already holds
+    c.equal("5.3", "the same message handed in again (here on a device's link, with another stamp) is answered [true]",
+            live.ask("/propagation/upload", upload(message, pn_stamp(message, at_least=NEED))), [True])
+    c.check("5.3", "a message the node already holds is not fanned out again", live.quiet(1) and session.quiet(0, 0))
+
+    # ---- a device sends to the Distro, on its own link
+    second = send_up(live, there, family.identity, "to the family, from one of its devices")
+    c.check("5.3", "a message for the Distro that a device uploads on its link (/propagation/upload) is taken and fanned out the same "
+                   "way: to every device registered under the Distro, the sender's own included",
+            same(live.wait_pushes(2)[1], ["/lxmf/delivery", second]) and same(session.wait_pushes(1), [["/lxmf/delivery", second]]))
+    c.equal("3.4", "a push answered [true] was delivered: nothing is queued",
+            [live.ask("/hello", HELLO)[4], session.ask("/hello", HELLO)[4]], [[], []])
+
+    # ---- a push that is not confirmed
+    session.answer = [False, "busy"]
+    mark = len(node.lines)
+    third = send_up(live, there, family.identity, "refused by one device")
+    session.wait_pushes(2)
+    c.check("3.4", "a push of a Distro message that the device does not answer [true] was not delivered: the message is queued under "
+                   "the Distro, and the node comes to where it wakes the device",
+            logs(node, f"A push to {pretty(away.address)} was not confirmed (the device answered", mark)
+            and logs(node, not_given_live(away, "a Distro message", family.address), mark)
+            and same(session.ask("/hello", HELLO)[4], [[family.address, 1]]))
+    c.equal("5.4", "the device pulls it instead", session.pull(), ([True, [third], False], True))
+    later["items"].append(("a message a device uploaded for a Distro", third, 1, family.address, third, NEED))
+    later["taken"].append(transient_id(third))
+    session.close()
+    live.close()
+
+
+def distro_pulling(node, c):
+    rig = node.rig
+    red, blue = Distro(rig, "red"), Distro(rig, "blue")
+    reader, sender = Device("distro reader"), Device("distro sender")
+    X = channel("beside the Distros")
+    session = register(reader, node, red, blue, stay=True)
+    session.ask("/channel/subscribe", [X, False])
+    session.close()
+    poster, _ = sender.hello(node)
+
+    forms = [X, red.address, [], [None], False, 0, b"", "all"]
+    answers = [poster.ask("/distro/pull", data) for data in forms]
+    c.check("5.4", f"/distro/pull: data that is not nil is refused [false, \"invalid\"] ({len(forms)} forms)",
+            all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+    c.equal("5.4", "with nothing queued its page is empty, an ordinary answer", poster.pull(), (NOTHING, False))
+
+    sent = [send_up(poster, sender, distro.identity, text)
+            for distro, text in ((red, "red, first"), (blue, "blue, first"), (red, "red, second"))]
+    poster.ask("/channel/publish", [X, b"a post beside them", None])
+    session, answer = reader.hello(node)
+    c.equal("3.2", "list 4 names what waits under each Distro Address, as under each channel",
+            sorted(answer[4]), sorted([[red.address, 2], [blue.address, 1], [X, 1]]))
+    c.equal("5.4", "/distro/pull (data nil) answers the caller's queued Distro messages of every Distro at once, oldest first, as a "
+                   "page: [true, [message, ...], more]", session.pull(), ([True, sent, False], True))
+    c.equal("5.4", "each message starts with its Distro Address", [message[:16] for message in sent], [red.address, blue.address, red.address])
+    c.equal("5.4", "it hands over no post, and /channel/pull no Distro message: a pull under the Distro's hash is empty, and the post "
+                   "is still there", [session.pull(red.address), session.pull(X)], [(NOTHING, False), ([True, [b"a post beside them"], False], True)])
+    c.equal("5.4", "once the page is proven the next /distro/pull is empty", session.pull(), (NOTHING, False))
+    session.close()
+
+    # ---- ending a registration
+    last = send_up(poster, sender, red.identity, "red, queued before the unregister")
+    session, answer = reader.hello(node)
+    session.ask("/distro/unregister", red.address)
+    c.equal("3.5", "ending a registration deletes nothing that is queued", [answer[4], session.ask("/hello", HELLO)[4]], [[[red.address, 1]]] * 2)
+    c.equal("5.4", "the caller need not be registered any longer: the pull hands it over", session.pull(), ([True, [last], False], True))
+    session.ask("/forget")
+    session.close()
+    poster.close()
+
+
+def distro_sync(node, c, later):
+    rig = node.rig
+    mine, theirs = Distro(rig, "mine"), Distro(rig, "theirs")
+    phone, laptop, watch, visitor = Device("my phone"), Device("my laptop"), Device("my watch"), Device("a visitor")
+    p = register(phone, node, mine, stay=True)
+    l = register(laptop, node, mine, stay=True)
+    register(watch, node, mine)                 # holds no link
+    v = register(visitor, node, theirs, stay=True)
+
+    message = phone.message_to(mine.identity, "sent from my phone")
+    marked = MARK + message
+    good = pn_stamp(marked, exactly=NEED)
+
+    # ---- its form
+    forms = [None, b"", MARK, MARK + bytes(47), message + good, b"rfed.distro.synd" + message + good, (marked + good).hex(),
+             [marked + good], [MARK, message, good]]
+    answers = [p.ask("/distro/sync", data) for data in forms]
+    c.check("5.5", f"/distro/sync: data that is not the 16 bytes \"rfed.distro.sync\", an LXMF message and a 32-byte stamp is refused "
+                   f"[false, \"invalid\"] ({len(forms)} forms)", all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+
+    # ---- who may send it
+    foreign = phone.message_to(theirs.identity, "for a Distro that is not mine")
+    answers = {"a device that is not registered under the Distro": v.ask("/distro/sync", synced(message, good)),
+               "the same, with a stamp that is worth too little as well":
+                   v.ask("/distro/sync", synced(message, pn_stamp(marked, exactly=NEED - 1))),
+               "a device of one Distro, for a Distro it is not registered under":
+                   p.ask("/distro/sync", synced(foreign, pn_stamp(MARK + foreign, at_least=NEED)))}
+    c.check("5.5", f"the caller must be registered under the Distro at this node: [false, \"not_registered\"] ({len(answers)} cases)",
+            all_are(answers, [False, "not_registered"]), others(answers, [False, "not_registered"]))
+
+    # ---- the stamp
+    unmarked = pn_stamp(message, at_least=NEED)
+    while pn_stamp_value(marked, unmarked) >= NEED:
+        unmarked = pn_stamp(message, at_least=NEED)
+    answers = {"a stamp worth exactly 2": p.ask("/distro/sync", synced(message, pn_stamp(marked, exactly=NEED - 1))),
+               "a stamp made for the message without the mark": p.ask("/distro/sync", synced(message, unmarked))}
+    c.check("5.5", "the stamp is LXMF's propagation stamp over the mark and the message together, worth what the node's "
+                   f"lxmf.propagation announce asks less LXMF's flexibility (13 less 10 here): [false, \"stamp_invalid\"] ({len(answers)} cases)",
+            all_are(answers, [False, "stamp_invalid"]), others(answers, [False, "stamp_invalid"]))
+    c.check("5.5", "nothing of all that was handed on", l.quiet(0) and p.quiet(0, 0) and v.quiet(0, 0))
+
+    # ---- accepted
+    mark = len(node.lines)
+    c.equal("5.5", "a Distro Sync message with a stamp worth exactly 3 is answered [true]", p.ask("/distro/sync", synced(message, good)), [True])
+    c.equal("5.5", "the node hands it to the Distro's other devices here without the mark: one that holds its link is pushed "
+                   "/lxmf/delivery, an ordinary LXMF message for the Distro", l.wait_pushes(1), [["/lxmf/delivery", message]])
+    c.check("5.5", "not to the caller", p.quiet(0))
+    c.check("5.5", "for one that holds no link it is queued, and the node comes to where it decides about the wake, with the message "
+                   "known as a Distro Sync message (it wakes for none before the bounds of this section: stage 3)",
+            logs(node, not_given_live(watch, "a Distro Sync message", mine.address), mark))
+    c.equal("5.5", "a Distro Sync message the node already holds is answered [true]",
+            p.ask("/distro/sync", synced(message, pn_stamp(marked, at_least=NEED))), [True])
+    c.check("5.5", "and handed on to no one again", l.quiet(1) and p.quiet(0, 0))
+
+    # ---- with the mark and without it: two messages
+    plain = pn_stamp(message, at_least=NEED)
+    c.equal("5.5", "the same message without the mark is another message, with another id: uploaded as LXMF uploads it, it is taken",
+            v.ask("/propagation/upload", upload(message, plain)), [True])
+    c.check("5.5", "and fanned out to every device of the Distro, the one that sent the marked message included",
+            same(p.wait_pushes(1), [["/lxmf/delivery", message]]) and same(l.wait_pushes(2), [["/lxmf/delivery", message]] * 2))
+    w, answer = watch.hello(node)
+    c.equal("5.5", "the device that held no link finds both under the Distro and pulls them: the same bytes twice, neither with the mark",
+            [answer[4], w.pull()], [[[mine.address, 2]], ([True, [message, message], False], True)])
+    c.equal("5.5", "each is an ordinary LXMF message for the Distro, read with the Distro's identity",
+            list(mine.read(message)[:2]), ["", "sent from my phone"])
+    later["items"] += [("a Distro Sync message", marked, 2, mine.address, message, good),
+                       ("the same message, uploaded without the mark", message, 1, mine.address, message, plain)]
+    later["taken"].append(transient_id(message))
+    for session in (p, l, w, v):
+        session.close()
+
+
+def large_messages(node, c):
+    rig = node.rig
+    album = Distro(rig, "album")
+    sender, there, away = Device("large sender"), Device("large, there"), Device("large, away")
+    s = register(sender, node, album, stay=True)
+    t = register(there, node, album, stay=True)
+    register(away, node, album)
+
+    def sync(message, bulk=False):
+        return s.ask("/distro/sync", synced(message, pn_stamp(MARK + message, at_least=NEED)), bulk)
+    small = [sender.message_to(album.identity, f"a small one, number {n}") for n in (1, 2)]
+    large = album.address + os.urandom(1_100_000 - 16)
+    c.check("3.5", "(a message of 1,100,000 bytes is larger than a pull page of 1,048,511 bytes, and than one segment of a Reticulum "
+                   "Resource)", len(large) > 1_048_511 and len(large) > RNS.Resource.MAX_EFFICIENT_SIZE, RNS.Resource.MAX_EFFICIENT_SIZE)
+    c.equal("5.5", "a Distro Sync message of 1,100,000 bytes is accepted where the node's LXMF limit allows it (1300 kB here): the "
+                   "request arrives as a Resource of more than one segment", [sync(small[0]), sync(large, bulk=True)], [[True]] * 2)
+    c.equal("3.4", "it is pushed whole to a device that holds its link: /lxmf/delivery as a request of more than one segment",
+            t.wait_pushes(2, bulk=True), [["/lxmf/delivery", message] for message in (small[0], large)])
+    sync(small[1])
+    t.wait_pushes(3)
+    session, answer = away.hello(node)
+    c.equal("3.5", "pulled by a device that held no link, the message larger than a page travels alone, in a page of its own (a "
+                   "Resource of more than one segment), and nothing overtakes it", [answer[4], session.drain(bulk=True)],
+            [[[album.address, 3]], [[[small[0]], True, True], [[large], True, True], [[small[1]], False, True]]])
+    session.ask("/forget")
+    for session in (s, t, session):
+        session.close()
+
+
+def lxmf_on_the_link(node, c, outsider, later):
+    rig = node.rig
+    ann, ben, cat = Device("ann"), Device("ben"), Device("cat")
+    a, _ = ann.hello(node)
+    b, _ = ben.hello(node)
+
+    # ---- /propagation/upload: its form, and its stamp
+    message, its_stamp = stamped(ann, ben.identity, "for ben, who holds his link")
+    whole = message + its_stamp
+    forms = [None, [], [0.0], whole, [0.0, whole], [0.0, []], [0.0, [whole, whole]], [0, [whole]], ["0.0", [whole]], [None, [whole]],
+             [0.0, [whole.hex()]], [0.0, [whole], None], {"timebase": 0.0, "messages": [whole]}]
+    answers = [a.ask("/propagation/upload", data) for data in forms]
+    c.check("8", f"/propagation/upload: data that is not LXMF's upload value with one message, [float timebase, [bin message]], is "
+                 f"refused [false, \"invalid\"] ({len(forms)} forms)", all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+    weak = ann.message_to(ben.identity, "its stamp is worth too little")
+    answers = {"a stamp worth exactly 2": a.ask("/propagation/upload", upload(weak, pn_stamp(weak, exactly=NEED - 1))),
+               "bytes too few to be an LXMF message and its stamp": a.ask("/propagation/upload", [time.time(), [bytes(144)]])}
+    c.check("8", "the message must be stamped at the cost the node's lxmf.propagation announce asks, less LXMF's flexibility "
+                 f"(13 less 10 here): [false, \"stamp_invalid\"] ({len(answers)} cases)",
+            all_are(answers, [False, "stamp_invalid"]), others(answers, [False, "stamp_invalid"]))
+    c.check("8", "nothing of that was taken in", b.quiet(0) and same(b.ask("/propagation/get", [None, None]), []))
+
+    # ---- case 2: the destination is the Device Address of a device that holds its link
+    id = transient_id(message)
+    c.equal("8", "/propagation/upload [timebase, [message, its propagation stamp at its end]] is answered [true]",
+            a.ask("/propagation/upload", [time.time(), [whole]]), [True])
+    c.equal("8", "case 2: the destination is the Device Address of a device that holds its link here: the node pushes the message, "
+                 "/lxmf/delivery, without its stamp", b.wait_pushes(1), [["/lxmf/delivery", message]])
+    c.equal("8", "the device reads it with its own identity", ben.read(message), "for ben, who holds his link")
+    c.equal("8", "the message stays in LXMF's store either way: /propagation/get [nil, nil] lists it by LXMF's id, as LXMF's /get does",
+            b.ask("/propagation/get", [None, None]), [id])
+    c.equal("3.2", "and position 5 of the hello counts it: the LXMF messages held for the caller's Device Address", b.ask("/hello", HELLO)[5], 1)
+    c.equal("8", "/propagation/get [[id], nil] hands the message over as LXMF's /get does, without its stamp",
+            b.ask("/propagation/get", [[id], None]), [message])
+    c.equal("8", "LXMF's third element, a transfer limit in kilobytes, is LXMF's as well: with a limit the message does not fit, "
+                 "nothing is handed over", b.ask("/propagation/get", [[id], None, 0.01]), [])
+    c.equal("8", "another device is told nothing of it, and can neither fetch nor delete it",
+            [a.ask("/propagation/get", [None, None]), a.ask("/propagation/get", [[id], [id]]), b.ask("/propagation/get", [None, None])],
+            [[], [], [id]])
+    c.equal("8", "a message LXMF already holds is answered [true] as well",
+            a.ask("/propagation/upload", upload(message, pn_stamp(message, at_least=NEED))), [True])
+    c.check("8", "and the node pushes it no second time: it acts on a message once, when LXMF first stores it", b.quiet(1))
+    c.equal("8", "the device's next /propagation/get reports it as had ([nil, [id]]), and LXMF deletes it",
+            [b.ask("/propagation/get", [None, [id]]), b.ask("/propagation/get", [None, None]), b.ask("/hello", HELLO)[5]], [[], [], 0])
+
+    # ---- case 3: the push is not confirmed
+    b.answer = [False, "busy"]
+    mark = len(node.lines)
+    refused = send_up(a, ann, ben.identity, "refused by ben's device")
+    b.wait_pushes(2)
+    c.check("8", "case 3: when the push is not confirmed the node comes to where it wakes the device (section 6: stage 3), with the "
+                 "message known as an LXMF message for its Device Address. The message waits in LXMF's store, not in RFed's queue",
+            logs(node, f"A push to {pretty(ben.address)} was not confirmed (the device answered", mark)
+            and logs(node, not_given_live(ben, "an LXMF message", ben.address), mark)
+            and same(b.ask("/hello", HELLO)[4:6], [[], 1]))
+    b.answer = None
+    mark = len(node.lines)
+    unanswered = send_up(a, ann, ben.identity, "ben's link closes before he answers")
+    b.wait_pushes(3)
+    b.close()
+    c.check("8", "the same when the link closes before the device has answered",
+            logs(node, f"A push to {pretty(ben.address)} was not confirmed (its link is gone); the message waits in LXMF's store", mark)
+            and logs(node, not_given_live(ben, "an LXMF message", ben.address), mark))
+    later["kept"] += [transient_id(refused), transient_id(unanswered)]
+
+    # ---- case 3: the device holds no link
+    subscribe(cat, node, channel("cat is registered here"))
+    mark = len(node.lines)
+    waiting = send_up(a, ann, cat.identity, "for cat, who holds no link")
+    c.check("8", "case 3: for a device registered here that holds no link, the node comes to where it wakes the device",
+            logs(node, not_given_live(cat, "an LXMF message", cat.address), mark))
+    mark = len(node.lines)
+    a.ask("/propagation/upload", upload(waiting, pn_stamp(waiting, at_least=NEED)))
+    c.check("8", "it comes there for a message once, when LXMF first stores it: not when the message is handed in again",
+            not logs(node, not_given_live(cat, "an LXMF message", cat.address), mark, 1.0))
+    session, answer = cat.hello(node)
+    c.equal("3.2", "the device's next hello counts the message at position 5, and not in list 4: LXMF holds it, not RFed's queue",
+            answer[4:6], [[], 1])
+    c.equal("8", "the device fetches it with /propagation/get, as from any LXMF propagation node",
+            [session.ask("/propagation/get", [None, None]), session.ask("/propagation/get", [[transient_id(waiting)], None])],
+            [[transient_id(waiting)], [waiting]])
+    c.equal("8", "and reads it", cat.read(waiting), "for cat, who holds no link")
+    session.ask("/forget")
+    session.close()
+
+    # ---- a destination that is no device of this node
+    nobody = RNS.Identity()
+    mark = len(node.lines)
+    stored = send_up(a, ann, nobody, "for an address this node has no device for")
+    c.check("8", "a message for any other address is LXMF's alone: stored as usual, and RFed neither pushes nor wakes for it",
+            not logs(node, f"Not given live to {pretty(RNS.Destination.hash(nobody, 'lxmf', 'delivery'))}", mark, 1.0))
+    later["kept"].append(transient_id(stored))
+
+    # ---- /propagation/get: its form
+    id = transient_id(stored)
+    forms = [None, [], [None], [id, None], [None, id], [[id.hex()], None], [None, [1]], "get", {"want": None, "have": None}]
+    answers = [a.ask("/propagation/get", data) for data in forms]
+    c.check("8", f"/propagation/get: data LXMF's /get could not read is refused [false, \"invalid\"], where LXMF itself would leave the "
+                 f"caller without an answer ({len(forms)} forms)", all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+
+    # ---- LXMF serves any LXMF client, and RFed acts on what LXMF takes in from it
+    b, _ = ben.hello(node)
+    number = outsider.send(ben.address, "for ben, from a stock LXMF client", key=ben.identity.get_public_key())
+    sent = outsider.wait_sent(number)
+    pushes = b.wait_pushes(1)
+    c.check("8", "a message that a stock LXMF client uploads at lxmf.propagation for the Device Address of a device that holds its link "
+                 "is pushed to the device too: RFed acts on every message LXMF takes in, whatever link it came on",
+            len(pushes) == 1 and pushes[0][0] == "/lxmf/delivery" and transient_id(pushes[0][1]) == sent
+            and ben.read(pushes[0][1]) == "for ben, from a stock LXMF client", pushes)
+    number = outsider.send(outsider.address, "to myself, through the node", key=outsider.key)
+    outsider.wait_sent(number)
+    c.equal("8", "LXMF serves any LXMF client untouched: the stock client sends itself a message through the node, and fetches it with "
+                 "LXMF's own /get at lxmf.propagation", [outsider.fetch(), outsider.received("to myself, through the node")], [1, True])
+    heard = rig.wait_other(propagation_address(node), 3, 30.0, "three announces of the node's lxmf.propagation")
+    gaps = [round(after[0] - before[0], 2) for before, after in zip(heard, heard[1:])]
+    c.check("8", "the node has LXMF announce lxmf.propagation each time it announces itself (every 3 seconds here; LXMF sends each "
+                 "announce 20 seconds after it is asked to)", all(2.0 <= gap <= 4.5 for gap in gaps[:2]), gaps[:5])
+    a.close()
+    b.close()
+
+
+def forgetting_distros(node, c):
+    rig = node.rig
+    shared = Distro(rig, "shared")
+    device, other = Device("forgetful member"), Device("remaining member")
+    X = channel("forgetful member")
+    session = register(device, node, shared, stay=True)
+    session.ask("/channel/subscribe", [X, False])
+    session.close()
+    o = register(other, node, shared, stay=True)
+    before = send_up(o, other, shared.identity, "queued before the forget")
+    session, answer = device.hello(node)
+    c.equal("3.6", "(before: a subscription, a registration under a Distro, and one Distro message waiting)",
+            [answer[1], answer[2], answer[4]], [[[X, False]], [[shared.address, False]], [[shared.address, 1]]])
+    c.equal("3.6", "/forget is answered [true]", session.ask("/forget"), [True])
+    answer = session.ask("/hello", HELLO)
+    c.equal("3.6", "it ends everything the caller has registered: its registrations under Distros with its subscriptions",
+            [answer[1], answer[2]], [[], []])
+    c.equal("3.6", "nothing that waits for the device is deleted", answer[4], [[shared.address, 1]])
+    send_up(o, other, shared.identity, "sent after the forget")
+    c.check("3.6", "from then on the node pushes the device no Distro message, and queues none for it",
+            session.quiet(0) and same(session.ask("/hello", HELLO)[4], [[shared.address, 1]]))
+    c.equal("3.6", "what was queued can still be pulled", session.pull(), ([True, [before], False], True))
+    late = device.message_to(shared.identity, "from a device that is registered no longer")
+    c.equal("5.5", "and a Distro Sync message of its is refused now: [false, \"not_registered\"]",
+            session.ask("/distro/sync", synced(late, pn_stamp(MARK + late, at_least=NEED))), [False, "not_registered"])
+    o.ask("/forget")
+    session.close()
+    o.close()
+
+
+def distro_lifetimes(rig, node, c, later):
+    Q, Y, Z, S, F = [Distro(rig, name) for name in ("life/queue", "life/year", "life/alone", "life/stored", "life/flight")]
+    quin, yan, hal, zoe, sam, wim, fay = [Device(name) for name in ("quin", "yan", "hal", "zoe", "sam", "wim", "fay")]
+    register(quin, node, Q)
+    register(yan, node, Y)
+    session = register(hal, node, Y, stay=True)
+    kept = Y.announce(lxmf_app_data("Kept while a device is registered"))
+    session.ask("/distro/announce", kept)
+    session.close()
+    later["announces"].append((Y, kept))
+    session = register(zoe, node, Z, stay=True)
+    kept = Z.announce(lxmf_app_data("Kept while its one device is registered"))
+    session.ask("/distro/announce", kept)
+    session.close()
+    later["announces"].append((Z, kept))
+    s = register(sam, node, S, stay=True)
+    w = register(wim, node, S, stay=True)
+    waits = send_up(s, sam, Q.identity, "waits for quin")
+    held = sam.message_to(S.identity, "held for thirty days")
+    held_stamp = pn_stamp(MARK + held, at_least=NEED)
+    s.ask("/distro/sync", synced(held, held_stamp))
+    w.wait_pushes(1)
+    flying = register(fay, node, F, stay=True)
+    flying.answer = None
+    in_flight = send_up(s, sam, F.identity, "in flight when the node stopped")
+    flying.wait_pushes(1)
+
+    # ---- the node is killed, with that push in flight. What it kept:
+    no_error(node, c)
+    node.kill()
+    wrong = {}
+    for what, material, kind, hash, body, given in later["items"]:
+        found = node.rows("SELECT kind, hash, body, stamp FROM items WHERE id = ?", (RNS.Identity.full_hash(material)[:16],))
+        if not (len(found) == 1 and found[0][:3] == (kind, hash, body)
+                and (found[0][3] == given if type(given) is bytes else pn_stamp_value(material, found[0][3]) >= given)):
+            wrong[what] = found
+    c.check("5.3", "what the node stores for a Distro message is in one place: the message without its stamp and without the mark, its "
+                   "stamp as it came, whether it came with the mark, and when it arrived. Its id is the first 16 bytes of SHA-256 of "
+                   "the message, or for a Distro Sync message (section 5.5) of the mark and the message together "
+                   f"({len(later['items'])} messages looked up in the stopped node's store; the stock client's stamp is worth 13 or more)",
+            not wrong, wrong)
+    c.check("5.3", "LXMF does not keep a message RFed took: none of them is in LXMF's own message store, and the messages for other "
+                   f"addresses are ({len(later['taken'])} and {len(later['kept'])} looked up by LXMF's id)",
+            not any(node.lxmf_keeps(id) for id in later["taken"]) and all(node.lxmf_keeps(id) for id in later["kept"]),
+            [[node.lxmf_keeps(id) for id in later["taken"]], [node.lxmf_keeps(id) for id in later["kept"]]])
+    c.equal("5.2", "the node keeps one announce for a Distro, the last one accepted, with whether it holds a ratchet",
+            node.rows("SELECT distro, announce, ratchet FROM announces ORDER BY distro"),
+            sorted((distro.address, announce, int(ratchet)) for distro, (announce, ratchet) in later["announces"]))
+
+    # ---- 6 days and 23 hours later
+    node.age(6 * DAY + 23 * HOUR)
+    mark = len(node.lines)
+    node.start()
+    c.check("5.2", "started again, the node sends each announce it keeps as it announces itself",
+            all(logs(node, f"Sent the announce of Distro {pretty(distro.address)}", mark) for distro, _ in later["announces"]))
+    session, answer = fay.hello(node)
+    c.equal("3.4", "a push of a Distro message in flight when the node was killed was never confirmed: the message is found queued at "
+                   "the next start", [answer[4], session.pull()], [[[F.address, 1]], ([True, [in_flight], False], True)])
+    session, answer = quin.hello(node)
+    c.equal("10", "a queue entry lives 7 days: after 6 days and 23 hours the Distro message still waits", answer[4], [[Q.address, 1]])
+    the_end(node, c, session)
+
+    # ---- 7 days and 1 hour
+    node.age(2 * HOUR)
+    node.start()
+    session, answer = quin.hello(node)
+    c.equal("10", "after 7 days and 1 hour it is gone, and the device's registration is as it was",
+            [answer[4], session.pull(), answer[2]], [[], (NOTHING, False), [[Q.address, False]]])
+    the_end(node, c, session)
+
+    # ---- 29 days and 23 hours
+    node.age(22 * DAY + 22 * HOUR)
+    node.start()
+    w, _ = wim.hello(node)
+    s, _ = sam.hello(node)
+    c.equal("10", "a stored Distro message lives 30 days: after 29 days and 23 hours the node still holds the Distro Sync message, "
+                  "so it is answered [true]", s.ask("/distro/sync", synced(held, held_stamp)), [True])
+    c.check("10", "and is handed on to no one again", w.quiet(0))
+    session, _ = hal.hello(node)        # hal says hello here; yan and zoe say none after their first
+    session.close()
+    the_end(node, c, w)
+
+    # ---- 30 days and 1 hour
+    node.age(2 * HOUR)
+    node.start()
+    w, _ = wim.hello(node)
+    s, _ = sam.hello(node)
+    s.ask("/distro/sync", synced(held, held_stamp))
+    c.equal("10", "after 30 days and 1 hour the node holds it no longer: handed in again, it is taken as new and handed on",
+            w.wait_pushes(1), [["/lxmf/delivery", held]])
+    the_end(node, c, w)
+
+    # ---- 364 days and 23 hours
+    node.age(334 * DAY + 22 * HOUR)
+    mark = len(node.lines)
+    node.start()
+    s, _ = sam.hello(node)
+    c.check("10", "a Distro registration lives one year from the device's last hello: after 364 days and 23 hours the address is still "
+                  "a Distro Address here, and the node still sends the Distro's announce",
+            same(s.ask("/channel/subscribe", [Z.address, False]), [False, "is_distro"])
+            and logs(node, f"Sent the announce of Distro {pretty(Z.address)}", mark))
+    before = send_up(s, sam, Y.identity, "sent after 364 days and 23 hours")
+    c.check("10", "and a message for a Distro is still queued for a device that has said no hello since it registered",
+            logs(node, not_given_live(yan, "a Distro message", Y.address), mark))
+    the_end(node, c, s)
+
+    # ---- 365 days and 1 hour
+    node.age(2 * HOUR)
+    mark = len(node.lines)
+    node.start()
+    s, _ = sam.hello(node)
+    send_up(s, sam, Y.identity, "sent after 365 days and 1 hour")
+    c.check("10", "after 365 days and 1 hour that device's registration has ended: a new message for the Distro is queued for the "
+                  "device that said hello in between, and not for the other",
+            logs(node, not_given_live(hal, "a Distro message", Y.address), mark)
+            and not logs(node, not_given_live(yan, "a Distro message", Y.address), mark, QUIET))
+    session, answer = yan.hello(node)
+    c.equal("10", "its hello names no Distro; ending by expiry deleted nothing that waited for it",
+            [answer[2], answer[4], session.pull()], [[], [[Y.address, 1]], ([True, [before], False], True)])
+    session, answer = hal.hello(node)
+    c.equal("3.2", "step 3: a hello renews everything the device has registered: the device that said hello in between is still "
+                   "registered, the node still holds the Distro's announce, and both messages wait for it",
+            [answer[2], answer[4]], [[[Y.address, True]], [[Y.address, 2]]])
+    c.check("10", "a Distro's announce lives while a device is registered under the Distro: the Distro whose one registration has ended "
+                  "is a Distro Address here no longer, and the node has sent its announce no more",
+            same(s.ask("/channel/subscribe", [Z.address, False]), [True])
+            and not node.log_lines(f"Sent the announce of Distro {pretty(Z.address)}", mark))
+    the_end(node, c, session)
+    c.equal("10", "(in the stopped node's store: of the announces it kept, the one whose Distro still has a device is left)",
+            node.rows("SELECT distro FROM announces"), [(Y.address,)])
+
+
+# ==============================================================================
+# limits: the limits of section 10, where they meet Distro messages
+# ==============================================================================
+
+LIMITS = """
+[storage]
+limit_mb = 0.0015
+
+[policy.default]
+stamp_cost = 0
+deferred_queue_limit = 5
+deferred_pull_batch_limit = 3
+
+[propagation]
+propagation_stamp_cost_target = 13
+propagation_stamp_cost_flexibility = 13
+propagation_message_max_accepted_size = 2
+"""
+
+
+def limits(rig, c, cleanup):
+    node = Node(rig, "limits", LIMITS)
+    cleanup(node.stop)
+    node.start()
+    said = lxmf_says(propagation_address(node))
+    c.check("8", "(this node's LXMF takes 2 kB a message, and its flexibility is as large as its cost: a stamp is worth enough "
+                 "whatever it is worth)", said[3] == 2 and same(said[5][:2], [13, 13]), said)
+
+    def of_size(to, size):
+        """Bytes in the shape of an LXMF message for the address `to`, and 32 bytes for its stamp: `size` bytes in all."""
+        message = to + os.urandom(size - 16 - 32)
+        return message, message + os.urandom(32)
+
+    def up(session, whole):
+        return session.ask("/propagation/upload", [time.time(), [whole]])
+
+    box, crate = Distro(rig, "box"), Distro(rig, "crate")
+    member, watcher, sleeper, guest = Device("member"), Device("watcher"), Device("sleeper"), Device("guest")
+    m = register(member, node, box, stay=True)
+    w = register(watcher, node, box, stay=True)
+    register(sleeper, node, box)
+    g, _ = guest.hello(node)
+
+    # ---- the size of a message: the node's LXMF limit
+    nowhere = RNS.Destination.hash(RNS.Identity(), "lxmf", "delivery")
+    c.equal("8", "/propagation/upload: a message as large as the node's LXMF limit with its stamp (2000 bytes here) is accepted, and "
+                 "one byte more is refused [false, \"too_large\"]",
+            [up(g, of_size(nowhere, 2000)[1]), up(g, of_size(nowhere, 2001)[1])], [[True], [False, "too_large"]])
+    c.equal("5.5", "/distro/sync has the same limit: a Distro Sync message of 2001 bytes with its stamp is refused [false, \"too_large\"]",
+            m.ask("/distro/sync", MARK + of_size(box.address, 2001)[1]), [False, "too_large"])
+    c.equal("5.5", "(the size is looked at before who sends it: a device that is not registered under the Distro is told too_large as well)",
+            g.ask("/distro/sync", MARK + of_size(box.address, 2001)[1]), [False, "too_large"])
+
+    # ---- the node's storage: 1500 bytes
+    c.equal("10", "limit_mb = 0.0015: a Distro message larger than all the node's storage is refused [false, \"failed\"], as a post is: "
+                  "by /distro/sync, and by /propagation/upload",
+            [m.ask("/distro/sync", MARK + of_size(box.address, 1600)[1]), up(g, of_size(box.address, 1600)[1])], [[False, "failed"]] * 2)
+    c.check("10", "and none of it was handed on", w.quiet(0))
+    (a, a_whole), (b, b_whole), (d, d_whole) = [of_size(box.address, 632) for _ in range(3)]      # 600 bytes each in the store
+    for whole in (a_whole, b_whole, d_whole):       # the third pushes the first out of the store
+        up(g, whole)
+    w.wait_pushes(3)
+    up(g, d_whole)
+    c.check("10", "when the store is full the oldest items are dropped to make room: a message the node still holds is not fanned out again",
+            w.quiet(3))
+    up(g, a_whole)
+    c.equal("10", "and one it has dropped is taken as new when it is handed in again", w.wait_pushes(4)[3], ["/lxmf/delivery", a])
+    session, answer = sleeper.hello(node)
+    c.equal("3.5", "nothing that waits for a device is lost when the store lets go of it: the device pulls each message whole, in "
+                   "pages of 3 (deferred_pull_batch_limit)", [answer[4], session.drain()],
+            [[[box.address, 4]], [[[a, b, d], True, True], [[a], False, True]]])
+    session.ask("/forget")
+    session.close()
+
+    # ---- one queue for a device, whatever waits in it
+    X = channel("limits")
+    both = Device("both")
+    session = register(both, node, box, stay=True)
+    session.ask("/channel/subscribe", [X, False])
+    session.close()
+    posts, messages = [f"post {n}".encode() for n in range(3)], [of_size(box.address, 200 + n) for n in range(4)]
+    for n in range(4):
+        if n < 3:
+            g.ask("/channel/publish", [X, posts[n], None])
+        up(g, messages[n][1])
+    session, answer = both.hello(node)
+    c.equal("10", "a device's queue limit (5 here) counts posts and Distro messages together: of 3 posts and 4 messages, queued in "
+                  "turn, the 5 newest wait", answer[4], [[X, 2], [box.address, 3]])
+    c.equal("10", "and each pull hands over its own kind", [session.drain(), session.drain(X)],
+            [[[[message for message, _ in messages[1:]], False, True]], [[posts[1:], False, True]]])
+    session.ask("/forget")
+    session.close()
+
+    # ---- a page of Distro messages
+    reader = Device("reader")
+    register(reader, node, box, crate)
+    sent = [of_size(distro.address, 200 + n) for n, distro in enumerate((box, crate, box, crate, box))]
+    for _, whole in sent:
+        up(g, whole)
+    session, answer = reader.hello(node)
+    c.equal("10", "deferred_pull_batch_limit = 3 holds for /distro/pull: five messages of two Distros come in their order, in a page "
+                  "of 3 and a page of 2", [sorted(answer[4]), session.drain()],
+            [sorted([[box.address, 3], [crate.address, 2]]), [[[message for message, _ in sent[:3]], True, True],
+                                                             [[message for message, _ in sent[3:]], False, True]]])
+    the_end(node, c, session)
+
+
+RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
+        "distros": distros_run, "limits": limits}
 
 
 def body(args):
@@ -862,15 +1805,23 @@ def body(args):
         def well_formed(answer):
             return (type(answer) is list and len(answer) >= 1 and type(answer[0]) is bool
                     and (answer[0] or (len(answer) == 2 and type(answer[1]) is str)))
-        wrong = [[path, answer] for path, answer in rig.answers if not well_formed(answer)]
+
+        def lxmf_own(answer):
+            """An answer of LXMF's /get: a list of ids or of messages, or one of LXMF's error numbers."""
+            return type(answer) is int or (type(answer) is list and all(type(part) is bytes for part in answer))
+        wrong = [[path, answer] for path, answer in rig.answers
+                 if not (well_formed(answer) or (path == "/propagation/get" and lxmf_own(answer)))]
+        lxmf = sum(1 for path, answer in rig.answers if path == "/propagation/get" and not well_formed(answer))
         c.check("3.3", f"every answer a device was given is an array that starts with a bool, and every refusal is "
-                       f"[false, reason] with the reason a str ({len(rig.answers)} answers)", not wrong, wrong[:5])
+                       f"[false, reason] with the reason a str ({len(rig.answers)} answers; {lxmf} of them are LXMF's own, "
+                       f"to /propagation/get: section 8)", not wrong, wrong[:5])
     return run_body
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="Stage 1 of the RFed node, checked against RFed.md.")
-    p.add_argument("--base-port", type=int, default=47160, help="the 127.0.0.1 port the rig listens on (default %(default)s)")
+    p = argparse.ArgumentParser(description="Stages 1 and 2 of the RFed node, checked against RFed.md.")
+    p.add_argument("--base-port", type=int, default=47160,
+                   help="the 127.0.0.1 port the rig listens on; a node's own outside interface takes the next one (default %(default)s)")
     p.add_argument("--only", nargs="+", choices=list(RUNS), metavar="RUN", help="run only these: " + ", ".join(RUNS))
-    code = harness.run("stage1", body(p.parse_args()))
+    code = harness.run("rfed", body(p.parse_args()))
     os._exit(code)
