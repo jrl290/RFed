@@ -13,6 +13,12 @@ old-version node:
 
     [storage]
     limit_mb = 2000
+    channel_transfer_limit_mb = 100
+    channel_sync_limit_mb = 1000
+
+    [peering]
+    static_peers =
+    from_static_only = no
 
     [policy.default]
     stamp_cost = 16
@@ -41,6 +47,13 @@ setting is never mistaken for its default.
 hex digits, with commas between them. Every other device is in the default
 tier. A setting left out of `[policy.vip]` has the VIP tier's own default,
 whatever `[policy.default]` says.
+
+`[peering] static_peers` lists the node's peers in the same form (section
+9.1): the `rfed.link` address of a node of this standard, or the `rfed.node`
+address of an old-version node (section 11). With `from_static_only = yes`
+the node takes only the listed ones for its peers. The two `channel_` limits
+are those of node peer sync (section 9.2): the most one answer of `/node/get`
+carries, and the most all such answers carry in an hour.
 
 LXMF's own settings stay LXMF's (section 10). The node hands them to LXMF
 from the section `[propagation]`, under the names LXMF's own daemon (lxmd)
@@ -71,8 +84,14 @@ RELAYS = 4                      # relays for one device
 SYNC_WAKE_WAITING = 64
 SYNC_WAKE_QUEUE = QUEUE_LIMIT * 3 // 4
 
-# ---- Section 2 --------------------------------------------------------------
+# ---- Section 9.1: node peer sync ------------------------------------------------
+ROUND_WAIT = 10.0               # after a round with a peer that worked, the next one starts 10 seconds later
+LONGEST_WAIT = 3600.0           # after one that failed or was refused the wait doubles each time, up to an hour
+PEER_LIFE = 14 * DAY            # a peer that is not listed is forgotten when it has not been heard for 14 days
+
+# ---- Sections 2 and 11 --------------------------------------------------------
 VERSION = 3                     # the version a node of this standard announces
+OLD_VERSION = 2                 # the version an old-version node announces at `rfed.node`, and this node there too
 
 
 class SettingsError(Exception):
@@ -97,12 +116,15 @@ class Settings:
     announce_at_start: bool = True
     backup: bool = True                       # whether the node takes backup registrations (section 7.1)
     limit_mb: float = 2000                    # storage for posts and Distro messages
+    channel_transfer_limit_mb: float = 100    # node peer sync: the most one answer carries (section 9.2)
+    channel_sync_limit_mb: float = 1000       # node peer sync: the most all answers carry in an hour, all peers together
+    static_peers: frozenset = frozenset()     # the listed peers, by address (sections 9.1 and 11)
+    from_static_only: bool = False            # whether only the listed ones are peers
     default: Tier = field(default_factory=Tier)
     vip: Tier = field(default_factory=lambda: Tier(stamp_cost=8, stamp_flexibility=2, deferred_queue_limit=1024))
     subscribers: frozenset = frozenset()      # the Device Addresses of the VIP devices
     lxmf: dict = field(default_factory=dict)      # LXMF's own settings, as the arguments of LXMF.LXMRouter
     lxmf_storage_mb: float = 500                  # LXMF's message store, as lxmd's `message_storage_limit`
-    not_yet: list = field(default_factory=list)   # settings found in the file that this build does not act on yet
 
     def is_vip(self, device):
         """Whether the device is one of the VIP tier: its Device Address is listed under `[vip] subscribers`."""
@@ -115,7 +137,15 @@ class Settings:
 
     @property
     def limit_bytes(self):
-        return int(self.limit_mb * 1000 * 1000)    # megabytes as LXMF counts its own storage limit
+        return megabytes(self.limit_mb)
+
+    @property
+    def transfer_limit_bytes(self):
+        return megabytes(self.channel_transfer_limit_mb)
+
+    @property
+    def sync_limit_bytes(self):
+        return megabytes(self.channel_sync_limit_mb)
 
     @classmethod
     def load(cls, path):
@@ -129,12 +159,9 @@ class Settings:
             except configparser.Error as e:
                 raise SettingsError(f"{path}: {e}")
         for section in parser.sections():
-            target = {"node": settings, "storage": settings, "vip": settings,
+            target = {"node": settings, "storage": settings, "vip": settings, "peering": settings,
                       "policy.default": settings.default, "policy.vip": settings.vip}.get(section)
             for key, text in parser[section].items():
-                if (section, key) in OF_A_LATER_STAGE:
-                    settings.not_yet.append((section, key, OF_A_LATER_STAGE[(section, key)]))
-                    continue
                 kind = READ.get((section, key))
                 if kind is None and section == "propagation":
                     raise SettingsError(f"{path}: [{section}] {key} is not one of LXMF's settings this node hands on")
@@ -151,6 +178,11 @@ class Settings:
                 else:
                     settings.lxmf[LXMF_SETTINGS[key][0]] = value
         return settings
+
+
+def megabytes(count):
+    """Megabytes in bytes: 1,000,000 each, as LXMF counts its own limits."""
+    return int(count * 1000 * 1000)
 
 
 def as_written(text):
@@ -238,16 +270,11 @@ READ = {
     ("node", "announce_at_start"): yes_no,
     ("node", "backup"): yes_no,
     ("storage", "limit_mb"): positive,
+    ("storage", "channel_transfer_limit_mb"): positive,
+    ("storage", "channel_sync_limit_mb"): positive,
+    ("peering", "static_peers"): address_set,
+    ("peering", "from_static_only"): yes_no,
     ("vip", "subscribers"): address_set,
     **{(tier, key): how for tier in ("policy.default", "policy.vip") for key, how in OF_A_TIER.items()},
     **{("propagation", key): how for key, (_, how) in LXMF_SETTINGS.items()},
-}
-
-# The other settings of section 10. They belong to a part of the standard that
-# is not built yet; the node says so at its start and does not act on them.
-OF_A_LATER_STAGE = {
-    ("storage", "channel_transfer_limit_mb"): "section 9, stage 5",
-    ("storage", "channel_sync_limit_mb"): "section 9, stage 5",
-    ("peering", "static_peers"): "section 9, stage 5",
-    ("peering", "from_static_only"): "section 9, stage 5",
 }

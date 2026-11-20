@@ -7,7 +7,8 @@ interval, with the app_data
     [ bin name, uint | nil cost, uint version, bool backup ]
 
 Its second address is `lxmf.propagation`, as stock LXMF has it, under the
-same identity (propagation.py).
+same identity (propagation.py). While old-version nodes exist it also keeps
+their address, `rfed.node` (old.py, section 11).
 
 The node's folder holds its settings (`config`, see settings.py), its identity
 (`identity`), its store (`rfed.db`) and what LXMF keeps (`lxmf/`). Reticulum
@@ -24,6 +25,8 @@ from RNS.vendor import umsgpack
 from .channels import Channels
 from .distros import Distros
 from .link import Links
+from .old import Old
+from .peers import Peers
 from .propagation import Propagation
 from .settings import VERSION, Settings
 from .store import Store
@@ -43,8 +46,6 @@ class Node:
         self.reticulum = RNS.Reticulum(configdir=rnsconfig)
         # The log level is the one Reticulum's own config sets, moved by -v and -q.
         RNS.loglevel = max(RNS.LOG_CRITICAL, min(RNS.LOG_EXTREME, RNS.loglevel + verbosity))
-        for section, key, where in self.settings.not_yet:
-            RNS.log(f"Setting [{section}] {key} is not acted on yet: it belongs to {where}", RNS.LOG_WARNING)
         self.identity = self._identity(os.path.join(folder, "identity"))
         self.store = Store(os.path.join(folder, "rfed.db"), self.settings)
         self.links = Links(self.store, self.settings)
@@ -52,12 +53,17 @@ class Node:
         self.propagation = Propagation(self.identity, folder, self.links, self.store, self.settings)
         self.distros = Distros(self.links, self.store, self.settings, self.propagation)
         self.wakes = Wakes(self.identity, self.links, self.store, self.settings)
-        # Section 9 (stage 5): node peer sync.
+        self.peers = Peers(self.identity, self.links, self.store, self.settings, self.channels, self.distros, self.propagation)
         # LXMF takes messages in once RFed is ready for what it takes in
         # (section 8), and devices are answered once LXMF can be asked.
         self.propagation.start()
         self.destination = RNS.Destination(self.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "rfed", "link")
+        # Every announce of the address tells the same, one that answers a path
+        # request too: Reticulum makes that one itself, with this app_data.
+        self.destination.set_default_app_data(self.announce_data)
         self.links.open(self.destination)
+        self.peers.open(self.destination)
+        self.old = Old(self.identity, self.peers, self.links, self.store, self.settings, self.propagation)
         self.stopping = threading.Event()
 
     @staticmethod
@@ -89,16 +95,22 @@ class Node:
         return umsgpack.packb([self.settings.name.encode("utf-8"), cost if cost > 0 else None, VERSION, self.takes_backup])
 
     def announce(self):
-        """Announce the link address, and send every Distro's announce the node keeps again (section 5.2)."""
-        self.destination.announce(app_data=self.announce_data())
+        """Announce the link address, send every Distro's announce the node keeps again (section
+        5.2), and announce the old address (section 11)."""
+        self.destination.announce()
         RNS.log(f"Announced {RNS.prettyhexrep(self.destination.hash)}", RNS.LOG_VERBOSE)
         self.distros.announce_all()
+        self.old.announce()
 
     def run(self):
         """Announce at the start, then at every announce interval, until `stop`."""
         RNS.log(f"RFed node {RNS.prettyhexrep(self.destination.hash)} is up", RNS.LOG_NOTICE)
         if self.settings.announce_at_start:
             self.announce()
+        # Rounds with the peers start once the node has announced itself: a peer
+        # that does not list this node answers it only once it has heard that
+        # announce (section 9.2).
+        self.peers.start()
         # `lxmf.propagation` is announced as LXMF has it: by LXMF itself when
         # its propagation node goes on, and after that with the node's own
         # announces, as LXMF's daemon repeats it at its interval.
@@ -107,9 +119,10 @@ class Node:
             self.propagation.announce()
 
     def stop(self):
-        """Close the devices' links and end. The store needs no closing: each of its
-        transactions is on disk when it ends, and one cut short was never answered.
-        LXMF saves what it keeps by itself, as the program ends."""
+        """Close the devices' links and those of the rounds that run, and end. The store
+        needs no closing: each of its transactions is on disk when it ends, and one cut
+        short was never answered. LXMF saves what it keeps by itself, as the program ends."""
         self.stopping.set()
+        self.peers.stop()
         self.links.close_all()
         RNS.log("RFed node stopped", RNS.LOG_NOTICE)

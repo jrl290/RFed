@@ -1,6 +1,6 @@
 """What a node keeps: one SQLite file, and every statement that touches it.
 
-Seven tables:
+Nine tables:
 
     devices        the devices registered here, each with the time of its last hello, and
                    whether its registration is active or silent
@@ -9,7 +9,10 @@ Seven tables:
     announces      the one announce the node keeps for a Distro
     relays         the ways to reach a device with a wake
     items          the store: every post and Distro message the node holds, with its stamp
+                   and what the stamp is worth
     queue          what waits for a device, one entry for each device and item
+    peers          the nodes this node syncs with, each with the wait before its next round
+    given_ids      the ids old-version nodes gave to items this node took from them
 
 A queue entry points at its item in the store, so a post that waits for a
 hundred devices is kept once. The store and the queue have lifetimes and
@@ -35,8 +38,8 @@ is on disk.
 import sqlite3
 import threading
 
-from .settings import (QUEUE_ENTRY_LIFE, QUEUE_LIMIT, REGISTRATION_LIFE, RELAY_LIFE, RELAYS, STORED_ITEM_LIFE,
-                       SUBSCRIPTION_LIFE)
+from .settings import (LONGEST_WAIT, PEER_LIFE, QUEUE_ENTRY_LIFE, QUEUE_LIMIT, REGISTRATION_LIFE, RELAY_LIFE, RELAYS,
+                       ROUND_WAIT, STORED_ITEM_LIFE, SUBSCRIPTION_LIFE)
 
 # What an item is. Each kind has its own row in the table of section 6.1,
 # which says when a device is woken for it.
@@ -45,7 +48,7 @@ MESSAGE = 1         # a message for a Distro (section 5.3)
 SYNC = 2            # a Distro Sync message: a message for a Distro that came with the mark (section 5.5)
 LXMF_MESSAGE = 3    # an LXMF message for a Device Address (section 8). Never in this store or its queue: LXMF holds it
 
-VERSION = 4         # of the tables below. A file with another version was made by another build, and is not opened
+VERSION = 5         # of the tables below. A file with another version was made by another build, and is not opened
 
 SCHEMA = f"""
 CREATE TABLE devices (
@@ -103,8 +106,8 @@ CREATE TRIGGER relay_made  AFTER INSERT ON relays BEGIN UPDATE devices SET relay
 CREATE TRIGGER relay_ended AFTER DELETE ON relays BEGIN UPDATE devices SET relays = relays - 1 WHERE address = old.device; END;
 
 -- What the node stores for a post (section 4.2) and for a Distro message
--- (sections 5.3 and 5.5). Node peer sync (section 9, stage 5) offers and
--- hands over what is here, and checks a stamp again against what is here.
+-- (sections 5.3 and 5.5). Node peer sync (section 9) offers and hands over
+-- what is here, each item with its stamp.
 -- The body comes last, so that a statement which does not ask for it reads none of it.
 CREATE TABLE items (
     id      BLOB PRIMARY KEY,       -- the item's id: channels.post_id, distros.message_id
@@ -112,12 +115,35 @@ CREATE TABLE items (
     hash    BLOB NOT NULL,          -- the channel, or the Distro Address
     digest  BLOB NOT NULL,          -- the 32-byte hash a wake names the item by (section 6.3); a post's stamp is weighed against it
     arrived REAL NOT NULL,          -- when it arrived here (section 7.2: "what arrived here in the last `since` seconds")
-    stamp   BLOB,                   -- its stamp, as it was handed in; NULL for a post that came with none
+    worth   INTEGER NOT NULL,       -- what its stamp is worth, worked out once, when it arrived (section 9.2); 0 with no stamp
+    stamp   BLOB,                   -- its stamp, as it was handed in; NULL for an item that came with none
     body    BLOB NOT NULL           -- the post or the message as it was handed in, without the mark and without the stamp
 );
 CREATE INDEX items_by_age ON items (arrived);
 -- What arrived for one channel or one Distro, newest first: what a hello with `since` asks (section 7.2).
 CREATE INDEX items_by_hash ON items (hash, arrived);
+
+-- The id an old-version node gave to an item this node took from it (section 11). The item is
+-- stored under the id this standard gives it; this node does not ask for the given id again,
+-- and names the item by it at `rfed.node`.
+CREATE TABLE given_ids (
+    given BLOB PRIMARY KEY,
+    item  BLOB NOT NULL             -- the item's id in the store
+);
+CREATE INDEX given_ids_of_item ON given_ids (item);
+CREATE TRIGGER given_ids_dropped AFTER DELETE ON items BEGIN DELETE FROM given_ids WHERE item = old.id; END;
+
+-- The node's peers (sections 9.1 and 11): the nodes its settings list, and the nodes of this
+-- standard whose announce it has heard.
+CREATE TABLE peers (
+    address BLOB PRIMARY KEY,       -- the peer's `rfed.link` address; of an old-version node, its `rfed.node` address
+    old     INTEGER,                -- 0 a node of this standard, 1 an old-version node; NULL for a listed address whose
+                                    -- identity the node has not learnt yet
+    heard   REAL,                   -- its last announce, or the last round with it that worked; NULL when there was neither
+    wait    REAL NOT NULL,          -- the wait after its last round: 10 seconds, doubled by each round that failed
+    due     REAL NOT NULL,          -- when the next round with it starts
+    failed  INTEGER NOT NULL        -- 1 when its last round brought an item that did not pass: its announce does not end the wait
+);
 
 CREATE TABLE queue (
     seq     INTEGER PRIMARY KEY AUTOINCREMENT,   -- the order of arrival: a pull hands over the lowest first
@@ -144,6 +170,10 @@ CREATE TRIGGER item_dropped AFTER DELETE ON items BEGIN UPDATE stored SET bytes 
 
 # A queue entry that waits: no push of it is in flight.
 WAITING = "live IS NULL"
+
+# The id an old-version node knows an item by (section 11): the id an old-version node gave it,
+# for an item taken from one, and the item's own id for every other.
+NAMED = "COALESCE((SELECT given FROM given_ids WHERE item = items.id ORDER BY rowid LIMIT 1), id)"
 
 
 class StoreError(Exception):
@@ -350,16 +380,16 @@ class Store:
     def holds(self, item):
         return self._one("SELECT 1 FROM items WHERE id = ?", (item,)) is not None
 
-    def put(self, item, kind, hash, body, stamp, digest, now):
-        """Store an item with its stamp, and with `digest`, the hash a wake names it by. When the
-        store is full the oldest items are dropped to make room."""
+    def put(self, item, kind, hash, body, stamp, worth, digest, now):
+        """Store an item with its stamp, with what the stamp is worth, and with `digest`, the hash a
+        wake names it by. When the store is full the oldest items are dropped to make room."""
         limit = self.settings.limit_bytes
         if len(body) > limit:
             raise Full(f"an item of {len(body)} bytes cannot fit a store of {limit} bytes")
         while self._one("SELECT bytes FROM stored") + len(body) > limit:
             self._drop("id = ?", (self._one("SELECT id FROM items ORDER BY arrived, rowid LIMIT 1"),))
-        self.db.execute("INSERT INTO items (id, kind, hash, body, stamp, digest, arrived) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (item, kind, hash, body, stamp, digest, now))
+        self.db.execute("INSERT INTO items (id, kind, hash, body, stamp, worth, digest, arrived) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (item, kind, hash, body, stamp, worth, digest, now))
 
     def _drop(self, which, args=()):
         """The store lets go of items. A queue entry that still waits for one takes the bytes with it:
@@ -367,6 +397,119 @@ class Store:
         self.db.execute(f"UPDATE queue SET body = (SELECT body FROM items WHERE items.id = queue.item) "
                         f"WHERE body IS NULL AND item IN (SELECT id FROM items WHERE {which})", args)
         self.db.execute(f"DELETE FROM items WHERE {which}", args)
+
+    # ---- What node peer sync asks of the store (sections 9.2 and 11) ---------
+    # None of these reads an item's body but `item`, which hands one item over.
+
+    def offer(self):
+        """Every item the node stores, oldest first, as [hash, id, what its stamp is worth]: the
+        answer of /node/offer."""
+        return [list(row) for row in self.db.execute("SELECT hash, id, worth FROM items ORDER BY arrived, rowid")]
+
+    def offer_named(self):
+        """The same items as (hash, the id an old-version node knows the item by): the answer of /rfed/offer."""
+        return self.db.execute(f"SELECT hash, {NAMED} FROM items ORDER BY arrived, rowid").fetchall()
+
+    def of_devices(self):
+        """What this node's devices are here for: (their channels, the Distro Addresses they are
+        registered under), a silent registration counting like an active one (section 7.2)."""
+        return ({channel for (channel,) in self.db.execute("SELECT DISTINCT channel FROM subscriptions")},
+                {distro for (distro,) in self.db.execute("SELECT DISTINCT distro FROM registrations")})
+
+    def held_for_devices(self, named=False):
+        """The ids of what the node holds for its own devices' channels and Distros: what it sends
+        with /node/offer. With `named`, each as an old-version node knows it."""
+        return [id for (id,) in self.db.execute(
+            f"SELECT {NAMED if named else 'id'} FROM items "
+            f"WHERE hash IN (SELECT channel FROM subscriptions UNION SELECT distro FROM registrations)")]
+
+    def given_ids(self):
+        """Every id an old-version node gave to an item the node holds."""
+        return [given for (given,) in self.db.execute("SELECT given FROM given_ids")]
+
+    def knows_item(self, id):
+        """Whether the node holds an item with that id: under it, or as the id an old-version node gave."""
+        return self._one("SELECT 1 FROM items WHERE id = ? UNION ALL SELECT 1 FROM given_ids WHERE given = ?", (id, id)) is not None
+
+    def give_id(self, given, item):
+        """Keep the id an old-version node gave to an item the node holds (section 11)."""
+        self.db.execute("INSERT OR IGNORE INTO given_ids (given, item) VALUES (?, ?)", (given, item))
+
+    def named(self, id):
+        """The id in the store of the item an old-version node asks for by `id`."""
+        return self._one("SELECT item FROM given_ids WHERE given = ?", (id,)) or id
+
+    def size(self, id):
+        """(kind, the length of its stamp, the length of its body) of an item, or None when the node does not hold it."""
+        return self.db.execute("SELECT kind, COALESCE(length(stamp), 0), length(body) FROM items WHERE id = ?", (id,)).fetchone()
+
+    def item(self, id):
+        """(kind, hash, stamp, body) of an item, or None when the node does not hold it."""
+        return self.db.execute("SELECT kind, hash, stamp, body FROM items WHERE id = ?", (id,)).fetchone()
+
+    # ---- The peers (sections 9.1 and 11) -------------------------------------
+    # A peer is told to its caller as (address, old, heard, wait, due, failed).
+
+    def peers_at_start(self, now):
+        """Bring the peers the node kept in line with what its settings list now.
+
+        The node keeps its peers over a restart, each with the wait that was
+        running. A listed address is a peer from the start, and its first
+        round is due at once. An old-version node is a peer only while it is
+        listed (section 11). A node that is no longer listed stays a peer
+        while its own announce or a round still counts for it, and only where
+        the node does not take its listed peers alone.
+        """
+        listed = self.settings.static_peers
+        for address, old, heard in self.db.execute("SELECT address, old, heard FROM peers").fetchall():
+            if address not in listed and (old != 0 or heard is None or self.settings.from_static_only):
+                self.db.execute("DELETE FROM peers WHERE address = ?", (address,))
+        for address in sorted(listed):
+            self.db.execute("INSERT OR IGNORE INTO peers (address, old, heard, wait, due, failed) VALUES (?, NULL, NULL, ?, 0, 0)",
+                            (address, ROUND_WAIT))
+
+    def forget_peers(self, now):
+        """A peer that is not listed is forgotten when the node has not heard it for 14 days, counted
+        from its last announce or from the last round with it that worked. A listed peer is never
+        forgotten. Returns the addresses forgotten."""
+        gone = [address for (address,) in self.db.execute("SELECT address FROM peers WHERE heard <= ?", (now - PEER_LIFE,))
+                if address not in self.settings.static_peers]
+        for address in gone:
+            self.db.execute("DELETE FROM peers WHERE address = ?", (address,))
+        return gone
+
+    def peer(self, address):
+        return self.db.execute("SELECT address, old, heard, wait, due, failed FROM peers WHERE address = ?", (address,)).fetchone()
+
+    def peers(self):
+        return self.db.execute("SELECT address, old, heard, wait, due, failed FROM peers ORDER BY due, address").fetchall()
+
+    def add_peer(self, address, now):
+        """A node of this standard whose announce was heard becomes a peer. Its first round is due at once."""
+        self.db.execute("INSERT INTO peers (address, old, heard, wait, due, failed) VALUES (?, 0, ?, ?, 0, 0)", (address, now, ROUND_WAIT))
+
+    def peer_is(self, address, old):
+        """The node has learnt which kind of node a listed address belongs to."""
+        self.db.execute("UPDATE peers SET old = ? WHERE address = ?", (int(old), address))
+
+    def peer_heard(self, address, now):
+        self.db.execute("UPDATE peers SET heard = ? WHERE address = ?", (now, address))
+
+    def end_wait(self, address, now):
+        """The peer's announce ends the wait that follows a round which failed or was refused."""
+        self.db.execute("UPDATE peers SET wait = ?, due = ? WHERE address = ?", (ROUND_WAIT, now, address))
+
+    def round_over(self, address, worked, failed, now):
+        """A round with the peer has ended. After one that worked, the next one starts 10 seconds
+        later. After one that failed or was refused the wait doubles, up to an hour. `failed` says
+        that the peer handed over an item that did not pass. Returns the wait."""
+        if worked:
+            self.db.execute("UPDATE peers SET heard = ?, wait = ?, due = ?, failed = 0 WHERE address = ?",
+                            (now, ROUND_WAIT, now + ROUND_WAIT, address))
+            return ROUND_WAIT
+        wait = min((self._one("SELECT wait FROM peers WHERE address = ?", (address,)) or ROUND_WAIT) * 2, LONGEST_WAIT)
+        self.db.execute("UPDATE peers SET wait = ?, due = ?, failed = ? WHERE address = ?", (wait, now + wait, int(failed), address))
+        return wait
 
     # ---- The queue (sections 3.4, 3.5 and 10) -------------------------------
     # An entry is told to its caller as (device, kind, hash, digest): all that

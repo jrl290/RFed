@@ -55,7 +55,7 @@ class Router(LXMF.LXMRouter):
             # fetched for itself) come without a stamp. They are LXMF's alone.
             return keep()
         try:
-            return self.rfed.take_in(lxmf_data, stamp_data, keep)
+            return self.rfed.take_in(lxmf_data, stamp_data, stamp_value, keep)
         except Full as full:
             if refuses:
                 raise       # on the device's link the request is answered `failed` (section 10)
@@ -73,7 +73,7 @@ class Propagation:
         self.store = store
         self.intake = threading.Lock()      # held while LXMF's list of stored messages is changed or read from here
         # Section 5.3: distros.py puts its `catch` here. Until then no address is a Distro Address.
-        self.catch = lambda message, stamp, hash: None
+        self.catch = lambda message, stamp, worth, hash: None
         # LXMF keeps everything of its own under `folder`/lxmf. Its settings
         # are those of the node's `[propagation]` section, each under the name
         # lxmd reads it by; one that is left out is left to LXMF (settings.py).
@@ -93,6 +93,13 @@ class Propagation:
         """Announce `lxmf.propagation` again, as LXMF's own daemon does at its announce interval."""
         self.router.announce_propagation_node()
 
+    def announced(self):
+        """(cost, flexibility, limit): what the node's `lxmf.propagation` announce says of a
+        propagation stamp's cost and its flexibility, and of the largest message, in kilobytes."""
+        said = umsgpack.unpackb(self.router.get_propagation_node_app_data())
+        # 5: [stamp cost, its flexibility, the peering cost]. 3: the limit for one message, in kilobytes.
+        return said[5][0], said[5][1], said[3]
+
     def asks(self):
         """(cost, limit): the least a propagation stamp may be worth here, and the largest message in bytes.
 
@@ -100,9 +107,8 @@ class Propagation:
         where a device learns them as any LXMF client does (section 3.2): the
         cost it asks less LXMF's flexibility, and its limit for one message.
         """
-        said = umsgpack.unpackb(self.router.get_propagation_node_app_data())
-        cost, flexibility = said[5][0], said[5][1]     # 5: [stamp cost, its flexibility, the peering cost]
-        return max(0, cost - flexibility), int(said[3] * 1000)     # 3: the limit for one message, in kilobytes
+        cost, flexibility, limit = self.announced()
+        return max(0, cost - flexibility), int(limit * 1000)
 
     # ---- The two requests on the device's link ---------------------------------
     # LXMF has no entry that takes an upload or a /get which arrived on another
@@ -176,9 +182,10 @@ class Propagation:
 
     # ---- What RFed does when LXMF takes in a message ----------------------------
 
-    def take_in(self, message, stamp, keep):
-        """LXMF has taken in a message, from a device or from a peer, and has checked its stamp.
-        `keep()` lets LXMF store it as usual, and says whether it was new to LXMF.
+    def take_in(self, message, stamp, worth, keep):
+        """LXMF has taken in a message, from a device or from a peer, and has checked its stamp:
+        `worth` is what LXMF found the stamp to be worth. `keep()` lets LXMF store the message as
+        usual, and says whether it was new to LXMF.
 
             1. The destination is a Distro Address registered here: RFed takes the
                message (section 5.3). LXMF does not keep it.
@@ -195,7 +202,7 @@ class Propagation:
         # takes it once, here. A Distro message's id is made from it (section 5.3),
         # and a wake names the message by it (section 6.3).
         hash = RNS.Identity.full_hash(message)
-        taken = self.catch(message, stamp, hash)            # 1
+        taken = self.catch(message, stamp, worth, hash)     # 1
         if taken is not None:
             return taken
         # One message can come in on two links at once. The lock lets LXMF

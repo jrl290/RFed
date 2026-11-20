@@ -12,10 +12,10 @@ under the Distro.
     5.5  /distro/sync: Distro Sync
 
 `message_id` is the one place where a Distro message's id is made. Node peer
-sync (section 9.3, stage 5) makes the same id with it. What the node stores
+sync (section 9.3, peers.py) makes the same id with it. What the node stores
 for a Distro message is the `items` table of store.py: the message without
-the mark and without the stamp, the stamp, whether it carries the mark (its
-kind), and when it arrived.
+the mark and without the stamp, the stamp and what it is worth, whether the
+message carries the mark (its kind), and when it arrived.
 
 A wake names a Distro message by `message_hash`, LXMF's transient id of it
 (section 6.3). It is taken when the message arrives and kept with each queue
@@ -188,9 +188,9 @@ class Distros:
 
     # ---- 5.3 Catching a message, and the Distro Fanout ------------------------
 
-    def catch(self, message, stamp, hash):
-        """LXMF has taken in `message` and checked its propagation stamp, and hands the two over apart.
-        `hash` is the message's `message_hash`.
+    def catch(self, message, stamp, worth, hash):
+        """LXMF has taken in `message` and checked its propagation stamp, and hands the two over apart,
+        with what LXMF found the stamp to be worth. `hash` is the message's `message_hash`.
 
         Returns None when the message's destination, its first 16 bytes, is
         not a Distro Address registered here: the message is LXMF's. Otherwise
@@ -205,7 +205,7 @@ class Distros:
                 return None
             if store.holds(item):
                 return False
-            store.put(item, MESSAGE, distro, message, stamp, hash, now)     # raises Full: the message is not taken
+            store.put(item, MESSAGE, distro, message, stamp, worth, hash, now)      # raises Full: the message is not taken
             pushes = self.fanout(store, distro, MESSAGE, item, hash, now)
         self.links.push(pushes, "/lxmf/delivery", message)
         return True
@@ -222,7 +222,7 @@ class Distros:
         Call it inside the transaction that stored the message, as Channel
         Fanout is called. `hash` is the message's `message_hash`. Returns the
         pushes to send with `Links.push`. A message that arrives from another
-        node is fanned out the same way (section 9.3, stage 5).
+        node is fanned out the same way (section 9.3, peers.py).
         """
         pushes = []
         for device in store.registered(distro):
@@ -263,18 +263,19 @@ class Distros:
         if len(message) + STAMP > limit:
             return refuse("too_large")
         # UNDOCUMENTED function `LXStamper.validate_pn_stamp`: LXMF documents no stamper calls. The standard names this one.
-        valid = LXStamper.validate_pn_stamp(data, cost)[0] is not None
+        # Its third answer is what the stamp is worth, and None for a stamp that does not pass.
+        worth = LXStamper.validate_pn_stamp(data, cost)[2]
         now = time.time()
         with self.store as store:
             store.expire(now, self.links.holds_link)
             if not store.is_registered(caller.device, distro):
                 return refuse("not_registered")
-            if not valid:
+            if worth is None:
                 return refuse("stamp_invalid")
             if store.holds(item):
                 return OK       # a message the node already holds is answered [true] and handed on to no one again
             try:
-                store.put(item, SYNC, distro, message, stamp, hash, now)
+                store.put(item, SYNC, distro, message, stamp, worth, hash, now)
             except Full as full:
                 RNS.log(f"A Distro Sync message was refused: {full}", RNS.LOG_WARNING)
                 return refuse("failed")

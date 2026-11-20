@@ -11,6 +11,8 @@ Read the modules in this order:
     propagation.py  section 8: the LXMF propagation node, and what RFed does with what it takes in
     distros.py      section 5: Distros
     wakes.py        section 6: relays, and the wake a device is sent when it holds no link
+    peers.py        section 9: node peer sync
+    old.py          section 11: what a node still does for old-version nodes
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

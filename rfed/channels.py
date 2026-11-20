@@ -11,10 +11,11 @@ under that hash and hands them to the devices subscribed to it.
 A post is hashed once, when it arrives (`post_hash`). Its stamp is weighed
 against that hash, its id is the hash's first 16 bytes, and a wake names the
 post by the whole of it (section 6.3). `post_id` is the one place where a
-post's id is made, and `stamp_value` and `stamp_passes` the one place where
-its stamp is weighed. Node peer sync (section 9.3, stage 5) makes the same id
-and checks the same stamp again with them, at the default tier's cost. What
-the node stores for a post is the `items` table of store.py.
+post's id is made, and `stamp_value` the one place where its stamp is
+weighed. Node peer sync (section 9.3, peers.py) makes the same id and weighs
+the same stamp again with them, at the default tier's cost. What the node
+stores for a post is the `items` table of store.py: the post, its stamp, and
+what the stamp is worth, which is what the node tells its peers (section 9.2).
 
 A device's tier (section 10) decides the cost and the flexibility its post is
 weighed at, and whether it may subscribe. The post of a VIP is stored with the
@@ -59,12 +60,12 @@ def stamp_value(hash, stamp):
     return LXStamper.stamp_value(workblock, stamp)
 
 
-def stamp_passes(hash, stamp, tier):
-    """valid when  value >= cost - flexibility,  the cost and the flexibility being those of `tier`.
+def least_worth(tier):
+    """The least a post's stamp may be worth in `tier`:  valid when  value >= cost - flexibility.
 
     A missing stamp is worth 0, so it passes only where the tier asks no more.
     """
-    return stamp_value(hash, stamp) >= tier.stamp_cost - tier.stamp_flexibility
+    return tier.stamp_cost - tier.stamp_flexibility
 
 
 class Channels:
@@ -114,7 +115,8 @@ class Channels:
         if len(post) > POST_BYTES:
             return refuse("too_large")
         hash = post_hash(channel, post)
-        if not stamp_passes(hash, stamp, self.settings.tier(caller.device)):
+        worth = stamp_value(hash, stamp)
+        if worth < least_worth(self.settings.tier(caller.device)):
             return refuse("stamp_invalid")
         item, now = post_id(hash), time.time()
         with self.store as store:
@@ -124,7 +126,7 @@ class Channels:
             if store.holds(item):
                 return OK       # a post the node already holds is answered [true] and is not fanned out again
             try:
-                store.put(item, POST, channel, post, stamp, hash, now)
+                store.put(item, POST, channel, post, stamp, worth, hash, now)
             except Full as full:
                 RNS.log(f"A post was refused: {full}", RNS.LOG_WARNING)
                 return refuse("failed")
@@ -147,7 +149,7 @@ class Channels:
         is stored is also noted for each of its subscribers, whatever happens
         to the node next. `hash` is the post's `post_hash`. Returns the pushes
         to send with `Links.push`. A post that arrives from another node is
-        fanned out the same way (section 9.3, stage 5).
+        fanned out the same way (section 9.3, peers.py).
         """
         pushes = []
         for device in store.subscribers(channel):
