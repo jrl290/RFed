@@ -731,6 +731,10 @@ Distros and relays, which the device registers here as it does at home,
 and what arrives for them, which the node syncs (§9) and stores as it does
 for its own devices.
 
+A silent registration takes every request an active one takes: the device
+registers, removes and pulls there as at its home node. Silence is only
+about what the node queues for the device and sends it.
+
 The app **activates** the backup registration with an active hello when it
 finds its home node down, and makes it silent again with a silent hello
 when the home node is back (§7.3). The state belongs to the device at that
