@@ -1649,6 +1649,10 @@ stage 2 adds six, and stages 3 and 4 add none. Stage 4 adds no call into RNS
 or LXMF at all: backup and the tiers are the node's own store and settings.
 Stage 5 adds one, `Link.teardown_reason`, which only words a log line, and
 uses four of the earlier ones in new places: the table names each place.
+The three changes at `161a818` add no call into RNS or LXMF, documented or
+not: the remembered ids are the node's own store, and the other two are a
+default and the data of a request the node already made. So the table below
+is as it was at stage 5.
 Hearing announces (`RNS.Transport.register_announce_handler` with
 `aspect_filter` and `receive_path_responses`), a link out with
 `Link.identify`, `RNS.Link` with its two callbacks, and `Link.request` with
@@ -1724,6 +1728,11 @@ not asked for. `tests/stock.py` reads `Resource.total_segments` and
 `rxb`, the bytes it has sent and received. The rig also reads the store of a
 stopped node with SQLite, and for the old-version node it starts the program
 RFed-rust built. Everything else the checks do is a documented call.
+
+The checks for the three changes at `161a818` use nothing further. One more
+check of the `forms` run has a scripted peer send an announce with
+`path_response` set, in place of waiting for Reticulum's answer to a path
+request (section 3, "The changes at `161a818`", point 3).
 
 ## 6. Where the standard could not be met as written, or had to be read one way
 
