@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Nothing here is built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 4 are built, with the parts of section 10 they use (`RFed-python/` in the workspace). The rest is not built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -12,8 +12,9 @@ RFed-rust's `SPEC.md` stay as the record of the old-version node. "Today"
 below means that node (RFed-rust main, e20c938).
 
 James decided the first draft's ten open points on 2026-11-19, and four
-more that came up afterwards. Appendix B records his answers, and the
-readings taken of the shorter ones.
+more that came up afterwards. Appendix B records his answers, the
+readings taken of the shorter ones, and what building the node has
+changed.
 
 | | Today | This standard |
 |---|---|---|
@@ -121,7 +122,11 @@ node's `rfed.link`.
    request as anonymous and never stays silent.
 3. A device that is answered `no_identity` closes the link. That attempt
    has failed.
-4. A node handles the packets of one link in the order they arrive.
+4. Reticulum takes in an identify before the request sent behind it, so
+   the hello finds the caller known. It hands each request to the node by
+   itself: two requests that are on their way together may be handled in
+   either order, each as a whole. A device that needs one handled before
+   the other waits for the first one's answer.
 5. Until its hello has been answered `true`, a device is refused everything
    else with `[false, "no_hello"]`, except `/forget`.
 
@@ -133,7 +138,8 @@ link alone: the link's id is part of what is signed, and the packet is
 encrypted with keys that only the two ends of this link hold. So a request
 on an identified link comes from the device that proved itself on it. A
 node takes the caller from nothing else: no payload names the caller, and
-every new link starts with none.
+every new link starts with none. A link has one caller, the first identity
+proven on it: a later identify on that link changes nothing.
 
 The link's identity serves every request: no payload carries the caller's
 key or a signature by it. The one signature left proves a second key
@@ -242,7 +248,8 @@ The device's `[true]` is the proof of delivery. Anything else (`[false,
 ...]`, no answer within Reticulum's own request timeout, the link closing
 first) means the item was not delivered, and the node goes on as if the
 device held no link (§4.3, §5.3, §8). A push is never sent a second time
-on the link.
+on the link. Two pushes may reach a device in either order, since
+Reticulum hands each request over by itself (§3.1).
 
 An item can reach a device twice: pushed and then pulled, or from its home
 node and from its backup node. A device knows an item by its hash, the one
@@ -252,8 +259,10 @@ a wake names (§6.3).
 
 What could not be delivered live waits in the node's queue under the device
 (§10). `/channel/pull` and `/distro/pull` take it, oldest first, in pages
-of at most 25 items (§10) and 1,048,511 bytes. `more` is true when something is
-left for the same pull.
+of at most 25 items (§10) and 1,048,511 bytes, the items counted as
+msgpack packs them. An item that does not fit ends the page, and one
+larger than a page goes alone. `more` is true when something is left for
+the same pull.
 
 A page that holds anything is sent as a Reticulum Resource whatever its
 size, and the node takes those items off the queue when the Resource is
@@ -326,7 +335,8 @@ the cost may have changed.
 The node stores an accepted post with its stamp, answers `[true]`, and
 fans it out. The post's id is the first 16 bytes of SHA-256(material), so
 it is the same at every node. A post the node already holds is answered
-`[true]` and is not fanned out again.
+`[true]` and is not fanned out again, and the node keeps the stamp it
+stored first.
 
 The stamp stays with the post because every node the post reaches checks
 it again, at the cost that node announces (§9.3). A post stamped for less
@@ -906,7 +916,9 @@ messages.
 | LXMF message | as LXMF | as LXMF |
 
 A hello is the one thing that renews a device's registrations, and it
-renews all of them at that node.
+renews all of them at that node. Holding a link renews nothing: a device
+that keeps one link for weeks says hello on it again before the 30 days
+are over.
 
 ### Limits
 
@@ -929,7 +941,7 @@ renews all of them at that node.
 |---|---|---|
 | `name` | `rfed` | the display name in the announce |
 | `announce_interval_minutes`, `announce_at_start` | 360, yes | when the link address is announced |
-| `limit_mb` | 2000 | storage for posts and Distro messages |
+| `limit_mb` | 2000 | storage for posts and Distro messages. An item the store drops while it still waits in the queue is kept for the queue, outside this limit (§3.5) |
 | `channel_transfer_limit_mb`, `channel_sync_limit_mb` | 100, 1000 | the two sync limits |
 | `static_peers`, `from_static_only` | none, no | the listed peers, and whether only they are peers |
 | `backup` | yes | whether the node takes backup registrations |
@@ -1164,9 +1176,9 @@ are those of the first draft's questions; 11 to 14 came up afterwards.
    proven though". §3.1 says what proves it. The old race between the
    identify and the first request is gone, not hidden: there is one
    identify for a connection, the first answer is the acknowledgement the
-   identify lacks, a node handles one link's packets in order, and an
-   unknown caller is refused aloud. A lost identify costs one attempt and
-   cannot give a wrong result.
+   identify lacks, Reticulum takes the identify in before the request
+   behind it, and an unknown caller is refused aloud. A lost identify
+   costs one attempt and cannot give a wrong result.
 5. **Who hosts a wake address.** "Only low data rate connections. Low data
    rate is determined by response time from RFed at start", and then
    "agree about having a radio is enough". §6.5.
@@ -1351,3 +1363,28 @@ otherwise.
   node, which wakes for it as it does today (§11). Every new-version node
   that gets a marked message wakes for it only at the bounds, as the node
   it was handed in to does (§5.5).
+
+**What building the node has changed.** The node of §2 to §4 was built
+first, on 2026-11-19, on Reticulum 1.5.2 and LXMF 1.1.1 as published
+(`RFed-python/` in the workspace; its `REPORT.md` is the record). These
+were written in from it. Each reading is the writer's until James says
+otherwise.
+
+- Rule 4 of §3.1 said that a node handles one link's packets in the order
+  they arrive. Reticulum hands each request to a node by itself, so no
+  node can keep the order of two requests. The rule now says what does
+  hold, and §3.4 says the same of pushes.
+- Where the standard was silent, the build's reading is now the
+  standard's: a link has one caller (§3.1, which is also what Reticulum
+  1.5.2 does); how a page counts its bytes, and that an item larger than
+  a page goes alone (§3.5); a post handed in again keeps the stamp stored
+  first, as LXMF does not take again a message it holds (§4.2); holding a
+  link renews nothing (§10); what the queue keeps is outside the storage
+  limit (§10).
+- Two things the standard asks are met on Reticulum 1.5.2 only through
+  parts its documentation does not describe: learning that a push got no
+  answer (§3.4), and sending a small page as a Resource (§3.5). A later
+  release could close either.
+- Left as it is: a node takes in a request of any size before it refuses
+  it. Reticulum can cap the size, but a request over the cap then fails at
+  the device with no reason given. LXMF sets no cap either.
