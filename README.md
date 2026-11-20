@@ -20,12 +20,25 @@ It was built in five stages, and all five are here:
 - **Stage 5:** node peer sync (section 9) and old-version nodes (section 11).
   A node runs a round with each of its peers every 10 seconds: it asks what
   the peer stores, and fetches what its own devices are here for and it does
-  not hold. Its peers are the nodes its settings list and the nodes whose
+  not remember. Its peers are the nodes its settings list and the nodes whose
   announce it has heard. For old-version nodes it also holds the address
   `rfed.node`, answers their two sync requests there, and syncs with the
   ones its settings list.
 
-All five come with the limits, lifetimes and settings of section 10. That is
+After stage 5 the node took three changes from the standard at `161a818`:
+
+- **No stamp is asked until the operator sets a cost.** `stamp_cost` is 0 by
+  default in both tiers.
+- **The node remembers the id of every item it has stored** for 180 days
+  after the item arrived, also once the item itself is gone. An item whose id
+  it remembers is not stored and not fanned out again, whichever way it
+  comes: a device that hands it in is answered `[true]`, and it is wanted
+  from no peer. So an item a node has dropped does not come back from a peer
+  that still holds it.
+- **Nothing is sent with an offer.** The data of the node's own `/node/offer`
+  and `/rfed/offer` is the empty list.
+
+All of it comes with the limits, lifetimes and settings of section 10. That is
 everything the standard asks of a node. A push bridge (section 6.4) is
 another program and is not here: a node only sends it packets. The apps are
 not here either. `REPORT.md` says what is built, how it was checked, what is
@@ -42,7 +55,7 @@ Each part of the standard is in one place, and each rule names its section.
 | File | What it holds |
 |---|---|
 | `rfed/settings.py` | Section 10: the settings, the tiers, the fixed limits and lifetimes |
-| `rfed/store.py` | What a node keeps (one SQLite file), and every statement that touches it |
+| `rfed/store.py` | What a node keeps (one SQLite file), the ids it remembers among it, and every statement that touches it |
 | `rfed/node.py` | Section 2: the node, its address and its announce |
 | `rfed/link.py` | Section 3: the link, the hello, requests, live delivery, pulling, forget me. Section 7: the active and the silent registration |
 | `rfed/channels.py` | Section 4: subscribing, posting and its stamp, Channel Fanout, pulling |
@@ -83,7 +96,7 @@ left out; these are the defaults:
     from_static_only = no
 
     [policy.default]
-    stamp_cost = 16
+    stamp_cost = 0
     stamp_flexibility = 3
     deferred_queue_limit = 256
     deferred_pull_batch_limit = 25
@@ -91,7 +104,7 @@ left out; these are the defaults:
     allow_notify_registration = yes
 
     [policy.vip]
-    stamp_cost = 8
+    stamp_cost = 0
     stamp_flexibility = 2
     deferred_queue_limit = 1024
     deferred_pull_batch_limit = 25
@@ -101,9 +114,16 @@ left out; these are the defaults:
     [vip]
     subscribers =
 
+`stamp_cost = 0` asks no stamp, and it is the default of both tiers: no post
+needs a stamp until the node's operator sets a cost. The node then announces
+no cost (nil), takes a post with no stamp from a device and from a peer, and
+wants a post from a peer whatever its stamp is worth. LXMF's own cost for a
+Distro message is LXMF's, and is not touched by this.
+
 `[vip] subscribers` lists the Device Addresses of the VIP devices, each 32 hex
 digits, with commas between them. A setting left out of `[policy.vip]` has the
-VIP tier's own default above, whatever `[policy.default]` says. With
+VIP tier's own default above, whatever `[policy.default]` says. So an operator
+who sets a cost for the default tier alone asks the VIP devices none. With
 `backup = no` the node announces that it takes no backup registrations and
 refuses a silent hello.
 
@@ -157,10 +177,10 @@ real old-version node, the program RFed-rust builds, with its own data folder
 under the run's folder and interfaces on 127.0.0.1 alone; where it is not
 built, that run's first check fails and the rest of the run is left out.
 
-    python tests/run.py          # every check, about twelve minutes
+    python tests/run.py          # every check, about fourteen minutes
     python tests/run.py --only main small
     python tests/stock.py        # the stock RNS behaviour the node leans on
-    python tests/measure.py      # not a check: what a round of node peer sync costs at 1,000 to 100,000 stored items
+    python tests/measure.py      # not a check: what a round of node peer sync costs at 1,000 to 100,000 stored items, and at 600,000 remembered ids
 
 All of them start Reticulum instances that reach only 127.0.0.1, and stop
 every one of them when they end. In this workspace they are run on the M5,
