@@ -17,6 +17,11 @@ encrypts a packet to a single destination, what it does with a packet it has
 no path for, and how a path and a key are asked of the network. There the near
 end hosts the wake addresses and a push bridge's address, and the far end
 sends what a node would send. A check that fails there names rfed/wakes.py.
+
+The part after it tries what node peer sync leans on (section 9): an answer of
+megabytes sent as a Resource, what the asking end is told when such an answer
+fails on a link that stays up, and how a link to a host that no longer answers
+ends. A check that fails there names rfed/peers.py.
 """
 
 import argparse
@@ -78,12 +83,26 @@ def far_main(args):
             events.emit("page_waiting", gate=data["gate"])
             gate.wait()
         started = time.time()
+        items, digest, withdraw_at = (data or {}).get("items", []), None, (data or {}).get("withdraw_at")
+        if data and data.get("make"):       # one item of that many bytes, made here
+            items = [os.urandom(data["make"])]
+            digest = RNS.Identity.full_hash(items[0])
+        withdrawn = threading.Event()
 
         def concluded(resource):
+            # `total_segments`: an attribute RNS does not document; how many Resources the answer was split into.
             events.emit("page_concluded", status=resource.status, complete=resource.status == RNS.Resource.COMPLETE,
-                        seconds=time.time() - started, tag=(data or {}).get("tag"))
-        packed = umsgpack.packb([request_id, [True, (data or {}).get("items", []), False]])
-        RNS.Resource(packed, links[link_id], callback=concluded, request_id=request_id, is_response=True, auto_compress=False)
+                        seconds=time.time() - started, tag=(data or {}).get("tag"), segments=resource.total_segments,
+                        digest=digest)
+
+        def progress(resource):
+            # An answer that fails part way: the far end withdraws its own Resource once that share of it has left.
+            if resource.get_progress() >= withdraw_at and not withdrawn.is_set():
+                withdrawn.set()
+                threading.Thread(target=resource.cancel, daemon=True).start()
+        packed = umsgpack.packb([request_id, [True, items, False]])
+        RNS.Resource(packed, links[link_id], callback=concluded, progress_callback=progress if withdraw_at is not None else None,
+                     request_id=request_id, is_response=True, auto_compress=False)
         return None
 
     for path, generator in (("/who", who), ("/echo", echo), ("/silent", silent), ("/order", in_order), ("/page", page)):
@@ -165,10 +184,22 @@ def far_main(args):
     def limits():
         return {"encrypted_mdu": RNS.Packet.ENCRYPTED_MDU, "mtu": RNS.Reticulum.MTU}
 
+    # ---- a host that stops answering (section 9.1: a peer that has stopped)
+    gone = RNS.Destination(RNS.Identity(), RNS.Destination.IN, RNS.Destination.SINGLE, APP, "gone")
+
+    def announce_gone():
+        gone.announce()
+        return gone.hash
+
+    def stop_answering():
+        gone.accepts_links(False)       # a link request for it is left unanswered from now on
+        return True
+
     events.emit("ready", destination=destination.hash)
     harness.serve_commands(events, {"push": push, "teardown": teardown, "take_order": take_order,
                                     "open_gate": open_gate, "announce": announce, "path": path,
-                                    "ask_path": ask_path, "packet": packet, "seal": seal, "limits": limits})
+                                    "ask_path": ask_path, "packet": packet, "seal": seal, "limits": limits,
+                                    "announce_gone": announce_gone, "stop_answering": stop_answering})
     os._exit(0)
 
 
@@ -205,7 +236,7 @@ class Near:
         def failed(receipt):
             result.update(failed=True, seconds=time.time() - result["sent_at"])
             done.set()
-        self.link.request(path, data, response_callback=answered, failed_callback=failed)
+        result["receipt"] = self.link.request(path, data, response_callback=answered, failed_callback=failed)
         return done, result
 
     def ask(self, path, data=None, bound=NETWORK_BOUND):
@@ -455,6 +486,96 @@ def body(args):
                             f"packet, which may carry {limits['encrypted_mdu']}",
                      sent["sent"] and bytes.fromhex(sent["to"]) == bridge_at.hash and arrives(bridge_got) == through
                      and len(through) <= limits["encrypted_mdu"], sent)
+
+        # ---- 3.4: an answer that comes back before Link.request has returned
+        # Link.request sends the request and notes it as pending afterwards. An answer that is
+        # back before that finds no pending request, and RNS drops it without a word. On an
+        # idle program the sending thread is always quicker than the answer. Where another
+        # thread is at work, the sending thread and the thread that reads the answer both wait
+        # for it, and either may go first.
+        def burst(busy, count=200):
+            near = Near(RNS, far_hash)
+            stop = threading.Event()
+
+            def work():
+                while not stop.is_set():
+                    sum(range(2000))
+            if busy:
+                threading.Thread(target=work, daemon=True).start()
+            sent = []
+            for n in range(count):
+                sent.append(near.send("/echo", n))
+                time.sleep(0.02)
+            time.sleep(1.0)
+            stop.set()
+            lost = sum(1 for done, _ in sent if not done.is_set())
+            near.link.teardown()
+            return lost
+        idle, at_work = burst(False), burst(True)
+        checks.check("3.4", "200 requests on a link with no delay, each answered at once, from a program that does nothing else: "
+                            "every one is answered", idle == 0, f"{idle} of 200 had no answer")
+        checks.note("3.4", "the same, while another thread of the sending program is at work",
+                    f"{at_work} of 200 had no answer a second later: RNS drops an answer that is back before Link.request has "
+                    f"noted the request. A device is never that near; a scripted one in the rig is, so it waits 50 ms before it "
+                    f"answers a push")
+
+        # ---- 9.2: an answer of megabytes
+        # A node answers /node/offer and /node/get with a Resource it makes from bytes (rfed/peers.py, `send`).
+        # (On a TCP interface RNS 1.5.2 gives a link packets of up to 262 kB, so megabytes move in a few packets here.)
+        near = Near(RNS, far_hash)
+        size = 3_000_000
+        result = near.ask("/page", {"make": size, "tag": "3 MB"}, bound=60.0)
+        ev = far.wait_event("page_concluded", 60.0, tag="3 MB")
+        answer = result.get("answer")
+        whole = (type(answer) is list and len(answer) == 3 and type(answer[1]) is list and len(answer[1]) == 1
+                 and len(answer[1][0]) == size and RNS.Identity.full_hash(answer[1][0]).hex() == ev["digest"])
+        checks.check("9.2", "an answer of 3 MB, made from bytes and sent as a Resource, reaches the asking end whole. RNS writes "
+                            "bytes of a megabyte or more to a file of its own and sends them as segments of a megabyte, one "
+                            "Resource after another on the link (three here); the answering end is told once, after the last, and "
+                            "so is the asking end",
+                     whole and ev["complete"] and ev["segments"] == 3,
+                     f"{result.get('seconds', 0):.2f} s for 3 MB over 127.0.0.1; {ev['segments']} segment(s)")
+
+        # ---- 9.1: an answer that fails on a link that stays up
+        done, result = near.send("/page", {"make": size, "tag": "withdrawn", "withdraw_at": 0.1})
+        ev = far.wait_event("page_concluded", 60.0, tag="withdrawn")
+        waited = 15.0       # longer than the request's own timeout, about 11 s
+        told = done.wait(waited)
+        status = result["receipt"].get_status()
+        checks.check("9.1", "an answer whose Resource fails after it has begun to arrive, on a link that stays up (the answering "
+                            f"end withdraws it part way): in the {waited:g} seconds the check waits, longer than the request's own "
+                            "timeout, the asking program is told nothing, neither the answer nor a failure. Its request stays at "
+                            "\"receiving\", and its link stays up. So a node closes the link when an answer of its own does not "
+                            "arrive, and the closed link is what ends the asking node's round",
+                     not ev["complete"] and not told and status == RNS.RequestReceipt.RECEIVING and near.link.status == RNS.Link.ACTIVE,
+                     f"the far end's Resource: status {ev['status']} after {ev['seconds']:.1f} s; the near end: "
+                     f"{'told' if told else 'not told'}, request status {status}, link status {near.link.status}")
+        near.link.teardown()
+
+        # ---- 9.1: a link to a host that no longer answers
+        heard_gone = threading.Event()
+
+        class HeardGone:
+            aspect_filter = f"{APP}.gone"
+
+            def received_announce(self, destination_hash, announced_identity, app_data):
+                heard_gone.set()
+        RNS.Transport.register_announce_handler(HeardGone())
+        gone_hash = bytes.fromhex(far.request("announce_gone"))
+        if not heard_gone.wait(NETWORK_BOUND):
+            raise TestFailure("the announce of the host that is to stop answering was not heard within 5 s")
+        far.request("stop_answering")
+        ended, started = threading.Event(), time.time()
+        link = RNS.Link(RNS.Destination(RNS.Identity.recall(gone_hash), RNS.Destination.OUT, RNS.Destination.SINGLE, APP, "gone"),
+                        established_callback=lambda l: ended.set(), closed_callback=lambda l: ended.set())
+        reported = ended.wait(30.0)
+        took = time.time() - started
+        # `teardown_reason`: an attribute RNS does not document, and the one place it says why a link closed.
+        checks.check("9.1", "a link to an address Reticulum knows a path to, whose host no longer answers: the link does not come "
+                            "up, and Reticulum itself reports it closed, as timed out. That report is what ends a node's round "
+                            "with a peer that has stopped; the node runs no timer of its own for it",
+                     reported and link.status == RNS.Link.CLOSED and link.teardown_reason == RNS.Link.TIMEOUT,
+                     f"reported closed after {took:.1f} s; status {link.status}, reason {getattr(link, 'teardown_reason', None)}")
     return run_body
 
 

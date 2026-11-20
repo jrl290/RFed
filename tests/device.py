@@ -5,8 +5,17 @@ device lives in it: a device is an identity, and each link it opens to the
 node is a `Session`. The node under test is the real program, `python -m
 rfed`, started as a child process with a Reticulum instance of its own; the
 two are joined by one TCP connection on 127.0.0.1. A run may start more than
-one node (a home node and a backup node, section 7): each is joined to the rig
-alone, and the rig runs no transport, so no node hears another.
+one node (a home node and a backup node, section 7): each is joined to the
+rig, and the rig runs no transport, so no node hears another through it. Nodes
+that are to be peers (section 9) are joined to each other besides, by a
+connection of their own: `listens` and `joins` of `Node`. No node runs
+transport either, so in a chain of three the first and the last never hear
+each other.
+
+A `ScriptedNode` is as much of a node as node peer sync sees of one, in the
+rig's own Reticulum: it announces a link address, answers the two requests
+with whatever the script says, and calls the node under test as a peer would.
+With `old` it stands in for an old-version node, at `rfed.node` (section 11).
 
 A device here does what RFed.md asks of a device, with stock RNS calls only:
 it opens a link to the node's `rfed.link`, identifies, sends requests, and
@@ -47,6 +56,11 @@ import harness
 from harness import NETWORK_BOUND, START_BOUND, TestFailure
 
 QUIET = 0.5     # how long a check waits to see that nothing arrives
+# How far away a scripted device or node is: it takes in what the node sends it this much later
+# than Reticulum hands it over. Stock RNS drops an answer that is back before the sender has
+# noted its request (Link.request sends first; tests/stock.py shows it), which only something
+# with no distance at all can bring about. Nothing real is that near.
+DISTANCE = 0.05
 
 
 class Rig:
@@ -128,14 +142,32 @@ class Rig:
         self.pace()
         destination.announce()
 
+    def finds(self, address, what):
+        """Let the rig's own Reticulum learn the way to an address: it asks the network for the path,
+        and waits for the answer. (Reticulum takes in the announce of an address it has asked for,
+        whatever else arrives on the interface at that moment.)"""
+        if not RNS.Transport.has_path(address):
+            RNS.Transport.request_path(address)
+        ends = time.time() + NETWORK_BOUND
+        while not RNS.Transport.has_path(address) and time.time() < ends:
+            time.sleep(0.05)
+        if not RNS.Transport.has_path(address):
+            raise TestFailure(f"no path to {what} was learnt within 5 s")
+        return RNS.Identity.recall(address)
+
 
 class Node:
     """The node under test: the real program, in a folder of its own."""
 
-    def __init__(self, rig, name, settings=None, outside=False, loglevel=None):
+    def __init__(self, rig, name, settings=None, outside=False, loglevel=None, listens=None, joins=()):
+        """`listens` is a number, 0 or more: the node then listens for other nodes, each of which
+        joins it by naming it in its own `joins`. Start a node before the ones that join it."""
         self.rig = rig
         self.name = name
         self.outside = rig.port + 1 if outside else None    # where an Outsider joins the node
+        self.listens = rig.port + 3 + listens if listens is not None else None      # where other nodes join it
+        if self.listens:
+            harness.check_ports_free([self.listens])
         self.folder = os.path.join(rig.log.rundir, name)
         self.rnsconfig = os.path.join(self.folder, "rns")
         self.proc = None
@@ -143,12 +175,26 @@ class Node:
         self.hash = None
         self.starts = 0
         self.lines = []                     # everything the program has written, over all its starts
+        self.times = []                     # when each of those lines was read
         self.wrote = threading.Condition()
         os.makedirs(self.folder)
-        harness.write_rns_config(self.rnsconfig, servers=[("outside", self.outside)] if outside else [],
-                                 clients=[("to_devices", rig.port)], loglevel=loglevel or rig.node_loglevel)
+        harness.write_rns_config(self.rnsconfig,
+                                 servers=([("outside", self.outside)] if outside else [])
+                                 + ([("nodes", self.listens)] if self.listens else []),
+                                 clients=[("to_devices", rig.port)] + [(f"to_{node.name}", node.listens) for node in joins],
+                                 loglevel=loglevel or rig.node_loglevel)
         if settings is not None:            # with none, the node has no settings file and runs on its defaults
             self.write_settings(settings)
+
+    def make_identity(self):
+        """Give the node its identity before its first start, as an operator can who copies one in:
+        the node's address is then known before the node runs, so that another node's settings can
+        list it. (Left alone, the node makes its identity at its first start.)"""
+        identity = RNS.Identity()
+        identity.to_file(os.path.join(self.folder, "identity"))
+        self.hash = RNS.Destination.hash(identity, "rfed", "link")
+        self.old = RNS.Destination.hash(identity, "rfed", "node")
+        return self
 
     def write_settings(self, settings):
         """Write the node's settings file. The program reads it at its start."""
@@ -176,13 +222,34 @@ class Node:
         self.reader = threading.Thread(target=self._read, args=(self.proc, os.path.join(self.folder, f"output-{self.starts}.log")),
                                        daemon=True)
         self.reader.start()
-        self.wait_log("is up", START_BOUND, mark)
+        # The node names its own address as it comes up: "RFed node <address> is up".
+        up = self.wait_log("is up", START_BOUND, mark)
         self.up_at = time.time()
+        self.hash = bytes.fromhex(up.split("RFed node <")[1].split(">")[0])
         if announces:
-            # At its first start the node's address is not known yet: it is the next one announced.
-            # A run with two nodes starts them one after the other.
-            self.hash = self.rig.wait_announce(before, NETWORK_BOUND, f"{self.name}'s announce at its start", of=self.hash)[1]
+            heard = self.rig.wait_announce(before, NETWORK_BOUND, f"{self.name}'s announce at its start", of=self.hash)
+            self.old = RNS.Destination.hash(heard[2], "rfed", "node")       # its old address, `rfed.node` (section 11)
         return before
+
+    def _round_lines(self, peer, mark, old):
+        about = f"A round with {'old-version node' if old else 'peer'} {RNS.prettyhexrep(peer)} "
+        return [line for line in self.lines[mark:] if about + "worked: " in line or about + "failed: " in line]
+
+    def round_lines(self, peer, mark=0, old=False):
+        """The lines the node has written, from line `mark` on, about the rounds with one peer that are over."""
+        with self.wrote:
+            return self._round_lines(peer, mark, old)
+
+    def wait_rounds(self, peer, count, mark=0, bound=NETWORK_BOUND, old=False):
+        """The same, once there are `count` of them. `bound` is given by the wait the standard sets
+        between two rounds (section 9.1), which the check names."""
+        with self.wrote:
+            self.wrote.wait_for(lambda: len(self._round_lines(peer, mark, old)) >= count, bound)
+            lines = self._round_lines(peer, mark, old)
+        if len(lines) < count:
+            raise TestFailure(f"{self.name}: {len(lines)} round(s) with {RNS.prettyhexrep(peer)} were over within {bound:.1f} s, "
+                              f"{count} were expected: {[line.strip()[-120:] for line in lines]}")
+        return lines
 
     def _read(self, proc, path):
         with open(path, "w", encoding="utf-8") as out:
@@ -191,6 +258,7 @@ class Node:
                 out.flush()
                 with self.wrote:
                     self.lines.append(line)
+                    self.times.append(time.time())
                     self.wrote.notify_all()
         proc.wait()
         with self.wrote:
@@ -214,6 +282,11 @@ class Node:
     def log_lines(self, text, mark=0):
         with self.wrote:
             return [line for line in self.lines[mark:] if text in line]
+
+    def when(self, text, mark=0):
+        """When the program wrote each line that holds `text`, from line `mark` on."""
+        with self.wrote:
+            return [at for line, at in zip(self.lines[mark:], self.times[mark:]) if text in line]
 
     def wait_lines(self, text, count, mark=0, bound=NETWORK_BOUND):
         """The lines the program has written, from line `mark` on, that hold `text`, once there are
@@ -255,13 +328,16 @@ class Node:
             raise TestFailure("the node's store is looked at only while the node is stopped")
         return sqlite3.connect(os.path.join(self.folder, "rfed.db"))
 
-    def age(self, seconds):
-        """Make everything the node keeps `seconds` older."""
+    def age(self, seconds, only=None):
+        """Make everything the node keeps `seconds` older; with `only`, what one table keeps."""
         db = self._db()
         with db:
-            db.execute("UPDATE devices SET hello = hello - ?", (seconds,))
-            db.execute("UPDATE items SET arrived = arrived - ?", (seconds,))
-            db.execute("UPDATE queue SET arrived = arrived - ?", (seconds,))
+            for table, sql in (("devices", "UPDATE devices SET hello = hello - ?"),
+                               ("items", "UPDATE items SET arrived = arrived - ?"),
+                               ("queue", "UPDATE queue SET arrived = arrived - ?"),
+                               ("peers", "UPDATE peers SET heard = heard - ?1, due = due - ?1")):
+                if only in (None, table):
+                    db.execute(sql, (seconds,))
         db.close()
 
     def rows(self, sql, args=()):
@@ -452,24 +528,30 @@ class Pending:
         if self.failed:
             raise TestFailure(f"{name}: {self.path} failed after {self.seconds:.1f} s")
         self.session.slowest = max(self.session.slowest, self.seconds)
-        self.session.rig.answers.append((self.path, self.answer))
+        if self.session.of_device:
+            self.session.rig.answers.append((self.path, self.answer))
         return self.answer
 
 
 class Session:
-    """One link from a device to the node's `rfed.link` (section 3.1)."""
+    """One link from a device to the node's `rfed.link` (section 3.1). With `old`, one from a
+    caller to the node's old address, `rfed.node` (section 11)."""
 
-    def __init__(self, device, node, identify=True):
+    def __init__(self, device, node, identify=True, old=False):
         self.device = device
+        self.of_device = type(device) is Device     # what a node answers another node has other forms (section 9.2)
         self.rig = node.rig
-        self.pushes = []                # [path, data] of every push the node sent on this link
+        self.pushes = []                # [path, data] of every push the node sent on this link, in the order they arrived
+        self.arrived = 0                # how many pushes Reticulum has handed over
+        self.leaving = 0.0              # until when the answer to a push may still be on its way out
         self.pushed = threading.Condition()
         self.answer = [True]            # what the device answers a push; None: it stays silent
         self.hold = None                # an Event: while it is not set, the device leaves each push unanswered
         self.slowest = 0.0              # the longest any request on this link waited for its answer
         self.up = threading.Event()
         self.closed = threading.Event()
-        destination = RNS.Destination(RNS.Identity.recall(node.hash), RNS.Destination.OUT, RNS.Destination.SINGLE, "rfed", "link")
+        destination = RNS.Destination(RNS.Identity.recall(node.hash), RNS.Destination.OUT, RNS.Destination.SINGLE,
+                                      "rfed", "node" if old else "link")
         # The node's two pushes are requests on the device's link (section 3.3).
         for path in ("/channel/delivery", "/lxmf/delivery"):
             destination.register_request_handler(path, self._pushed, allow=RNS.Destination.ALLOW_ALL)
@@ -482,13 +564,20 @@ class Session:
 
     def _pushed(self, path, data, request_id, link_id, remote_identity, requested_at):
         with self.pushed:
+            turn, self.arrived = self.arrived, self.arrived + 1
+        time.sleep(DISTANCE)
+        hold = self.hold
+        with self.pushed:
+            self.pushed.wait_for(lambda: len(self.pushes) == turn, NETWORK_BOUND)       # each in its turn
             self.pushes.append([path, data])
+            if hold is None:
+                self.leaving = time.time() + DISTANCE
             self.pushed.notify_all()
         # Stock RNS hands each request to a thread of its own, so a push that is held back holds
         # back nothing else on the link. The answer is the one set when the hold ends.
-        hold = self.hold
         if hold is not None:
             hold.wait(NETWORK_BOUND)
+            self.leaving = time.time() + DISTANCE
         return self.answer
 
     def send(self, path, data=None, on_resource=None):
@@ -530,14 +619,18 @@ class Session:
             return list(self.pushes)
 
     def quiet(self, count, within=QUIET):
-        """True when no push beyond the first `count` arrives within `within` seconds."""
+        """True when no push beyond the first `count` arrives within `within` seconds. (A push that
+        Reticulum has handed over by then is seen: the device takes it in `DISTANCE` later.)"""
         with self.pushed:
-            return not self.pushed.wait_for(lambda: len(self.pushes) > count, within)
+            return not self.pushed.wait_for(lambda: len(self.pushes) > count, within + 2 * DISTANCE)
 
     def wait_closed(self, bound=NETWORK_BOUND):
         return self.closed.wait(bound)
 
     def close(self):
+        """Close the link. A device answers a push it has taken in before it closes its link: the
+        answer Reticulum is about to send for it leaves first."""
+        time.sleep(max(0.0, self.leaving - time.time()))
         self.link.teardown()
 
 
@@ -575,6 +668,17 @@ def unpack(app_data):
 def post_hash(channel, post):
     """The hash a wake names a post by (section 6.3): SHA-256(channel | post), worked out as a device would."""
     return RNS.Identity.full_hash(channel + post)
+
+
+def post_id(channel, post):
+    """The id a node knows a post by (section 9.3): the first 16 bytes of SHA-256(channel | post)."""
+    return RNS.Identity.full_hash(channel + post)[:16]
+
+
+def message_id(message, marked=False):
+    """The id a node knows a Distro message by (section 9.3): the first 16 bytes of SHA-256(item),
+    where the item of a Distro Sync message is the mark and the message together."""
+    return RNS.Identity.full_hash((MARK if marked else b"") + message)[:16]
 
 
 def wake_id(wake_address, message):
@@ -641,6 +745,316 @@ def synced(message, stamp):
 def transient_id(message):
     """LXMF's id of a message: SHA-256 of the message without its propagation stamp."""
     return RNS.Identity.full_hash(message)
+
+
+# ---- a scripted node (sections 9 and 11) -----------------------------------------
+
+def record(hash, stamp, item):
+    """One item as /node/get lays it out (section 9.2):
+    hash (16) | stamp length (1 byte) | stamp | item length (4 bytes, big-endian) | item"""
+    stamp = stamp or b""
+    return hash + bytes([len(stamp)]) + stamp + len(item).to_bytes(4, "big") + item
+
+
+def records(answer):
+    """The items of a /node/get answer, each as [hash, stamp or None, item]. It must hold whole items and nothing else."""
+    found, at = [], 0
+    while at < len(answer):
+        hash, size = answer[at:at + 16], answer[at + 16]
+        stamp = answer[at + 17:at + 17 + size]
+        at += 17 + size
+        length = int.from_bytes(answer[at:at + 4], "big")
+        found.append([hash, stamp or None, answer[at + 4:at + 4 + length]])
+        at += 4 + length
+        if at > len(answer) or len(hash) != 16 or len(stamp) != size:
+            raise TestFailure(f"a /node/get answer of {len(answer)} bytes ends in the middle of an item")
+    return found
+
+
+def old_record(hash, id, item):
+    """One item as an old-version node's /rfed/get lays it out (section 11): hash (16) | id (16) | length (4) | item"""
+    return hash + id + len(item).to_bytes(4, "big") + item
+
+
+def old_records(answer):
+    """The items of a /rfed/get answer, each as [hash, id, item]."""
+    found, at = [], 0
+    while at < len(answer):
+        length = int.from_bytes(answer[at + 32:at + 36], "big")
+        found.append([answer[at:at + 16], answer[at + 16:at + 32], answer[at + 36:at + 36 + length]])
+        at += 36 + length
+        if at > len(answer):
+            raise TestFailure(f"a /rfed/get answer of {len(answer)} bytes ends in the middle of an item")
+    return found
+
+
+def is_integers(value, length=None):
+    """Whether a value Reticulum unpacked was written as a msgpack array of integers 0 to 255, and not as `bin`."""
+    return (type(value) is list and all(type(part) is int and 0 <= part <= 255 for part in value)
+            and (length is None or len(value) == length))
+
+
+class ScriptedNode:
+    """As much of a node as node peer sync sees of one, in the rig's own Reticulum (section 9).
+
+    It hosts a link address and answers /node/offer and /node/get there with
+    what the script has put into `offer` and `items`: a value, a function of
+    the request's data, or None to leave the request unanswered. Everything
+    asked of it is kept in `asked`, with the link address of the identity the
+    caller showed. `link` opens a link to the node under test, as a peer's.
+
+    With `old` it stands in for an old-version node (section 11): it hosts
+    `rfed.node`, answers /rfed/offer and /rfed/get, and what it is asked and
+    what it answers are in the old forms.
+    """
+
+    def __init__(self, rig, name, old=False):
+        self.rig = rig
+        self.name = name
+        self.old = old
+        self.identity = RNS.Identity()
+        self.destination = RNS.Destination(self.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "rfed", "node" if old else "link")
+        self.address = self.destination.hash
+        # What Reticulum itself says for the address when it answers a path request.
+        self.destination.set_default_app_data(umsgpack.packb([name.encode("utf-8"), None, 2 if old else 3] + ([] if old else [True])))
+        self.announced = 0                  # the second, in whole seconds, in which it last announced itself
+        self.offer = []                     # what it answers the offer with
+        self.items = [] if old else b""     # what it answers the get with
+        self.asked = []                     # [when, path, data, the caller's link address or None] of every request
+        self.arrived = threading.Condition()
+        self.links = []                     # every link opened to it
+        self.on_request = None              # called with (path, link) when a request arrives, before it is answered
+        self.destination.set_link_established_callback(self._opened)
+        for path in ("/rfed/offer", "/rfed/get") if old else ("/node/offer", "/node/get"):
+            self.destination.register_request_handler(path, self._asked, allow=RNS.Destination.ALLOW_ALL)
+
+    def _opened(self, link):
+        with self.arrived:
+            self.links.append(link)
+            self.arrived.notify_all()
+
+    def _asked(self, path, data, request_id, link_id, remote_identity, requested_at):
+        caller = RNS.Destination.hash(remote_identity, "rfed", "link") if remote_identity is not None else None
+        with self.arrived:
+            self.asked.append([time.time(), path, data, caller])
+            self.arrived.notify_all()
+        answer = self.offer if path.endswith("/offer") else self.items      # as the script has it when the request arrives
+        if self.on_request is not None:
+            self.on_request(path, next(link for link in self.links if link.link_id == link_id))
+        time.sleep(DISTANCE)
+        return answer(data) if callable(answer) else answer
+
+    def announce(self, version=3, app_data=None, path_response=False):
+        """Announce the address. A node of this standard tells version 3 at position 2 (section 2);
+        an old-version node tells 1 or 2 at the same place. With `path_response` the announce goes
+        out marked as one that answers a path request, though nobody asked: what a node hears on a
+        shared medium when another instance there has asked for the path."""
+        # Reticulum takes an announce in as new only when the time it carries, in whole seconds, is
+        # later than the last one's. So no two of one address are made within one second.
+        while int(time.time()) <= self.announced:
+            time.sleep(0.05)
+        self.rig.pace()
+        self.announced = int(time.time())
+        if app_data is None:
+            said = [self.name.encode("utf-8"), None, version] + ([] if self.old else [True])
+            app_data = umsgpack.packb(said)
+        # UNDOCUMENTED for a program's use: `path_response` is the flag Reticulum's own transport
+        # sets when it answers a path request (the manual: "Internal flag used by RNS.Transport.
+        # Ignore"). The checks have no other way to send an announce marked so for an address the
+        # node has not asked for.
+        self.destination.announce(app_data=app_data, path_response=path_response)
+
+    def requests(self, path=None):
+        with self.arrived:
+            return [entry for entry in self.asked if path is None or entry[1] == path]
+
+    def wait_asked(self, count, path=None, bound=NETWORK_BOUND):
+        """The requests made of it (of `path`, when one is given), once there are `count` of them."""
+        with self.arrived:
+            if not self.arrived.wait_for(lambda: len([e for e in self.asked if path is None or e[1] == path]) >= count, bound):
+                raise TestFailure(f"{self.name}: {len(self.asked)} request(s) arrived ({[e[1] for e in self.asked]}), "
+                                  f"{count} of {path or 'any path'} were expected within {bound:.1f} s")
+            return [entry for entry in self.asked if path is None or entry[1] == path]
+
+    def quiet(self, count, within=QUIET, path=None):
+        """True when no request beyond the first `count` (of `path`) arrives within `within` seconds."""
+        with self.arrived:
+            return not self.arrived.wait_for(lambda: len([e for e in self.asked if path is None or e[1] == path]) > count, within)
+
+    def link(self, node, identify=True):
+        """A link to the node under test, as a peer opens one: identified with this node's identity.
+        An old-version node links to `rfed.node` and shows no identity."""
+        return Session(self, node, identify and not self.old, old=self.old)
+
+
+# ---- a real old-version node, and a device of the old protocol ------------------
+
+class RealOldNode(Node):
+    """A real old-version node (section 11): the program RFed-rust builds, run as it was built on
+    this machine, with a folder of its own under the run's folder.
+
+    The folder is named on its command line: left to itself the program would use ~/.rfed. The
+    settings the rig writes there give its Reticulum `share_instance = No` and two interfaces,
+    both on 127.0.0.1: a listener that nodes of this run join, and a client of the rig's own
+    Reticulum. It is started only with those settings, and it is stopped with the run, as every
+    node is. Nothing here builds the program or changes its checkout.
+    """
+
+    PROGRAM = os.path.join(os.path.dirname(harness.REPO), "RFed-rust", "target", "release", "rfed")
+    SETTINGS = """[reticulum]
+  share_instance = No
+  enable_transport = No
+  panic_on_interface_error = No
+
+[interfaces]
+
+  [[nodes]]
+    type = TCPServerInterface
+    enabled = Yes
+    listen_ip = 127.0.0.1
+    listen_port = {listens}
+
+  [[to_devices]]
+    type = TCPClientInterface
+    enabled = Yes
+    target_host = 127.0.0.1
+    target_port = {rig}
+
+[node]
+  name = {name}
+  announce_at_start = yes
+{node}
+[storage]
+
+[peering]
+{peering}
+[policy.default]
+  stamp_cost = 0
+"""
+
+    def __init__(self, rig, name, listens, node="", peering=""):
+        self.rig = rig
+        self.name = name
+        self.outside = None
+        self.listens = rig.port + 3 + listens       # where nodes of this run join it
+        harness.check_ports_free([self.listens])
+        self.folder = os.path.join(rig.log.rundir, name)
+        self.proc = None
+        self.ended = None
+        self.hash = self.old = None                 # its `rfed.node` address: the one a node of this standard knows it by
+        self.identity = None
+        self.starts = 0
+        self.lines = []
+        self.times = []
+        self.wrote = threading.Condition()
+        os.makedirs(self.folder)
+        self.settings(node, peering)
+
+    def settings(self, node="", peering=""):
+        """Write the program's settings: the Reticulum part is always the rig's, and `node` and
+        `peering` are lines for those two sections of the program's own."""
+        self.write_settings(self.SETTINGS.format(listens=self.listens, rig=self.rig.port, name=self.name, node=node, peering=peering))
+
+    @classmethod
+    def built(cls):
+        """What the program says it was built from; None where it is not built."""
+        if not os.path.isfile(cls.PROGRAM):
+            return None
+        return subprocess.run([cls.PROGRAM, "--build"], capture_output=True, text=True, timeout=NETWORK_BOUND).stdout.split("\n")[1].strip()
+
+    def command(self, *more):
+        return [self.PROGRAM, "--config", self.folder, *more]
+
+    def start(self, *more):
+        """Start the program and wait until it says it is active. The rig then asks the network for
+        the path to the `rfed.node` address the program names as it starts, and so learns its identity."""
+        if not os.path.isfile(os.path.join(self.folder, "config")):
+            raise TestFailure("the old-version node is started only on settings the rig wrote")     # it would write a sample of its own
+        mark = len(self.lines)
+        self.starts += 1
+        self.proc = subprocess.Popen(self.command(*more), cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        self.ended = None
+        self.reader = threading.Thread(target=self._read, args=(self.proc, os.path.join(self.folder, f"output-{self.starts}.log")),
+                                       daemon=True)
+        self.reader.start()
+        named = self.wait_log("rfed.node dest hash: ", START_BOUND, mark)
+        self.hash = self.old = bytes.fromhex(named.split("rfed.node dest hash: ")[1].strip()[:32])
+        self.wait_log("Federation Node active", START_BOUND, mark)
+        # The program announces all its sixteen addresses at once as it starts, and the rig's
+        # Reticulum holds such a burst back. So the rig asks for the one address it needs.
+        self.identity = self.rig.finds(self.old, f"{self.name}'s rfed.node")
+        return self
+
+    def sockets(self):
+        """Every network socket the program holds, as lsof names it."""
+        listed = subprocess.run(["lsof", "-a", "-p", str(self.proc.pid), "-i", "-n", "-P"], capture_output=True, text=True).stdout
+        return [line.split()[-2] + " " + line.split()[-1] if line.rstrip().endswith(")") else line.split()[-1]
+                for line in listed.splitlines()[1:]]
+
+    def said(self):
+        """What the program says for its `rfed.node` address when it is asked for the path."""
+        data = RNS.Identity.recall_app_data(self.old)
+        return umsgpack.unpackb(data) if data is not None else None
+
+
+class OldDevice:
+    """As much of a device of the old protocol as the checks of section 11 need, done as the old
+    node's own test clients do it (cli-tests/rfed_tests/rfed_subscriber.py and rfed_publisher.py):
+    it subscribes to a channel on a link to the node's `rfed.channel.subscribe`, hosts and
+    announces `rfed.delivery`, where the node sends it a post in one packet, and publishes a post
+    in one packet to the node's `rfed.channel.publish`."""
+
+    def __init__(self, rig, name):
+        self.rig = rig
+        self.name = name
+        self.identity = RNS.Identity()
+        self.delivery = RNS.Destination(self.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "rfed", "delivery")
+        self.got = []                       # what arrived at `rfed.delivery`, packet by packet
+        self.arrived = threading.Condition()
+        self.delivery.set_packet_callback(self._delivered)
+
+    def _delivered(self, data, packet):
+        with self.arrived:
+            self.got.append(data)
+            self.arrived.notify_all()
+
+    def wait_got(self, count, bound=NETWORK_BOUND):
+        """What has arrived, once there are `count` packets; fewer when `bound` has passed first."""
+        with self.arrived:
+            self.arrived.wait_for(lambda: len(self.got) >= count, bound)
+            return list(self.got)
+
+    def _at(self, node, *aspects):
+        destination = RNS.Destination(node.identity, RNS.Destination.OUT, RNS.Destination.SINGLE, "rfed", *aspects)
+        self.rig.finds(destination.hash, f"{node.name}'s rfed.{'.'.join(aspects)}")
+        return destination
+
+    def subscribe(self, node, channel):
+        """/rfed/subscribe on an identified link: the msgpack of [channel hash, the device's public
+        key, its signature over the channel hash], sent as a byte string. Returns the answer."""
+        up, done, got = threading.Event(), threading.Event(), []
+        link = RNS.Link(self._at(node, "channel", "subscribe"), established_callback=lambda link: up.set())
+        if not up.wait(NETWORK_BOUND):
+            raise TestFailure(f"{self.name}: the link to {node.name}'s rfed.channel.subscribe did not come up within 5 s")
+        link.identify(self.identity)
+        time.sleep(0.3)                     # as the old client does: the old node may read the request before the identity
+
+        def answered(receipt):
+            got.append(receipt.get_response())
+            done.set()
+        link.request("/rfed/subscribe", umsgpack.packb([channel, self.identity.get_public_key(), self.identity.sign(channel)]),
+                     response_callback=answered, failed_callback=lambda receipt: done.set())
+        done.wait(NETWORK_BOUND)
+        link.teardown()
+        if not got:
+            raise TestFailure(f"{self.name}: /rfed/subscribe was not answered by {node.name} within 5 s")
+        return got[0]
+
+    def publish(self, node, channel, body):
+        """One packet to the node's `rfed.channel.publish`: channel hash (16) | post. No stamp: the
+        node asks none here."""
+        return RNS.Packet(self._at(node, "channel", "publish"), channel + body, create_receipt=False).send() is not False
 
 
 # ---- a third instance ----------------------------------------------------------
