@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 8 are built, and section 10 but for the limits of node peer sync (`RFed-python/` in the workspace). Of sections 6 and 7 it is the node's side: no push bridge and no app is built yet. Sections 9 and 11 are not built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace), but for three changes of 2026-11-20 that the node is still to take (the end of Appendix B). Of sections 6 and 7 it is the node's side: no push bridge and no app is built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -340,9 +340,9 @@ the cost may have changed.
 
 The node stores an accepted post with its stamp, answers `[true]`, and
 fans it out. The post's id is the first 16 bytes of SHA-256(material), so
-it is the same at every node. A post the node already holds is answered
-`[true]` and is not fanned out again, and the node keeps the stamp it
-stored first.
+it is the same at every node. A post whose id the node remembers (§10) is
+answered `[true]` and is not stored or fanned out again. Of a post it
+still holds, the node keeps the stamp it stored first.
 
 The stamp stays with the post because every node the post reaches checks
 it again, at the cost that node announces (§9.3). A post stamped for less
@@ -466,7 +466,8 @@ taken by RFed: LXMF does not keep it and does not offer it to LXMF peers.
 LXMF has checked its propagation stamp by then, and hands RFed the message
 and the stamp apart. RFed stores both. The message's id is the first 16
 bytes of SHA-256 of the message without the stamp, so it is the same at
-every node. A message the node already holds is not fanned out again.
+every node. A message whose id the node remembers (§10) is not stored or
+fanned out again.
 
 RFed takes what arrives while the address is registered here. A message
 LXMF stored for the address before that stays in LXMF's store, where a
@@ -523,9 +524,9 @@ another id.
 
 The node stores the marked message with its stamp. Its id is the first 16
 bytes of SHA-256(mark | message), so it is the same at every node. A
-message the node already holds is answered `[true]` and handed on to no
-one again. The node hands the message, without the mark, to the Distro's
-other devices here, not back to the caller:
+message whose id the node remembers (§10) is answered `[true]` and is not
+stored or handed on again. The node hands the message, without the mark,
+to the Distro's other devices here, not back to the caller:
 
     if the device holds its link here:
         push /lxmf/delivery; done when it answers [true]
@@ -898,8 +899,9 @@ message LXMF already holds is neither pushed nor woken for again.
 
 LXMF does not know of a message RFed has taken. So each LXMF peer that
 offers the node such a message hands it over once more; the node knows it
-by its id and hands it on to no one again. LXMF does the same with a
-message for an address of its own.
+by its id, which it remembers after the message itself has expired (§10),
+and hands it on to no one again. LXMF does the same with a message for an
+address of its own.
 
 The node has LXMF announce `lxmf.propagation` each time it announces
 itself, as LXMF's own daemon does at its interval.
@@ -920,7 +922,15 @@ link announce (version 3) it has heard. A node whose settings say
 `from_static_only` takes only the listed ones. A peer that is not listed
 is forgotten as LXMF forgets a propagation peer: when the node has not
 heard it for 14 days, counted from its last announce or from the last
-round with it that worked. A listed peer is never forgotten.
+round with it that worked. A listed peer is never forgotten. An announce
+that answers a path request makes no peer and does not count as hearing
+one, as with LXMF: the node asked for it itself. A node keeps its peers
+over a restart, each with the wait that was running.
+
+A listed address is the `rfed.link` address of a node of this standard, or
+the `rfed.node` address of an old-version node (§11). The node tells which
+by the identity Reticulum knows for the address. Until it knows one it
+asks the network for the path and does nothing else with the address.
 
 With each peer the node runs rounds. One round: open a link to the peer's
 `rfed.link`, identify with the node's own identity (Reticulum's link
@@ -931,6 +941,21 @@ time, from 10 seconds up to an hour; the peer's announce, or a round that
 works, ends the wait. A round in which the peer handed over an item that
 did not pass (§9.3) counts as failed, and the peer's announce does not end
 the wait after it.
+
+The 10 seconds count from the end of the round, and a node runs one round
+at a time with a peer. But for the wait after an item that did not pass,
+any announce of the peer ends a wait, also one that answers a path
+request. So a node with no path to a peer asks the
+network for it, counts that round as failed, and is back with the peer
+when the answer comes. A node starts its first rounds once its own first
+announce has left: a peer that does not list it knows it only from that.
+
+No timer of the node's own ends a round. Reticulum does: a link that
+closes, a request that fails, or one that is not answered within
+Reticulum's own time. Reticulum tells an asking node nothing when an
+answer breaks off on a link that stays up. So a node whose answer to
+either request does not arrive closes the link, and that ends the asking
+node's round.
 
 ### 9.2 The two requests
 
@@ -952,10 +977,10 @@ heard the announce it sent at its start. It refuses the others itself
 until their announces reach it, unless its settings list them. Sync
 between the two, in either direction, begins then.
 
-`/node/offer`. Data: the ids of what the asking node holds for its own
-devices' channels and Distros, `[bin(16) id, ...]` (today's nodes send
-this list and none reads it). Answer: one entry for every item the
-answering node stores,
+`/node/offer`. Data: the empty list. Today's nodes send the ids of what
+they hold here, and no node reads them; a node of this standard reads
+nothing of what is sent. Answer: one entry for every item the answering
+node stores, the oldest first by its arrival there,
 
     [ [bin(16) hash, bin(16) id, uint value], ... ]
 
@@ -963,9 +988,10 @@ where `hash` is the channel hash or Distro Address, `id` is the id of a
 post (§4.2) or of a Distro message (§5.3, §5.5), and `value` is what the
 item's stamp is worth: a post's as §4.2 works it out, a Distro message's
 as LXMF works out the worth of a propagation stamp, and 0 for an item
-with no stamp.
+with no stamp. A node that stores nothing answers with the empty list.
 
-The asking node wants an entry when it holds no item with that `id`, and
+The asking node wants an entry when it does not remember that `id` (§10:
+no item with it has arrived at the node in the last 180 days), and
 
     hash is a channel one of its devices subscribes to, and
         value >= the cost the asking node announces, less its flexibility (§10)
@@ -987,7 +1013,12 @@ Sync message has its mark in front (§5.5). `stamp` is the item's stamp (32
 bytes), or nothing (length 0) for an item that has none. The answer goes
 up to the answering node's limits (§10): 100 MB in one answer, and 1000 MB
 an hour for all peers together. What does not fit is left out and comes
-in a later round.
+in a later round: an item that does not fit is passed over, and the ones
+after it are still looked at. The limits count the bytes of the answer, a
+megabyte being 1,000,000 bytes as LXMF counts its own. The hour begins
+when the node starts and is one for every caller, those at `rfed.node`
+among them (§11). With nothing to hand over the answer is the empty `bin`.
+Data of another form is refused with `[false, "invalid"]`.
 
 ### 9.3 Taking items in
 
@@ -1017,6 +1048,14 @@ as §5.5 says when it carries the mark), by the Channel Fanout (§4.3)
 otherwise, never both. An item that does not pass is not stored. The
 others of the same answer are kept, and the round counts as failed (§9.1).
 
+A stamp is 32 bytes or there is none: one of another length does not
+pass. An item that passes and that the node has come to hold meanwhile is
+not stored or fanned out a second time, and the round works. Where an
+answer ends in the middle of an item, the whole items before it are taken
+in and the round counts as failed. An item's time at a node is when that
+node took it in: its 30 days, and a hello's `since` (§7.2), count from
+then.
+
 A node asks its own cost of every post that reaches it this way, whoever
 posted it and whatever the poster was asked. A post stamped for a node
 that asks less, or at a VIP's own cost, stops at the nodes that ask more,
@@ -1034,6 +1073,7 @@ messages.
 | Relay | one year after the device's last hello at the node | `/notify/unregister`, `/forget` |
 | A Distro's announce at the node | while a device is registered under the Distro | a newer one |
 | Stored post or Distro message | 30 days | the storage limit |
+| The id of a post or Distro message the node has stored | 180 days after the item arrived | |
 | Queue entry | 7 days | a pull, or the queue's limits |
 | Push token at a bridge | one year after its last `/register` | `/unregister`, Apple or Google |
 | LXMF message | as LXMF | as LXMF |
@@ -1042,6 +1082,15 @@ A hello is the one thing that renews a device's registrations, and it
 renews all of them at that node. Holding a link renews nothing: a device
 that keeps one link for weeks says hello on it again before the 30 days
 are over. A year is 365 days.
+
+A node remembers the id of every item it has stored for 180 days after
+the item arrived, six times the 30 days, as LXMF remembers the messages it
+has had. An item whose id it remembers is not taken in again, whichever
+way it comes: it is answered `[true]` to a device that hands it in, and
+wanted from no node (§9.2). Without that memory an item a node has
+dropped, at its 30 days or for the storage limit, would come back from a
+peer that still holds it, and would be handed to the devices a second
+time. An id an old-version node gave (§11) is remembered with its item's.
 
 ### Limits
 
@@ -1056,7 +1105,8 @@ are over. A year is 365 days.
   room; if that is not enough the new item is refused (`failed`). A
   message for a Distro that came in at `lxmf.propagation` cannot be
   refused there, and is dropped.
-- Node peer sync: 100 MB in one answer, 1000 MB an hour.
+- Node peer sync: 100 MB in one answer, 1000 MB an hour, a megabyte being
+  1,000,000 bytes.
 - Distro Sync wakes a device only at 64 messages waiting, or with the queue
   three-quarters full.
 
@@ -1068,7 +1118,7 @@ are over. A year is 365 days.
 | `announce_interval_minutes`, `announce_at_start` | 360, yes | when the link address is announced |
 | `limit_mb` | 2000 | storage for posts and Distro messages. An item the store drops while it still waits in the queue is kept for the queue, outside this limit (§3.5) |
 | `channel_transfer_limit_mb`, `channel_sync_limit_mb` | 100, 1000 | the two sync limits |
-| `static_peers`, `from_static_only` | none, no | the listed peers, and whether only they are peers |
+| `static_peers`, `from_static_only` | none, no | the listed peers, each by its address in 32 hex digits with commas between them (§9.1), and whether only they are peers |
 | `backup` | yes | whether the node takes backup registrations |
 | `[vip] subscribers` | none | the Device Addresses of the VIP devices, each as 32 hex digits, with commas between them |
 
@@ -1134,7 +1184,8 @@ peer only at `rfed.node`. Until the last of them is gone a new-version node
 also does the following, and nothing else of the old protocol:
 
 1. It holds `rfed.node` under its identity and announces it as an
-   old-version node does, with the app_data
+   old-version node does, with each of its own announces and with the
+   app_data
    `[name, channel stamp cost or nil, 2, LXMF stamp cost or nil, LXMF limit in kB or nil]`.
 2. It answers there `/rfed/offer` and `/rfed/get`, the two requests of
    §9.2 under their old paths and in today's forms. The offer is answered
@@ -1145,15 +1196,21 @@ also does the following, and nothing else of the old protocol:
    with no stamp. A Distro Sync message goes there without its mark, as
    the plain message: an old-version node knows no mark, and wakes for
    the message as it does today. There the new-version node answers any
-   caller and asks for no identity, as old-version nodes do.
+   caller and asks for no identity, as old-version nodes do. It reads
+   nothing of what comes with `/rfed/offer`, as no old-version node does.
+   Data of `/rfed/get` that is no list of ids is answered with the empty
+   list. The two limits of §9.2 hold here as well, and draw on the same
+   hour.
 3. It runs its rounds, with those two paths, with the old-version nodes
    whose `rfed.node` address its settings list, and with no other
    old-version node. An old-version node keeps no stamp, so nothing it
    hands over can be checked (§9.3): the operator's list is all that
    stands for those items. The node wants a pair when the hash is a
    channel one of its devices subscribes to, or a Distro Address one of
-   its devices is registered under, and it holds no item with that id.
-   It stores what it gets and fans it out as today's node does.
+   its devices is registered under, and it does not remember that id
+   (§10). It stores whatever such a node hands it, also what it did not
+   ask for, and fans it out as today's node does. With its own
+   `/rfed/offer` it sends the empty list.
 4. It answers `/rfed/backup/push` there with the bare msgpack value `true`,
    and keeps nothing of it. An old-version node that is refused, or not
    answered, sends the same push again every 30 seconds.
@@ -1170,10 +1227,28 @@ also keeps the id that node gave: it does not ask for that id again, and
 on `rfed.node` it names the item by that id. Every other item it names
 there by its own id; an old-version node takes any id.
 
+The id an old-version node gave stays at the node that took the item from
+it. The next node of this standard knows the item only by this standard's
+id, and names it so on its own `rfed.node`. So where two nodes of this
+standard lie between two old-version nodes, the second old-version node
+can come to hold a post twice and hand it to its devices twice. That is
+left as it is for the time the two kinds run side by side.
+
+An operator lists an old-version node by its `rfed.node` address. Such a
+node hosts an `rfed.link` address too and answers there in the old forms:
+listed by that address, every round with it fails. A node of this
+standard is listed by its link address. Listed by its `rfed.node` address
+it is synced with as an old-version node, so its items arrive without
+their stamps and marks; the listing node writes a warning that names the
+address to list instead.
+
 An item taken from an old-version node has no stamp. To new-version nodes
 it is worth 0 (§9.2), so it passes on only to a node that asks no cost.
-Until the old-version nodes are gone, a new-version node gets their posts
-and Distro messages by listing them itself.
+For a post that is every node whose operator has set none (§10). For a
+Distro message it is no node whose LXMF settings are left as they come:
+LXMF asks 16 there, less 3. So until the old-version nodes are gone, a
+new-version node gets their Distro messages, and their posts where it
+asks a cost, by listing them itself.
 
 Every other old address, request, payload form and packet lives only on
 old-version nodes. A device of this standard uses only version-3 nodes; an
@@ -1220,7 +1295,8 @@ old-version node is gone, this section and `rfed.node` go with it.
 | `/distro/pull` | changed | Answers `[true, [message, ...], more]`; was pairs with the Distro Address |
 | `/distro/list` | gone | No app calls it |
 | (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19: the message with a mark in front, and LXMF's stamp over both (§5.5) |
-| `/node/offer`, `/node/get` | changed | Answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin` (§9.2). Today they are arrays of integers, a form kept only toward old-version nodes (§11). The offer also tells what each item's stamp is worth. Each item comes with its stamp, and without its id, which the asking node makes itself; today an item comes with its id and no stamp (§9.2) |
+| `/node/offer`, `/node/get` | changed | Answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin` (§9.2). Today they are arrays of integers, a form kept only toward old-version nodes (§11). The offer also tells what each item's stamp is worth, and nothing is sent with it; today a node sends the ids of what it holds, which no node reads. Each item comes with its stamp, and without its id, which the asking node makes itself; today an item comes with its id and no stamp (§9.2) |
+| An item a node has dropped, still offered by another node | changed | Not taken again: a node remembers an item's id for 180 days, as LXMF does (§10). Today's node takes it as new and hands it to its devices again |
 | `/node/backup/push` | gone | The app arranges the backup |
 | `/node/capabilities` | gone | No app calls it. The cost of a post is read from the node's announce |
 
@@ -1639,3 +1715,65 @@ to both nodes themselves. No app is built (§7.3). From that build:
 - For §9: a node holds, and offers its peers, a VIP's posts worth less
   than its own default tier asks. §9.3 already has such a post stop at the
   nodes that ask more.
+
+§9 and §11 were built last, on 2026-11-20, and tried against scripted
+peers, against more nodes of this standard, and against an old-version
+node itself: the Rust node in a build of 2026-10-18, which is not the
+build in production. From that build:
+
+- §9 is met through the two parts of Reticulum named for §2 to §4 above,
+  which its documentation does not describe, and through two more: the
+  reason a link closed, and LXMF's own check of a propagation stamp. A
+  later release could close any of them.
+- Where the standard was silent, the build's reading is now the
+  standard's: an announce that answers a path request makes no peer, and
+  a node keeps its peers over a restart (§9.1); one list of peers, each
+  told apart by the identity Reticulum knows for it (§9.1, §10); the 10
+  seconds count from a round's end, a node runs one round at a time with
+  a peer, and it starts its first rounds once its own first announce has
+  left (§9.1); what ends a round, the node running no timer for it
+  (§9.1); the order of an offer, and the two empty answers (§9.2); that
+  an item too large for what is left is passed over, and where the hour
+  begins (§9.2); a stamp of another length, an item the node has come to
+  hold meanwhile, an answer that ends in the middle of an item, and that
+  an item's 30 days count from its arrival at each node (§9.3); that the
+  node announces `rfed.node` with each of its own announces, answers
+  unreadable data there with the empty list, and counts both addresses
+  against the same limits (§11).
+- Four readings taken while James was away, the writer's until he says
+  otherwise:
+  - A node remembers the id of what it has stored for 180 days (§10). The
+    build showed what happens without it: an item a node has dropped
+    comes back from a peer that still holds it, is handed to the devices
+    again, and can go on returning every 30 days. Today's node does the
+    same by its code: it wants every id it does not hold, and takes the
+    item in as new. Item 10 decides it, since LXMF remembers what it has
+    had for that long.
+  - Nothing is sent with an offer (§9.2, §11). The list of ids was a
+    third of every round, and no node reads it.
+  - A megabyte of the two limits is 1,000,000 bytes, as LXMF counts its
+    own. Today's node counts 1,048,576.
+  - A node whose answer does not arrive closes the link (§9.1). Reticulum
+    tells the asking node nothing of it, and its round would not end.
+- Left as it is: every round sends the whole offer, whatever is new, as
+  between today's nodes. An offer is 38 bytes for each item the answering
+  node stores. Two nodes that each store 100,000 items pass 3.8 MB each
+  way every 10 seconds while they are in step.
+- Left as it is: a node takes whatever an old-version node on its list
+  hands it, also what it did not ask for (§11). Nothing such a node hands
+  over can be checked, and the operator's list is all that stands for it.
+- Left as it is: where two nodes of this standard lie between two
+  old-version nodes, the second old-version node can hold a post twice
+  (§11). It ends when the old-version nodes are gone.
+- Left as it is: a caller at `rfed.node` needs no identity and draws on
+  the same hour as the node's peers (§11), so anyone who reaches a node
+  there can use up the hour's 1000 MB. Today's node is the same.
+- Not tried with the old-version node itself, only with a stand-in for
+  it: a Distro message and a Distro Sync message passing through it, a
+  post worth nothing stopping at a node that asks a cost, and its
+  announce ending a wait. Not tried at all: LXMF's own sync and node peer
+  sync at work between the same two nodes, and anything across more than
+  one computer.
+- The node is still to take three changes of that day: no stamp asked
+  until the operator sets a cost (item 15), the remembered ids, and
+  nothing sent with an offer.
