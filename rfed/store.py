@@ -1,6 +1,6 @@
 """What a node keeps: one SQLite file, and every statement that touches it.
 
-Ten tables:
+Eleven tables:
 
     devices        the devices registered here, each with the time of its last hello, and
                    whether its registration is active or silent
@@ -14,6 +14,7 @@ Ten tables:
                    arrived: the store may have let the item itself go long before
     queue          what waits for a device, one entry for each device and item
     peers          the nodes this node syncs with, each with the wait before its next round
+    to_offer       for each peer of this standard, the items the node has still to offer it
     given_ids      the ids under which old-version nodes handed this node items, each
                    remembered as long as its item's own id
 
@@ -51,7 +52,7 @@ MESSAGE = 1         # a message for a Distro (section 5.3)
 SYNC = 2            # a Distro Sync message: a message for a Distro that came with the mark (section 5.5)
 LXMF_MESSAGE = 3    # an LXMF message for a Device Address (section 8). Never in this store or its queue: LXMF holds it
 
-VERSION = 6         # of the tables below. A file with another version was made by another build, and is not opened
+VERSION = 7         # of the tables below. A file with another version was made by another build, and is not opened
 
 SCHEMA = f"""
 CREATE TABLE devices (
@@ -155,10 +156,24 @@ CREATE TABLE peers (
     old     INTEGER,                -- 0 a node of this standard, 1 an old-version node; NULL for a listed address whose
                                     -- identity the node has not learnt yet
     heard   REAL,                   -- its last announce, or the last round with it that worked; NULL when there was neither
-    wait    REAL NOT NULL,          -- the wait after its last round: 10 seconds, doubled by each round that failed
-    due     REAL NOT NULL,          -- when the next round with it starts
-    failed  INTEGER NOT NULL        -- 1 when its last round brought an item that did not pass: its announce does not end the wait
+    wait    REAL NOT NULL,          -- 10 seconds, doubled by each round with it that failed; a round that works makes it 10 again
+    due     REAL NOT NULL           -- no round with it starts before this: the end of the wait after a round that failed, and
+                                    -- for an old-version node also the 10 seconds after a round that worked
 );
+
+-- What the node has still to offer each peer of this standard (section 9.1), as LXMF keeps a
+-- peer's unhandled messages. A row is made when the node stores an item, for every peer but the
+-- one that handed it over. It goes when the peer has been offered the item, when the peer
+-- offers or hands the node that item, when the store lets the item go, and when the peer is
+-- forgotten. A new peer starts with none. An old-version node has none: it asks for itself.
+CREATE TABLE to_offer (
+    peer    BLOB NOT NULL,          -- the peer's address
+    item    BLOB NOT NULL,          -- the item's id; the store holds the item
+    PRIMARY KEY (peer, item)
+) WITHOUT ROWID;
+CREATE INDEX to_offer_by_item ON to_offer (item);
+CREATE TRIGGER nothing_to_offer_of_a_dropped_item AFTER DELETE ON items BEGIN DELETE FROM to_offer WHERE item = old.id; END;
+CREATE TRIGGER nothing_to_offer_a_forgotten_peer  AFTER DELETE ON peers BEGIN DELETE FROM to_offer WHERE peer = old.address; END;
 
 CREATE TABLE queue (
     seq     INTEGER PRIMARY KEY AUTOINCREMENT,   -- the order of arrival: a pull hands over the lowest first
@@ -206,6 +221,7 @@ class Full(Exception):
 class Store:
     def __init__(self, path, settings):
         self.settings = settings
+        self.on_stored = None           # what node peer sync has done once an item is stored: it looks whom to offer it
         self.lock = threading.Lock()
         self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode = WAL")
@@ -405,10 +421,16 @@ class Store:
         comes. Ask it, and `put` the item, inside one transaction."""
         return self._one("SELECT 1 FROM remembered WHERE id = ?", (item,)) is not None
 
-    def put(self, item, kind, hash, body, stamp, worth, digest, now):
+    def put(self, item, kind, hash, body, stamp, worth, digest, now, source=None):
         """Store an item with its stamp, with what the stamp is worth, and with `digest`, the hash a
         wake names it by, and remember its id from now. When the store is full the oldest items
-        are dropped to make room; their ids stay remembered."""
+        are dropped to make room; their ids stay remembered.
+
+        Whichever way the item came, it is from now on still to offer to
+        every peer of this standard but `source`, the peer that handed it
+        over (section 9.1). A listed address the node does not yet know the
+        kind of counts as such a peer until it is known to be an old-version
+        node's (`peer_is`)."""
         limit = self.settings.limit_bytes
         if len(body) > limit:
             raise Full(f"an item of {len(body)} bytes cannot fit a store of {limit} bytes")
@@ -417,6 +439,10 @@ class Store:
         self.db.execute("INSERT INTO items (id, kind, hash, body, stamp, worth, digest, arrived) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (item, kind, hash, body, stamp, worth, digest, now))
         self.db.execute("INSERT INTO remembered (id, arrived) VALUES (?, ?)", (item, now))
+        self.db.execute("INSERT INTO to_offer (peer, item) SELECT address, ? FROM peers WHERE old IS NOT 1 AND address IS NOT ?",
+                        (item, source))
+        if self.on_stored is not None:
+            self.after(lambda: self.on_stored(kind, len(stamp or b""), len(body)))
 
     def _drop(self, which, args=()):
         """The store lets go of items. A queue entry that still waits for one takes the bytes with it:
@@ -428,13 +454,26 @@ class Store:
     # ---- What node peer sync asks of the store (sections 9.2 and 11) ---------
     # None of these reads an item's body but `item`, which hands one item over.
 
-    def offer(self):
-        """Every item the node stores, oldest first, as [hash, id, what its stamp is worth]: the
-        answer of /node/offer."""
-        return [list(row) for row in self.db.execute("SELECT hash, id, worth FROM items ORDER BY arrived, rowid")]
+    def to_offer(self, peer):
+        """What the node has still to offer the peer (section 9.1), the oldest first by its arrival
+        here: (hash, id, what its stamp is worth, kind, the length of its stamp, the length of its body)."""
+        return self.db.execute("SELECT items.hash, items.id, items.worth, items.kind, COALESCE(length(items.stamp), 0), "
+                               "length(items.body) FROM to_offer JOIN items ON items.id = to_offer.item "
+                               "WHERE to_offer.peer = ? ORDER BY items.arrived, items.rowid", (peer,)).fetchall()
+
+    def cross_off(self, peer, ids):
+        """These items are no longer to offer to the peer (sections 9.1 and 9.2): it has been
+        offered them, or it has offered or handed them to this node."""
+        self.db.executemany("DELETE FROM to_offer WHERE peer = ? AND item = ?", [(peer, id) for id in ids])
+
+    def offered_to(self):
+        """The peers the node has something still to offer."""
+        return {address for (address,) in self.db.execute(
+            "SELECT address FROM peers WHERE EXISTS (SELECT 1 FROM to_offer WHERE to_offer.peer = peers.address)")}
 
     def offer_named(self):
-        """The same items as (hash, the id an old-version node knows the item by): the answer of /rfed/offer."""
+        """Every item the node stores, oldest first, as (hash, the id an old-version node knows the
+        item by): the answer of /rfed/offer."""
         return self.db.execute(f"SELECT hash, {NAMED} FROM items ORDER BY arrived, rowid").fetchall()
 
     def of_devices(self):
@@ -471,24 +510,25 @@ class Store:
         return self.db.execute("SELECT kind, hash, stamp, body FROM items WHERE id = ?", (id,)).fetchone()
 
     # ---- The peers (sections 9.1 and 11) -------------------------------------
-    # A peer is told to its caller as (address, old, heard, wait, due, failed).
+    # A peer is told to its caller as (address, old, heard, wait, due).
 
     def peers_at_start(self, now):
         """Bring the peers the node kept in line with what its settings list now.
 
         The node keeps its peers over a restart, each with the wait that was
-        running. A listed address is a peer from the start, and its first
-        round is due at once. An old-version node is a peer only while it is
-        listed (section 11). A node that is no longer listed stays a peer
-        while its own announce or a round still counts for it, and only where
-        the node does not take its listed peers alone.
+        running and with what is still to offer it. A listed address is a
+        peer from the start, with nothing to offer it yet. An old-version
+        node is a peer only while it is listed (section 11). A node that is
+        no longer listed stays a peer while its own announce or a round still
+        counts for it, and only where the node does not take its listed peers
+        alone. What was still to offer a peer that goes here goes with it.
         """
         listed = self.settings.static_peers
         for address, old, heard in self.db.execute("SELECT address, old, heard FROM peers").fetchall():
             if address not in listed and (old != 0 or heard is None or self.settings.from_static_only):
                 self.db.execute("DELETE FROM peers WHERE address = ?", (address,))
         for address in sorted(listed):
-            self.db.execute("INSERT OR IGNORE INTO peers (address, old, heard, wait, due, failed) VALUES (?, NULL, NULL, ?, 0, 0)",
+            self.db.execute("INSERT OR IGNORE INTO peers (address, old, heard, wait, due) VALUES (?, NULL, NULL, ?, 0)",
                             (address, ROUND_WAIT))
 
     def forget_peers(self, now):
@@ -502,36 +542,41 @@ class Store:
         return gone
 
     def peer(self, address):
-        return self.db.execute("SELECT address, old, heard, wait, due, failed FROM peers WHERE address = ?", (address,)).fetchone()
+        return self.db.execute("SELECT address, old, heard, wait, due FROM peers WHERE address = ?", (address,)).fetchone()
 
     def peers(self):
-        return self.db.execute("SELECT address, old, heard, wait, due, failed FROM peers ORDER BY due, address").fetchall()
+        return self.db.execute("SELECT address, old, heard, wait, due FROM peers ORDER BY due, address").fetchall()
 
     def add_peer(self, address, now):
-        """A node of this standard whose announce was heard becomes a peer. Its first round is due at once."""
-        self.db.execute("INSERT INTO peers (address, old, heard, wait, due, failed) VALUES (?, 0, ?, ?, 0, 0)", (address, now, ROUND_WAIT))
+        """A node of this standard whose announce was heard becomes a peer. Nothing is to offer to it yet."""
+        self.db.execute("INSERT INTO peers (address, old, heard, wait, due) VALUES (?, 0, ?, ?, 0)", (address, now, ROUND_WAIT))
 
     def peer_is(self, address, old):
-        """The node has learnt which kind of node a listed address belongs to."""
+        """The node has learnt which kind of node a listed address belongs to. An old-version node
+        is offered nothing (section 11): what was noted for the address while its kind was not
+        known goes."""
         self.db.execute("UPDATE peers SET old = ? WHERE address = ?", (int(old), address))
+        if old:
+            self.db.execute("DELETE FROM to_offer WHERE peer = ?", (address,))
 
     def peer_heard(self, address, now):
         self.db.execute("UPDATE peers SET heard = ? WHERE address = ?", (now, address))
 
     def end_wait(self, address, now):
-        """The peer's announce ends the wait that follows a round which failed or was refused."""
+        """The peer's announce ends the wait that follows a round which failed, and the doubling
+        begins again."""
         self.db.execute("UPDATE peers SET wait = ?, due = ? WHERE address = ?", (ROUND_WAIT, now, address))
 
-    def round_over(self, address, worked, failed, now):
-        """A round with the peer has ended. After one that worked, the next one starts 10 seconds
-        later. After one that failed or was refused the wait doubles, up to an hour. `failed` says
-        that the peer handed over an item that did not pass. Returns the wait."""
+    def round_over(self, address, worked, pause, now):
+        """A round with the peer has ended. One that worked ends the doubling, and the next round
+        starts `pause` seconds later: 10 with an old-version node (section 11), and none with a
+        node of this standard, where a round runs when something is to offer (section 9.1). After
+        one that failed the wait doubles, up to an hour. Returns the wait."""
         if worked:
-            self.db.execute("UPDATE peers SET heard = ?, wait = ?, due = ?, failed = 0 WHERE address = ?",
-                            (now, ROUND_WAIT, now + ROUND_WAIT, address))
-            return ROUND_WAIT
+            self.db.execute("UPDATE peers SET heard = ?, wait = ?, due = ? WHERE address = ?", (now, ROUND_WAIT, now + pause, address))
+            return pause
         wait = min((self._one("SELECT wait FROM peers WHERE address = ?", (address,)) or ROUND_WAIT) * 2, LONGEST_WAIT)
-        self.db.execute("UPDATE peers SET wait = ?, due = ?, failed = ? WHERE address = ?", (wait, now + wait, int(failed), address))
+        self.db.execute("UPDATE peers SET wait = ?, due = ? WHERE address = ?", (wait, now + wait, address))
         return wait
 
     # ---- The queue (sections 3.4, 3.5 and 10) -------------------------------

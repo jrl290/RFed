@@ -87,6 +87,7 @@ class Held:
         self.device = None          # the caller's Device Address, once Reticulum has proven who the caller is
         self.hello = False          # whether a hello has been answered true on this link
         self.passing = set()        # the LXMF messages in flight on it as pushes (`Passing`); changes inside `with store`
+        self.asked = {}             # node peer sync: what the node asked this caller for on this link, id -> (hash, distro)
 
 
 class Passing:

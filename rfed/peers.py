@@ -1,42 +1,58 @@
 """Node peer sync (RFed.md section 9).
 
-Nodes pass channel posts and Distro messages to each other. A node asks each
-of its peers, in rounds, for the list of everything that peer stores. It
-fetches what its own devices are here for, checks every item for itself, and
-fans it out as if a device had handed it in.
+Nodes pass channel posts and Distro messages to each other, the way LXMF
+propagation nodes pass their messages. A node offers each peer what is new to
+that peer, once, and hands over what the peer wants of it. With nothing new,
+no link is opened and nothing passes between two nodes.
 
-    9.1  the peers, the rounds, and the wait between two rounds
-    9.2  /node/offer and /node/get, answered only to a peer
-    9.3  taking items in
+    9.1  the peers, what is still to offer each, the rounds, the wait after one that failed
+    9.2  /node/offer and /node/items, answered only to a peer, and the two limits
+    9.3  taking items in, and holding off a peer whose item did not pass
 
-What the node knows of its peers is the `peers` table of store.py: who they
-are, when each was last heard, and the wait that runs for each. All of it is
-kept over a restart.
+What the node knows of its peers is in store.py. The `peers` table says who
+they are, when each was last heard, and the wait that runs for each. The
+`to_offer` table holds, for each peer of this standard, the ids of the items
+the node has still to offer it. All of it is kept over a restart. The store
+notes an item as still to offer in the transaction that stores it
+(`Store.put`), whichever way the item came, and drops the note with the item
+or with the peer.
 
-A round is one object (`Round`), and nothing of the node waits on it. One
-thread starts the rounds that are due and sleeps until the next one is. Each
+A round is one object, and nothing of the node waits on it. One thread starts
+the rounds that have something to do, and sleeps until the next one has. Each
 step of a round after that is called by Reticulum, on a thread of Reticulum's:
 the link came up, an answer arrived. No round holds the store's lock while it
-waits for the network, and none runs on the thread of a request the node is
-answering.
+waits for the network.
 
 No timer of the node's own ends a round. Reticulum does, by one of these, and
 each reaches `Round.end`:
 
     the link's closed callback      the link could not be made, or it closed
-    the request's failed callback   a request that left as a Resource failed
+    the request's failed callback   a request that left as a Resource failed,
+                                    or was not answered within Reticulum's
+                                    request timeout
     the packet receipt's timeout    a request that left in one packet was not
-                                    answered within Reticulum's request timeout
+                                    answered within that timeout
     the request's response          the answer came
 
-An answer that holds anything leaves as a Reticulum Resource which the node
-makes itself (`send`), and the node closes the link when that Resource does
-not arrive. RNS 1.5.2 tells the asking program nothing when an answer's
-Resource fails on a link that stays up (tests/stock.py shows it). A closed
-link it does tell.
+One request Reticulum does not end (RNS 1.5.2; tests/stock.py shows it): one
+it sends as more than one Resource, over about a megabyte, that is never
+answered. The asking end is told nothing while the link is up, so such a
+round stays open until its link closes (REPORT.md section 6, point 147). And
+a request of one Resource is given up about 11 seconds after it was
+delivered, also when the peer is still checking what it was handed (point
+148).
 
-Old-version nodes are in old.py (section 11). It runs its rounds with the
-`Round` of this module, changed where an old-version node differs.
+The answer to /node/offer that names ids leaves as a Reticulum Resource which
+the node makes itself (`send`), and the node closes the link when that
+Resource does not arrive. RNS 1.5.2 tells the asking program nothing when an
+answer's Resource fails on a link that stays up (tests/stock.py shows it). A
+closed link it does tell. Every other answer is one packet, and RNS reports
+nothing of whether a packet of an answer arrived.
+
+Old-version nodes are in old.py (section 11). They sync the old way: every 10
+seconds the node asks a listed one for the list of everything it stores. That
+round is `OldRound` there, built on the `Round` of this module. An old-version
+node is offered nothing.
 
 Calls into RNS and LXMF that their documentation does not describe are marked
 UNDOCUMENTED, each with the reason there is no documented way.
@@ -53,18 +69,16 @@ from RNS.vendor import umsgpack
 
 from .channels import STAMP_BYTES, least_worth, post_hash, post_id, stamp_value
 from .distros import MARK, message_hash, message_id
-from .link import Moving, is_count, is_hash, refuse
-from .settings import ROUND_WAIT, VERSION
+from .link import Held, Moving, is_count, is_hash, refuse
+from .settings import HOLD_OFF, ROUND_WAIT, VERSION
 from .store import LOOKED_UP_AT_ONCE, MESSAGE, POST, SYNC, Full
 
-HOUR = 3600.0       # what the limit for all answers together is counted over (section 9.2)
+HOUR = 3600.0       # what the limit for all hand-overs together is counted over (section 9.2)
 
-# What a /node/get answer puts around an item: hash (16) | stamp length (1) | stamp | item length (4) | item
+# What the data of /node/items puts around an item: hash (16) | stamp length (1) | stamp | item length (4) | item
 AROUND_AN_ITEM = 16 + 1 + 4
-# The same at an old-version node's /rfed/get (section 11): hash (16) | id (16) | length (4) | item
+# The same in an answer to /rfed/get (section 11): hash (16) | id (16) | length (4) | item
 AROUND_AN_OLD_ITEM = 16 + 16 + 4
-
-UINT = [umsgpack.packb(value) for value in range(257)]      # what a stamp can be worth, each as its msgpack uint
 
 
 def array_header(count):
@@ -72,13 +86,6 @@ def array_header(count):
     if count < 16:
         return bytes([0x90 | count])
     return b"\xdc" + struct.pack(">H", count) if count < 0x10000 else b"\xdd" + struct.pack(">I", count)
-
-
-def bin_header(length):
-    """The bytes a msgpack `bin` of `length` bytes begins with."""
-    if length < 0x100:
-        return b"\xc4" + bytes([length])
-    return b"\xc5" + struct.pack(">H", length) if length < 0x10000 else b"\xc6" + struct.pack(">I", length)
 
 
 def is_refusal(answer):
@@ -93,6 +100,40 @@ def version_of(app_data):
     except Exception:
         return None
     return said[2] if type(said) is list and len(said) > 2 and type(said[2]) is int else None
+
+
+def length_of(kind, stamp, body):
+    """The bytes an item takes in the data of /node/items, from its kind and the lengths of its
+    stamp and its body. A Distro Sync message goes with its mark in front."""
+    return AROUND_AN_ITEM + stamp + (len(MARK) if kind == SYNC else 0) + body
+
+
+def offered(data):
+    """What comes with /node/offer, as (hash, id, value, distro); None for data of another form."""
+    if type(data) is list and all(type(entry) is list and len(entry) == 4 and is_hash(entry[0]) and is_hash(entry[1])
+                                  and is_count(entry[2]) and type(entry[3]) is bool for entry in data):
+        return [tuple(entry) for entry in data]
+    return None
+
+
+def laid_out(data):
+    """The items in the data of /node/items, as ([(hash, stamp, item), ...], whole). `whole` is
+    False when the data ends in the middle of an item."""
+    items, at, end = [], 0, len(data)
+    while at < end:
+        if end - at < 17:
+            return items, False
+        hash, stamp_length = data[at:at + 16], data[at + 16]
+        at += 17
+        if end - at < stamp_length + 4:
+            return items, False
+        stamp, (length,) = data[at:at + stamp_length], struct.unpack_from(">I", data, at + stamp_length)
+        at += stamp_length + 4
+        if end - at < length:
+            return items, False
+        items.append((hash, stamp, data[at:at + length]))
+        at += length
+    return items, True
 
 
 def send(links, held, request, parts, what):
@@ -123,10 +164,10 @@ def send(links, held, request, parts, what):
 
 
 class Allowance:
-    """What all answers of an hour may carry together (section 9.2).
+    """What the node may hand over in an hour, to all nodes together (section 9.2).
 
-    The hour begins when the node starts, and begins anew with the first
-    answer that is asked for 3600 seconds or more after it began. It is kept
+    The first hour begins when the node starts, and each next one with the
+    first hand-over 3600 seconds or more after the last began. It is kept
     in memory: a node that starts again begins a new hour.
     """
 
@@ -134,10 +175,19 @@ class Allowance:
         self.limit, self.began, self.used = limit, now, 0
 
     def left(self, now):
-        """The bytes the answers of this hour may still carry."""
+        """The bytes a hand-over that is made now may carry. It begins a new hour when the last
+        one began 3600 seconds ago or more."""
         if now - self.began >= HOUR:
             self.began, self.used = now, 0
         return self.limit - self.used
+
+    def would_leave(self, now):
+        """The same for an offer, which hands nothing over and so begins no hour."""
+        return self.limit if now - self.began >= HOUR else self.limit - self.used
+
+    def over(self):
+        """When this hour is over: a hand-over from then on begins a new one."""
+        return self.began + HOUR
 
 
 class Peers:
@@ -155,18 +205,21 @@ class Peers:
         self.distros = distros
         self.propagation = propagation
         self.own = {RNS.Destination.hash(identity, "rfed", "link")}     # the node's own addresses: never a peer's
-        self.rounds = {False: Round}    # the round the node runs with a peer; old.py adds the one for an old-version node
-        self.wake = threading.Event()   # set when the thread that starts rounds has something to look at
+        self.rounds = {False: Offering}     # the round the node runs with a peer; old.py adds the one for an old-version node
+        self.wake = threading.Event()       # set when the thread that starts rounds has something to look at
         # These change only inside `with self.store`.
-        self.running = {}               # a peer's address -> the round that runs with it: one at a time with a peer
+        self.running = {}                   # a peer's address -> the round that runs with it: one at a time with a peer
+        self.blocked = {}                   # a peer's address -> when this hour is over: it allows none of what is still to offer the peer
+        self.held_off = {}                  # a peer's address -> until when its two requests are refused (section 9.3)
         self.stopping = False
         self.hour = Allowance(settings.sync_limit_bytes, time.time())
         with self.store as store:
             store.peers_at_start(time.time())
             self._forget(store, time.time())        # what ran out while the node was stopped
+        self.store.on_stored = self.stored
         RNS.log(f"Node peer sync: {len(settings.static_peers)} peer(s) listed"
-                f"{', and only they are peers' if settings.from_static_only else ''}. One answer carries up to "
-                f"{settings.channel_transfer_limit_mb:g} MB, all answers of an hour {settings.channel_sync_limit_mb:g} MB",
+                f"{', and only they are peers' if settings.from_static_only else ''}. One hand-over carries up to "
+                f"{settings.channel_transfer_limit_mb:g} MB, all hand-overs of an hour {settings.channel_sync_limit_mb:g} MB",
                 RNS.LOG_NOTICE)
         # Documented: Transport.register_announce_handler, with `aspect_filter` and
         # `receive_path_responses` above and the five arguments of `received_announce`.
@@ -176,7 +229,7 @@ class Peers:
         """Answer the two requests of section 9.2 on the node's link address. They do not go
         through `Links.serve`: a peer says no hello, and is known by its identity alone."""
         destination.register_request_handler("/node/offer", self._offer, allow=RNS.Destination.ALLOW_ALL)
-        destination.register_request_handler("/node/get", self._get, allow=RNS.Destination.ALLOW_ALL)
+        destination.register_request_handler("/node/items", self._items, allow=RNS.Destination.ALLOW_ALL)
 
     def start(self):
         """Run rounds from now on. The node calls it once it has announced itself: a peer that
@@ -203,9 +256,7 @@ class Peers:
         node takes only its listed peers. An announce that answers a path
         request makes no new peer and does not count as hearing one, as LXMF
         has it for its own peers: the node asked for it itself. Any announce
-        of a peer ends the wait that follows a round which failed or was
-        refused, but not after a round in which the peer handed over an item
-        that did not pass.
+        of a peer ends the wait that follows a round which failed.
         """
         if destination_hash in self.own:
             return
@@ -225,8 +276,8 @@ class Peers:
                 if version != VERSION or is_path_response or self.settings.from_static_only:
                     return
                 store.add_peer(destination_hash, now)
-                RNS.log(f"Node {RNS.prettyhexrep(destination_hash)} announced itself (version {VERSION}): it is a peer now",
-                        RNS.LOG_NOTICE)
+                RNS.log(f"Node {RNS.prettyhexrep(destination_hash)} announced itself (version {VERSION}): it is a peer now. "
+                        f"It is offered what the node stores from now on", RNS.LOG_NOTICE)
             elif version != VERSION and not listed:
                 return      # a peer by its announces only, and this one is not of this standard
             else:
@@ -239,23 +290,21 @@ class Peers:
     def heard(self, store, peer, old, is_path_response, now):
         """A peer has announced itself. `peer` is its row in the store, and `old` says which kind of
         node the announce shows it to be."""
-        address, kind, _, wait, due, failed = peer
+        address, kind, _, wait, due = peer
         if kind is None:
             self._is(store, address, old)       # a listed address: now it is known whose it is
         if not is_path_response:
             store.peer_heard(address, now)
         if wait > ROUND_WAIT and due > now:
-            if failed:
-                RNS.log(f"Peer {RNS.prettyhexrep(address)} announced itself. Its last round brought an item that did "
-                        f"not pass, so the wait goes on", RNS.LOG_VERBOSE)
-            else:
-                store.end_wait(address, now)
-                RNS.log(f"Peer {RNS.prettyhexrep(address)} announced itself: the wait is over", RNS.LOG_VERBOSE)
+            store.end_wait(address, now)
+            RNS.log(f"Peer {RNS.prettyhexrep(address)} announced itself: the wait is over", RNS.LOG_VERBOSE)
 
     def _forget(self, store, now):
-        """Forget the peers whose time has run out (section 9.1). No timer does it: the node looks
-        whenever it looks at its peers."""
+        """Forget the peers whose time has run out (section 9.1), each with what was still to offer
+        it. No timer does it: the node looks whenever it looks at its peers."""
         for address in store.forget_peers(now):
+            self.blocked.pop(address, None)
+            self.held_off.pop(address, None)
             RNS.log(f"Peer {RNS.prettyhexrep(address)} is forgotten: not heard for 14 days", RNS.LOG_NOTICE)
 
     def _kind(self, store, address):
@@ -276,10 +325,9 @@ class Peers:
         RNS.log(f"Listed peer {RNS.prettyhexrep(address)} is {'an old-version node' if old else 'a node of this standard'}"
                 f": the address is its rfed.{'node' if old else 'link'}", RNS.LOG_NOTICE)
 
-    def knows(self, identity):
-        """Whether the caller with this identity is a peer (section 9.2): the link address its
-        identity gives is one the settings list, or one whose announce the node has heard."""
-        address = RNS.Destination.hash(identity, "rfed", "link")
+    def knows(self, address):
+        """Whether the caller whose identity gives this link address is a peer (section 9.2): the
+        address is one the settings list, or one whose announce the node has heard."""
         with self.store as store:
             self._forget(store, time.time())
             peer = store.peer(address)
@@ -287,13 +335,23 @@ class Peers:
                 self._is(store, address, False)     # a listed address, and its owner has just shown that it is a link address
         return peer is not None
 
-    # ---- 9.1 Rounds ------------------------------------------------------------
+    # ---- 9.1 What is still to offer, and the rounds ---------------------------------
+
+    def stored(self, kind, stamp, body):
+        """The store has taken an item in (`Store.on_stored`: the item is on disk, and noted as
+        still to offer). A peer that waits for the hour to be over waits on, unless this item
+        fits what the hour has left."""
+        if self.blocked and length_of(kind, stamp, body) <= min(self.settings.transfer_limit_bytes,
+                                                                self.hour.would_leave(time.time())):
+            with self.store:
+                self.blocked.clear()
+        self.wake.set()
 
     def _run(self):
-        """Start each round when it is due, and sleep until the next one is.
+        """Start each round when there is something for it to do, and sleep until the next one has.
 
-        The sleep ends early when something has changed: a peer announced
-        itself, a round ended, the node is stopping.
+        The sleep ends early when something has changed: an item was stored,
+        a peer announced itself, a round ended, the node is stopping.
         """
         try:
             self._rounds()
@@ -309,14 +367,26 @@ class Peers:
                 if self.stopping:
                     return
                 self._forget(store, now)
-                for address, old, _, _, due, _ in store.peers():
+                waiting = store.offered_to()
+                for address, old, _, _, due in store.peers():
                     if address in self.running or address in self.own:
                         continue
+                    if old == 0:
+                        # A node of this standard: a round only while something is still to offer
+                        # it, and not while the hour allows none of that.
+                        if address not in waiting:
+                            continue
+                        due = max(due, self.blocked.get(address, 0))
                     if due > now:
-                        sleep = due - now       # the peers come in the order they are due
-                        break
+                        sleep = due - now if sleep is None else min(sleep, due - now)
+                        continue
+                    self.blocked.pop(address, None)
                     if old is None:
+                        # A listed address. Until the node knows whose it is, it asks the
+                        # network for the path and does nothing else with it.
                         old = self._kind(store, address)
+                        if old is False and address not in waiting:
+                            continue
                     self.running[address] = round = self.rounds[bool(old)](self, address)
                     begin.append(round)
             for round in begin:
@@ -324,25 +394,69 @@ class Peers:
             self.wake.wait(sleep)
             self.wake.clear()
 
-    def wanted(self, entries):
-        """The ids the node wants of what a peer offers, in the order they were offered (section 9.2).
+    def offer(self, store, address, now):
+        """What the node offers the peer now: [[hash, id, value, distro], ...], the oldest first.
 
-        `entries` are (hash, id, value). The node wants an entry when it
-        does not remember that id (section 10: no item with it has arrived
+        An offer holds no more than the node's limits would let it hand over
+        if the peer wanted all of it (section 9.2): `channel_transfer_limit_mb`
+        in one /node/items, and what this hour's `channel_sync_limit_mb` has
+        left. An item that does not fit is passed over for this offer, and
+        the ones after it are still looked at. An item larger than one
+        /node/items may ever carry is crossed off: it would never go. When
+        the hour allows none of what is left, the peer waits for the hour to
+        be over (`blocked`), and the node runs no round with it until then.
+        """
+        most = min(self.settings.transfer_limit_bytes, self.settings.sync_limit_bytes)
+        room = min(self.settings.transfer_limit_bytes, self.hour.would_leave(now))
+        entries, never, size, passed_over = [], [], 0, 0
+        for hash, id, worth, kind, stamp, body in store.to_offer(address):
+            length = length_of(kind, stamp, body)
+            if length > most:
+                never.append(id)
+            elif size + length <= room:
+                entries.append([hash, id, worth, kind != POST])
+                size += length
+            else:
+                passed_over += 1
+        if never:
+            store.cross_off(address, never)
+            RNS.log(f"{len(never)} item(s) are not offered to peer {RNS.prettyhexrep(address)}, now or later: each is larger than "
+                    f"the {most} bytes one hand-over may carry", RNS.LOG_WARNING)
+        if passed_over and not entries:
+            self.blocked[address] = self.hour.over()
+            RNS.log(f"Peer {RNS.prettyhexrep(address)} is offered nothing for now: {passed_over} item(s) are still to offer it, "
+                    f"and this hour's {self.settings.sync_limit_bytes} bytes have {self.hour.would_leave(now)} left. They go once "
+                    f"the hour is over, in {self.hour.over() - now:.0f} s", RNS.LOG_VERBOSE)
+        return entries
+
+    def cross_off(self, address, ids):
+        """These items are no longer to offer to the peer. A few hundred go in one transaction, so
+        that the lock is never held for long."""
+        ids = list(ids)
+        for at in range(0, len(ids), LOOKED_UP_AT_ONCE):
+            with self.store as store:
+                store.cross_off(address, ids[at:at + LOOKED_UP_AT_ONCE])
+
+    def wanted(self, entries):
+        """What the node wants of what is offered, as (hash, id, distro), in the order offered (section 9.2).
+
+        `entries` are (hash, id, value, distro). The node wants an entry when
+        it does not remember that id (section 10: no item with it has arrived
         here in the last 180 days), and
 
-            hash is a Distro Address one of its devices is registered under, and
-                value >= the cost LXMF asks here for a propagation stamp, less LXMF's flexibility
-            or hash is a channel one of its devices subscribes to, and
+            distro is false, and hash is a channel one of its devices subscribes to
+                    and no Distro Address registered here, and
                 value >= the cost the node announces, less its flexibility
+            or distro is true, and hash is a Distro Address one of its devices is registered under, and
+                value >= the cost LXMF asks here for a propagation stamp, less LXMF's flexibility
 
         A silent registration counts like an active one (section 7.2). An
-        old-version node tells no value (section 11): there `value` is None,
-        and the hash and the id decide alone. An id an old-version node gave
-        to an item counts as remembered with that item's own id, whoever
-        offers it.
+        old-version node tells neither value nor kind (section 11): there both
+        are None, the hash and the id decide alone, and the kind is what the
+        hash is at this node. An id an old-version node gave to an item counts
+        as remembered with that item's own id, whoever offers it.
 
-        The ids the node remembers are never loaded for a round. Of what is
+        The ids the node remembers are never loaded for this. Of what is
         offered, the ids that could be wanted are looked up in the store, a
         few hundred in one transaction, so the lock is never held for long
         and nothing is read but what a peer offers.
@@ -353,40 +467,45 @@ class Peers:
         least = {True: self.propagation.asks()[0], False: least_worth(self.settings.default)}
         # What the node's devices are here for and what is worth enough: each id once, in the
         # order it was offered. An id that is offered twice is asked for once.
-        might = list(dict.fromkeys(id for hash, id, value in entries
-                                   if (hash in distros or hash in channels) and (value is None or value >= least[hash in distros])))
-        wanted = []
+        might = {}
+        for hash, id, value, distro in entries:
+            if distro is None:
+                distro = hash in distros
+            here = hash in distros if distro else hash in channels and hash not in distros
+            if here and id not in might and (value is None or value >= least[distro]):
+                might[id] = (hash, id, distro)
+        might, wanted = list(might), [might[id] for id in might]
+        remembered = set()
         for at in range(0, len(might), LOOKED_UP_AT_ONCE):
-            some = might[at:at + LOOKED_UP_AT_ONCE]
             with self.store as store:
-                remembered = store.remembered_of(some)
-            wanted += [id for id in some if id not in remembered]
-        return wanted
+                remembered |= store.remembered_of(might[at:at + LOOKED_UP_AT_ONCE])
+        return [entry for entry in wanted if entry[1] not in remembered]
 
     # ---- 9.3 Taking items in ----------------------------------------------------
 
-    def terms(self, hashes):
-        """What decides how each item of an answer is checked: (which of `hashes` are Distro
-        Addresses registered here, the least a propagation stamp may be worth here)."""
+    def registered(self, hashes):
+        """Which of `hashes` are Distro Addresses registered here."""
         with self.store as store:
             store.expire(time.time(), self.links.holds_link)
-            distros = {hash for hash in hashes if store.is_distro(hash)}
-        return distros, self.propagation.asks()[0]
+            return {hash for hash in hashes if store.is_distro(hash)}
 
-    def take(self, hash, stamp, item, is_distro, cost, asked):
-        """Take in one item a peer handed over. The node takes nothing on a peer's word:
+    def take(self, asked, hash, stamp, item, cost, source):
+        """Take in one item the peer `source` handed over. The node takes nothing on a peer's word.
+        `asked` is what it asked that peer for on this link, id -> (hash, distro), and the entry
+        it asked for the item by says what the item is:
 
-            hash is a Distro Address registered here:
-                the item must begin with that address, or with the mark and then that address
-                id = first 16 bytes of SHA-256(item)
-                a stamp of 32 bytes: LXStamper.validate_pn_stamp(item | stamp, cost)
-                no stamp: passes only where that cost is 0
-            otherwise the hash is a channel:
+            a post (distro false):
                 id = first 16 bytes of SHA-256(hash | item)
                 a stamp of 32 bytes, or none
                 passes when its value is at least the cost this node announces, less its flexibility
+            a Distro message (distro true):
+                id = first 16 bytes of SHA-256(item)
+                the item must begin with hash, or with the mark and then hash
+                a stamp of 32 bytes: LXStamper.validate_pn_stamp(item | stamp, cost)
+                no stamp: passes only where that cost is 0
 
-            in both cases the id must be one the node asked for in this round
+            in both cases the node must have asked for the item on this link: an entry it
+            wanted there has this hash, and this id as the entry's kind makes it
 
         Returns (why, new): `why` says why the item does not pass, and is None
         for one that does; `new` says whether it was stored. An item that
@@ -397,62 +516,71 @@ class Peers:
         if len(stamp) not in (0, STAMP_BYTES):
             return f"its stamp has {len(stamp)} bytes: a stamp has {STAMP_BYTES}, or there is none", False
         stamp = stamp or None
-        if is_distro:
-            marked = not item.startswith(hash) and item.startswith(MARK + hash)
-            if not (marked or item.startswith(hash)):
-                return "it does not begin with the Distro Address it came under", False
-            body = item[len(MARK):] if marked else item
-            digest = message_hash(body)
-            id = message_id(body, digest, marked)
-            if id not in asked:
-                return "it was not asked for", False
-            if stamp is None:
-                if cost > 0:
-                    return f"it has no stamp, and LXMF asks {cost} here", False
-                worth = 0
-            else:
-                # UNDOCUMENTED function `LXStamper.validate_pn_stamp`: LXMF documents no stamper calls. The
-                # standard names this one. Its third answer is what the stamp is worth, None when it does not pass.
-                worth = LXStamper.validate_pn_stamp(item + stamp, cost)[2]
-                if worth is None:
-                    return f"its stamp is not worth the {cost} LXMF asks here", False
-            kind = SYNC if marked else MESSAGE
-        else:
-            digest = post_hash(hash, item)
-            id = post_id(digest)
-            if id not in asked:
-                return "it was not asked for", False
+        digest = post_hash(hash, item)
+        id = post_id(digest)
+        if asked.get(id) == (hash, False):
             worth = stamp_value(digest, stamp)
             if worth < least_worth(self.settings.default):
                 return f"its stamp is worth {worth}, and a post needs {least_worth(self.settings.default)} here", False
-            kind, body = POST, item
-        return None, self.keep(hash, is_distro, kind, id, body, stamp, worth, digest)
+            return None, self.keep(hash, False, POST, id, item, stamp, worth, digest, source=source)
+        marked = not item.startswith(hash) and item.startswith(MARK + hash)
+        body = item[len(MARK):] if marked else item
+        digest = message_hash(body)
+        id = message_id(body, digest, marked)
+        if asked.get(id) != (hash, True):
+            return "it was not asked for on this link", False
+        if not (marked or item.startswith(hash)):
+            return "it does not begin with the Distro Address it came under", False
+        if stamp is None:
+            if cost > 0:
+                return f"it has no stamp, and LXMF asks {cost} here", False
+            worth = 0
+        else:
+            # UNDOCUMENTED function `LXStamper.validate_pn_stamp`: LXMF documents no stamper calls. The
+            # standard names this one. Its third answer is what the stamp is worth, None when it does not pass.
+            worth = LXStamper.validate_pn_stamp(item + stamp, cost)[2]
+            if worth is None:
+                return f"its stamp is not worth the {cost} LXMF asks here", False
+        return None, self.keep(hash, True, SYNC if marked else MESSAGE, id, body, stamp, worth, digest, source=source)
 
-    def keep(self, hash, is_distro, kind, id, body, stamp, worth, digest, given=None):
-        """Store an item a peer handed over, and fan it out: by the Distro Fanout when its hash is
-        a Distro Address registered here, by the Channel Fanout otherwise, never both.
+    def keep(self, hash, is_distro, kind, id, body, stamp, worth, digest, given=None, source=None):
+        """Store an item another node handed over, and fan it out: by the Distro Fanout when its
+        hash is a Distro Address registered here, by the Channel Fanout otherwise, never both.
 
         It is the same fan-out, in the same transaction, as for an item a
         device hands in, so everything of sections 3.4, 6 and 7 holds for it:
         pushed to a device that holds its link, queued and woken for
         otherwise, and only kept for a silent registration. An item whose id
         the node remembers (section 10) is not stored and not fanned out
-        again, also when the store has let the item itself go. `given` is the
-        id an old-version node knows the item by (section 11): it is
-        remembered beside the item's own, whether the item was new here or
-        not, so the node does not ask for it under that id again. Returns
-        whether the item was new here.
+        again, also when the store has let the item itself go.
+
+        `source` is the peer of this standard that handed the item over. The
+        item is from now on still to offer to every peer but that one, which
+        has it (section 9.1). `given` is the id an old-version node knows the
+        item by (section 11): it is remembered beside the item's own, whether
+        the item was new here or not, so the node does not ask for it under
+        that id again.
+
+        An item whose hash has become a Distro Address registered here, or
+        has stopped being one, since the node asked for it is left out, with
+        no fault of the peer's (section 9.3). Returns whether the item was
+        new here. Raises Full when the node's whole storage is smaller than
+        the item.
         """
         now = time.time()
         with self.store as store:
             store.expire(now, self.links.holds_link)
             if store.is_distro(hash) != is_distro:
-                return False        # a device registered or left meanwhile: the next round looks at the item afresh
+                RNS.log(f"An item under {RNS.prettyhexrep(hash)} is left out: a device registered under that hash, or the last "
+                        f"one left it, since the node asked for the item", RNS.LOG_VERBOSE)
+                return False
             new = not store.remembers(id)
             if new:
-                store.put(id, kind, hash, body, stamp, worth, digest, now)
+                store.put(id, kind, hash, body, stamp, worth, digest, now, source=source)
                 pushes = (self.distros.fanout(store, hash, kind, id, digest, now) if is_distro
                           else self.channels.fanout(store, hash, id, digest, now))
+            elif source is not None:
+                store.cross_off(source, [id])       # the peer handed over an item the node holds: it is not offered it
             if given is not None and given != id:
                 store.give_id(given, id)
         if new and is_distro:
@@ -464,13 +592,14 @@ class Peers:
     # ---- 9.2 The two requests, answered -------------------------------------------
 
     def _answer(self, path, link_id, remote_identity, make):
-        """Answer a request of section 9.2 with make(held), where `held` is the caller's link.
-
-        The caller is taken from the link's identity, and the link address
-        that identity gives must be a peer's:
+        """Answer a request of section 9.2 with make(held, address), where `held` is the caller's
+        link and `address` the link address the caller's identity gives. The refusals, in this order:
 
             no identity on the link                 [false, "no_identity"]
             that address is not one of the peers    [false, "not_a_peer"]
+            the peer is held off (section 9.3)      [false, "throttled"]
+            data of another form                    [false, "invalid"]      (by `make`)
+            an error of the node's own              [false, "failed"]
         """
         try:
             held = self.links.links.get(link_id)
@@ -478,74 +607,118 @@ class Peers:
                 return None             # the link closed while the request was on its way in
             if remote_identity is None:
                 return refuse("no_identity")
-            if not self.knows(remote_identity):
+            address = RNS.Destination.hash(remote_identity, "rfed", "link")
+            if not self.knows(address):
                 return refuse("not_a_peer")
-            return make(held)
+            if self.holds_off(address):
+                RNS.log(f"{path} of peer {RNS.prettyhexrep(address)} is refused: it is held off", RNS.LOG_DEBUG)
+                return refuse("throttled")
+            return make(held, address)
         except Exception:
             # Never silent: the caller is told, and the log says why.
             RNS.log(f"{path} failed:\n{traceback.format_exc()}", RNS.LOG_ERROR)
             return refuse("failed")
 
+    def holds_off(self, address):
+        """Whether the peer's two requests are refused now (section 9.3). No timer ends the hold:
+        the node looks when the peer asks."""
+        with self.store:
+            until = self.held_off.get(address)
+            if until is not None and until <= time.time():
+                del self.held_off[address]
+                until = None
+        return until is not None
+
     def _offer(self, path, data, request_id, link_id, remote_identity, requested_at):
-        """/node/offer: one entry for every item the node stores,
+        """/node/offer. Data: one entry for each item the peer offers,
 
-            [ [bin(16) hash, bin(16) id, uint value], ... ]
+            [ [bin(16) hash, bin(16) id, uint value, bool distro], ... ]
 
-        `data` is not read. A node of this standard sends the empty list
-        with its offer; today's nodes send the ids of what they hold, and no
-        node reads them (section 9.2).
+        Answer: [true, [bin(16) id, ...]], the ids the node wants, which may
+        be none (`wanted`). The node notes on the caller's link what it asked
+        for: only that may be handed to it there (section 9.3). And what the
+        peer offers, the peer has: every item of the offer that the node
+        holds is crossed off from what the node has still to offer that peer.
         """
-        def make(held):
-            with self.store as store:
-                store.expire(time.time(), self.links.holds_link)
-                offered = store.offer()
-            RNS.log(f"Peer {RNS.prettyhexrep(RNS.Destination.hash(remote_identity, 'rfed', 'link'))} asks what the node stores: "
-                    f"{len(offered)} item(s) are told", RNS.LOG_DEBUG)
-            if not offered:
-                return []
-            # Each entry is a msgpack array of three: two bins of 16 bytes and a uint.
-            parts = [array_header(len(offered))]
-            parts += [b"\x93\xc4\x10" + hash + b"\xc4\x10" + id + UINT[worth] for hash, id, worth in offered]
-            send(self.links, held, request_id, parts, "The answer to /node/offer")
+        def make(held, address):
+            entries = offered(data)
+            if entries is None:
+                return refuse("invalid")
+            self.cross_off(address, [id for _, id, _, _ in entries])
+            wanted = self.wanted(entries)
+            held.asked.update((id, (hash, distro)) for hash, id, distro in wanted)
+            RNS.log(f"Peer {RNS.prettyhexrep(address)} offers {len(entries)} item(s): {len(wanted)} wanted", RNS.LOG_DEBUG)
+            if not wanted:
+                return [True, []]
+            # [true, [id, ...]]: a msgpack array of two, `true`, and an array of bins of 16 bytes.
+            send(self.links, held, request_id, [b"\x92\xc3", array_header(len(wanted)), *(b"\xc4\x10" + id for _, id, _ in wanted)],
+                 "The answer to /node/offer")
             return None                 # the Resource is the answer: RNS sends nothing more
 
         return self._answer(path, link_id, remote_identity, make)
 
-    def _get(self, path, data, request_id, link_id, remote_identity, requested_at):
-        """/node/get. Data: the wanted ids. Answer: one `bin` that holds the items one after another, each as
+    def _items(self, path, data, request_id, link_id, remote_identity, requested_at):
+        """/node/items. Data: one `bin` that holds the wanted items one after another, each as
 
             hash (16) | stamp length (1 byte) | stamp | item length (4 bytes, big-endian) | item
 
-        A Distro Sync message has its mark in front. An id the node does not
-        hold is left out, and so is what does not fit the node's two limits.
+        A Distro Sync message has its mark in front. Answer: [true] when
+        every item passed the node's check (`take`), and [false, "invalid"]
+        when one did not, or when the data ends in the middle of an item.
+        The items that pass are kept either way. The peer is then held off:
+        for 180 seconds both its requests are refused with "throttled", as
+        LXMF holds off a peer whose messages fail their stamps. The hold is
+        kept in memory, so a restart ends it, as at an LXMF node.
+
+        Two kinds of item pass and are still left out, with no fault of the
+        peer's: one whose hash has changed its kind here since the node asked
+        for it (`keep`), and one larger than the node's whole storage.
         """
-        def make(held):
-            if not (type(data) is list and all(is_hash(id) for id in data)):
+        def make(held, address):
+            if type(data) is not bytes:
                 return refuse("invalid")
-            parts, size = self.gather(data)
-            RNS.log(f"Peer {RNS.prettyhexrep(RNS.Destination.hash(remote_identity, 'rfed', 'link'))} asks for {len(data)} item(s), "
-                    f"and is handed {size} bytes", RNS.LOG_DEBUG)
-            if not size:
-                return b""
-            send(self.links, held, request_id, [bin_header(size), *parts], "The answer to /node/get")
-            return None
+            items, whole = laid_out(data)
+            cost = self.propagation.asks()[0]
+            new = failed = 0
+            for hash, stamp, item in items:
+                try:
+                    why, stored = self.take(held.asked, hash, stamp, item, cost, address)
+                except Full as full:
+                    RNS.log(f"An item that peer {RNS.prettyhexrep(address)} handed over under {RNS.prettyhexrep(hash)} is left "
+                            f"out: {full}", RNS.LOG_WARNING)
+                    continue
+                new += stored
+                if why is not None:
+                    failed += 1
+                    RNS.log(f"An item that peer {RNS.prettyhexrep(address)} handed over under {RNS.prettyhexrep(hash)} did not "
+                            f"pass: {why}. It is not stored", RNS.LOG_WARNING)
+            if failed or not whole:
+                with self.store:
+                    self.held_off[address] = time.time() + HOLD_OFF
+                RNS.log(f"Peer {RNS.prettyhexrep(address)} handed over {len(items)} item(s): {new} taken in, "
+                        f"{f'{failed} did not pass' if failed else 'and the data ended in the middle of an item'}. Its requests are "
+                        f"refused for {HOLD_OFF:g} s", RNS.LOG_WARNING)
+                return refuse("invalid")
+            RNS.log(f"Peer {RNS.prettyhexrep(address)} handed over {len(items)} item(s): {new} taken in", RNS.LOG_DEBUG)
+            return [True]
 
         return self._answer(path, link_id, remote_identity, make)
 
     def gather(self, ids, old=False):
-        """The items a /node/get is answered with, as (the answer's bytes in pieces, how many bytes).
+        """The items of a hand-over, as (their bytes in pieces, how many bytes, the ids that are in it).
 
-        The answer goes up to the node's two limits (sections 9.2 and 10):
-        `channel_transfer_limit_mb` in one answer, and `channel_sync_limit_mb`
-        in an hour for every asking node together. An item that does not fit
-        is left out, and the items after it are still looked at: the asking
-        node asks again in a later round. The limits count the bytes of the
-        answer, megabytes of 1,000,000.
+        A hand-over goes up to the node's two limits (sections 9.2 and 10):
+        `channel_transfer_limit_mb` in one, and `channel_sync_limit_mb` in an
+        hour to all nodes together. An item that does not fit is left out,
+        and the items after it are still looked at. The limits count each
+        item as it is laid out, megabytes of 1,000,000, and they count it
+        here, when the data is made, whether or not it arrives.
 
-        With `old` the items are laid out for an old-version node's /rfed/get
-        (section 11), each under the id it was asked for by: no stamp, and a
-        Distro Sync message without its mark. Both requests draw on the same
-        hour.
+        For a peer the items are laid out as the data of /node/items. With
+        `old` they are laid out as the answer to an old-version node's
+        /rfed/get (section 11), each under the id it was asked for by: no
+        stamp, and a Distro Sync message without its mark. Both draw on the
+        same hour.
         """
         now = time.time()
         chosen, size, left_out = [], 0, 0
@@ -559,7 +732,7 @@ class Peers:
                 if found is None:
                     continue                        # not held here, or no longer
                 kind, stamp, body = found
-                length = AROUND_AN_OLD_ITEM + body if old else AROUND_AN_ITEM + stamp + (len(MARK) if kind == SYNC else 0) + body
+                length = AROUND_AN_OLD_ITEM + body if old else length_of(kind, stamp, body)
                 if size + length <= room:
                     chosen.append((asked, id))
                     size += length
@@ -567,11 +740,11 @@ class Peers:
                     left_out += 1
             self.hour.used += size
         if left_out:
-            RNS.log(f"{left_out} item(s) that were asked for are left out of the answer, which may carry {room} bytes: one answer "
+            RNS.log(f"{left_out} item(s) that were asked for are left out of the hand-over, which may carry {room} bytes: one "
                     f"carries up to {self.settings.transfer_limit_bytes}, and {of_the_hour} were left of this hour's "
                     f"{self.settings.sync_limit_bytes}", RNS.LOG_VERBOSE)
         # The items themselves are read one by one, so that the lock is never held for long.
-        parts, size = [], 0
+        parts, size, sent = [], 0, []
         for asked, id in chosen:
             with self.store as store:
                 found = store.item(id)
@@ -585,25 +758,27 @@ class Peers:
                 piece = [hash, bytes([len(stamp)]), stamp, struct.pack(">I", len(mark) + len(body)), mark, body]
             parts += piece
             size += sum(len(part) for part in piece)
-        return parts, size
+            sent.append(asked)
+        return parts, size, sent
 
 
 class Round:
-    """One round with one peer (section 9.1): open a link to the peer's `rfed.link`, identify with
-    the node's own identity, send /node/offer, send /node/get if anything is wanted, close the link.
-    Nothing is sent with the offer: its data is the empty list (section 9.2)."""
+    """What every round has: one link to one node, requests on it one after another, and one end.
+
+    `Offering` below is the round with a node of this standard, and `OldRound`
+    in old.py the one with an old-version node.
+    """
 
     aspects = ("rfed", "link")
-    offer_path, get_path = "/node/offer", "/node/get"
+    pause = 0.0             # after a round that worked, the next one starts no sooner than this
 
     def __init__(self, peers, address):
         self.peers = peers
         self.address = address
         self.name = f"peer {RNS.prettyhexrep(address)}"
         self.link = None
+        self.held = None        # the link as `Moving` knows one, once it is up
         self.up = False         # whether Reticulum has brought the round's link up
-        self.asked = set()      # the ids asked for in this round (section 9.3)
-        self.offered = 0
         self.over = False       # changes inside `with store`
 
     def step(self, act, *args):
@@ -627,9 +802,15 @@ class Round:
             self.end(False, "no path to it is known. The network is asked for one")
             RNS.Transport.request_path(self.address)
             return
+        if not self.ready():
+            return
         RNS.log(f"A round with {self.name} begins", RNS.LOG_DEBUG)
         destination = RNS.Destination(identity, RNS.Destination.OUT, RNS.Destination.SINGLE, *self.aspects)
         self.link = RNS.Link(destination, established_callback=self._established, closed_callback=self._down)
+
+    def ready(self):
+        """Whether the round has anything to open a link for."""
+        return True
 
     def _established(self, link):
         """Reticulum has brought the link up."""
@@ -637,9 +818,9 @@ class Round:
         self.step(self._up, link)
 
     def _up(self, link):
-        self.link = link
+        self.link, self.held = link, Held(link)
         self.identify(link)
-        self.ask(self.offer_path, [], self._offered)
+        self.first()
 
     def _down(self, link):
         """Reticulum reports the link closed. In a round that is not over, that is how it ends."""
@@ -652,11 +833,22 @@ class Round:
         link.identify(self.peers.identity)
 
     def ask(self, path, data, then):
-        """Send a request on the round's link, and go on with then(answer) when it is answered."""
+        """Send a request on the round's link, and go on with then(answer) when it is answered.
+
+        The request is watched as every transfer is (DESIGN_PRINCIPLES.md
+        section 1): one that needs a Resource moves with each part, and any
+        request moves once more when its answer comes.
+        """
+        watch = Moving(self.peers.links, self.held, f"{path} to {self.name}")
         failed = lambda why: self.end(False, f"{path} {why}")
+
+        def answered(receipt):
+            watch.moved()
+            self.step(then, receipt.get_response())
+
         # No timeout is given: Reticulum's own request timeout decides.
-        receipt = self.link.request(path, data, response_callback=lambda receipt: self.step(then, receipt.get_response()),
-                                    failed_callback=lambda receipt: failed("failed"))
+        receipt = self.link.request(path, data, response_callback=answered,
+                                    failed_callback=lambda receipt: failed("failed, or was not answered within Reticulum's request timeout"))
         if receipt is False:
             failed("could not leave")
         elif receipt.packet_receipt is not None:
@@ -665,91 +857,16 @@ class Round:
             # answered. The packet's own receipt times out at the timeout RNS gave the request.
             receipt.packet_receipt.set_timeout_callback(
                 lambda packet_receipt: failed("was not answered within Reticulum's request timeout"))
-
-    def _offered(self, answer):
-        """The peer has answered the offer."""
-        if is_refusal(answer):
-            return self.end(False, f"{self.offer_path} was refused: {answer[1]}")
-        entries = self.entries(answer)
-        if entries is None:
-            return self.end(False, f"the answer to {self.offer_path} was not a list of what the peer stores")
-        wanted = self.peers.wanted(entries)
-        self.offered = len(entries)
-        if not wanted:
-            return self.end(True, f"{self.offered} offered, none wanted")
-        self.asked = set(wanted)
-        self.ask(self.get_path, self.ids(wanted), self._got)
-
-    def entries(self, answer):
-        """What /node/offer answers, as (hash, id, value); None for anything else."""
-        if type(answer) is list and all(type(entry) is list and len(entry) == 3 and is_hash(entry[0]) and is_hash(entry[1])
-                                        and is_count(entry[2]) for entry in answer):
-            return [tuple(entry) for entry in answer]
-        return None
-
-    def ids(self, ids):
-        """The ids as they are written in a request to this peer."""
-        return ids
-
-    def _got(self, answer):
-        """The peer has handed over what was asked for."""
-        if is_refusal(answer):
-            return self.end(False, f"{self.get_path} was refused: {answer[1]}")
-        found = self.items(answer)
-        if found is None:
-            return self.end(False, f"the answer to {self.get_path} was not a byte string")
-        del answer
-        items, whole = found
-        try:
-            new, failed = self.take(items)
-        except Full as full:
-            return self.end(False, f"an item was handed over that the node's storage cannot hold: {full}")
-        if failed:
-            self.end(False, f"{failed} of the {len(items)} item(s) handed over did not pass, {new} taken in", bad=True)
-        elif not whole:
-            self.end(False, f"the answer to {self.get_path} ended in the middle of an item, {new} taken in")
         else:
-            self.end(True, f"{self.offered} offered, {len(self.asked)} wanted, {len(items)} handed over, {new} taken in")
+            # The request was too large for a packet and travels as a Resource.
+            # UNDOCUMENTED attribute `RequestReceipt.resource` and method `Resource.progress_callback`,
+            # as in Links._push: RNS documents no way to follow a request on its way out.
+            receipt.resource.progress_callback(lambda resource: watch.moved())
 
-    def items(self, answer):
-        """What /node/get answers, as ([(hash, stamp, item), ...], whole); None when it is no `bin`.
-        `whole` is False when the answer ends in the middle of an item."""
-        if type(answer) is not bytes:
-            return None
-        items, at, end = [], 0, len(answer)
-        while at < end:
-            if end - at < 17:
-                return items, False
-            hash, stamp_length = answer[at:at + 16], answer[at + 16]
-            at += 17
-            if end - at < stamp_length + 4:
-                return items, False
-            stamp, (length,) = answer[at:at + stamp_length], struct.unpack_from(">I", answer, at + stamp_length)
-            at += stamp_length + 4
-            if end - at < length:
-                return items, False
-            items.append((hash, stamp, answer[at:at + length]))
-            at += length
-        return items, True
-
-    def take(self, items):
-        """Take the items of an answer in (section 9.3). An item that does not pass is not stored;
-        the others are kept. Returns (how many were new here, how many did not pass)."""
-        distros, cost = self.peers.terms({hash for hash, _, _ in items})
-        new, failed = 0, 0
-        for hash, stamp, item in items:
-            why, stored = self.peers.take(hash, stamp, item, hash in distros, cost, self.asked)
-            new += stored
-            if why is not None:
-                failed += 1
-                RNS.log(f"An item that {self.name} handed over under {RNS.prettyhexrep(hash)} did not pass: {why}. It is not stored",
-                        RNS.LOG_WARNING)
-        return new, failed
-
-    def end(self, worked, how, bad=False):
-        """The round is over (section 9.1). After one that worked, the next one starts 10 seconds
-        later. After one that failed or was refused, the wait doubles, up to an hour. `bad` says
-        that the peer handed over an item that did not pass: its announce does not end the wait."""
+    def end(self, worked, how):
+        """The round is over (section 9.1). After one that failed the node waits before its next
+        round with that node, twice as long each time, up to an hour. One that worked ends the
+        doubling. `worked` is None when no round ran after all: nothing is noted then."""
         with self.peers.store as store:
             if self.over:
                 return
@@ -758,9 +875,12 @@ class Round:
                 del self.peers.running[self.address]
             if self.peers.stopping:
                 return
-            wait = store.round_over(self.address, worked, bad, time.time())
-        RNS.log(f"A round with {self.name} {'worked' if worked else 'failed'}: {how}. The next one in {wait:g} s",
-                RNS.LOG_WARNING if bad else RNS.LOG_VERBOSE)
+            wait = None if worked is None else store.round_over(self.address, worked, self.pause, time.time())
+        if worked is None:
+            RNS.log(f"No round with {self.name}: {how}", RNS.LOG_DEBUG)
+        else:
+            RNS.log(f"A round with {self.name} {'worked' if worked else 'failed'}: {how}"
+                    f"{f'. The next one in {wait:g} s' if wait else ''}", RNS.LOG_VERBOSE)
         self.close()
         self.peers.wake.set()
 
@@ -772,3 +892,85 @@ class Round:
         link = self.link
         if link is not None and self.up:
             link.teardown()
+
+
+class Offering(Round):
+    """A round with a node of this standard (section 9.1). It runs while something is still to
+    offer the peer:
+
+        open a link to the peer's rfed.link
+        identify with the node's own identity
+        while something is still to offer the peer:
+            /node/offer    what is to offer, the oldest first
+                           the peer answers with the ids it wants
+                           what it does not want is crossed off
+            /node/items    the wanted items, when it wants any
+                           they are crossed off when the peer has answered
+        close the link
+
+    What the node stores while the round runs goes with its next offer.
+    """
+
+    def __init__(self, peers, address):
+        super().__init__(peers, address)
+        self.entries = None     # the offer the round begins with
+        self.offer = set()      # the ids of the offer that is on its way
+        self.sent = []          # the ids of the items in the /node/items that is on its way
+        self.turns = self.offered = self.wanted = self.handed = 0
+
+    def ready(self):
+        """The first offer is made before any link is opened: while the limits allow none of what
+        is still to offer the peer, the node runs no round with it."""
+        with self.peers.store as store:
+            self.entries = self.peers.offer(store, self.address, time.time())
+        if not self.entries:
+            self.end(None, "nothing can be offered to it now")
+        return bool(self.entries)
+
+    def first(self):
+        entries, self.entries = self.entries, None
+        self.turn(entries)
+
+    def turn(self, entries=None):
+        """Offer what is still to offer. When that is nothing, the round has worked."""
+        if entries is None:
+            with self.peers.store as store:
+                entries = self.peers.offer(store, self.address, time.time())
+        if not entries:
+            return self.end(True, f"{self.turns} offer(s) with {self.offered} item(s), {self.wanted} wanted, "
+                                  f"{self.handed} handed over")
+        self.turns += 1
+        self.offered += len(entries)
+        self.offer = {id for _, id, _, _ in entries}
+        self.ask("/node/offer", entries, self._wanted)
+
+    def _wanted(self, answer):
+        """The peer has answered the offer: [true, [the ids it wants]]. What it does not want is
+        crossed off: a peer is offered an item once. An id the offer did not hold is passed over."""
+        if is_refusal(answer):
+            return self.end(False, f"/node/offer was refused: {answer[1]}")
+        if not (type(answer) is list and len(answer) == 2 and answer[0] is True and type(answer[1]) is list
+                and all(is_hash(id) for id in answer[1])):
+            return self.end(False, "the answer to /node/offer was not the ids the peer wants")
+        wanted = [id for id in dict.fromkeys(answer[1]) if id in self.offer]
+        self.peers.cross_off(self.address, self.offer.difference(wanted))
+        self.wanted += len(wanted)
+        if not wanted:
+            return self.turn()
+        parts, size, self.sent = self.peers.gather(wanted)
+        if not self.sent:
+            return self.turn()      # the limits allow none of it now: it stays to offer, and the next offer leaves it out
+        self.ask("/node/items", b"".join(parts), self._handed)
+
+    def _handed(self, answer):
+        """The peer has answered the hand-over. On [true], and on [false, "invalid"], what was sent
+        is crossed off: a peer is handed an item once. Any other refusal leaves it still to offer."""
+        passed = type(answer) is list and len(answer) == 1 and answer[0] is True
+        if passed or (is_refusal(answer) and answer[1] == "invalid"):
+            self.peers.cross_off(self.address, self.sent)
+            self.handed += len(self.sent)
+        if passed:
+            return self.turn()
+        if is_refusal(answer):
+            return self.end(False, f"/node/items was refused: {answer[1]}")
+        self.end(False, "the answer to /node/items was neither [true] nor a refusal")

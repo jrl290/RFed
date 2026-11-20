@@ -56,8 +56,8 @@ the default tier alone asks the VIP devices none.
 9.1): the `rfed.link` address of a node of this standard, or the `rfed.node`
 address of an old-version node (section 11). With `from_static_only = yes`
 the node takes only the listed ones for its peers. The two `channel_` limits
-are those of node peer sync (section 9.2): the most one answer of `/node/get`
-carries, and the most all such answers carry in an hour.
+are those of node peer sync (section 9.2): the most one `/node/items` carries,
+and the most the node hands over in an hour to all nodes together.
 
 LXMF's own settings stay LXMF's (section 10). The node hands them to LXMF
 from the section `[propagation]`, under the names LXMF's own daemon (lxmd)
@@ -90,9 +90,12 @@ SYNC_WAKE_WAITING = 64
 SYNC_WAKE_QUEUE = QUEUE_LIMIT * 3 // 4
 
 # ---- Section 9.1: node peer sync ------------------------------------------------
-ROUND_WAIT = 10.0               # after a round with a peer that worked, the next one starts 10 seconds later
-LONGEST_WAIT = 3600.0           # after one that failed or was refused the wait doubles each time, up to an hour
+ROUND_WAIT = 10.0               # the wait after a round that failed doubles from this; and section 11: after a round
+                                # with an old-version node that worked, the next one starts 10 seconds later
+LONGEST_WAIT = 3600.0           # after each further round that fails the wait is twice as long, up to an hour
 PEER_LIFE = 14 * DAY            # a peer that is not listed is forgotten when it has not been heard for 14 days
+HOLD_OFF = 180.0                # section 9.3: a peer whose item did not pass is refused for this long, as LXMF holds
+                                # off a peer whose messages fail their stamps (its PN_STAMP_THROTTLE)
 
 # ---- Sections 2 and 11 --------------------------------------------------------
 VERSION = 3                     # the version a node of this standard announces

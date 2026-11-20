@@ -8,8 +8,10 @@ things there, and nothing else of the old protocol:
        old-version node does
     2. it answers /rfed/offer and /rfed/get there in today's forms, to any
        caller, and asks for no identity
-    3. it runs its rounds, with those two paths, with the old-version nodes
-       whose `rfed.node` address its settings list, and with no other
+    3. it runs rounds, with those two paths, with the old-version nodes
+       whose `rfed.node` address its settings list, and with no other: every
+       10 seconds it asks such a node for the list of everything it stores,
+       and fetches what it wants of it (`OldRound`)
     4. it answers /rfed/backup/push with the bare `true`, and keeps nothing
 
 On `rfed.node`, in both directions, every byte string of the two sync requests
@@ -31,9 +33,14 @@ as long as the item's own, 180 days after the item arrived (section 10), so
 that an item the node has let go of does not come back from an old-version
 node either.
 
-Everything else of node peer sync is peers.py, and is the same for both kinds
-of node: the peers and their waits, one round at a time, the two limits, and
-the one place every item is stored and fanned out through (`Peers.keep`).
+Nodes of this standard sync another way (section 9, peers.py): each offers a
+peer what is new to that peer, once. What the two kinds of node share is in
+peers.py: the peers and the wait after a round that failed, one round at a
+time, the two limits and their hour, and the one place every item is stored
+and fanned out through (`Peers.keep`). An item taken from an old-version node
+is from then on still to offer to every peer of this standard, like any other
+item the node stores. An old-version node is offered nothing: it asks for
+itself, at `rfed.node`.
 """
 
 import struct
@@ -46,9 +53,9 @@ from RNS.vendor import umsgpack
 from .channels import post_hash, post_id
 from .distros import message_hash, message_id
 from .link import Held, link_id
-from .peers import AROUND_AN_OLD_ITEM, Round, array_header, send
-from .settings import OLD_VERSION
-from .store import MESSAGE, POST
+from .peers import AROUND_AN_OLD_ITEM, Round, array_header, is_refusal, send
+from .settings import OLD_VERSION, ROUND_WAIT
+from .store import MESSAGE, POST, Full
 
 # For `integers`: 0x40 where a byte is 0xc3, and every 0xc2 and 0xc3 made 0xcc.
 OWED_AFTER_C3 = bytes(0x40 if byte == 0xC3 else 0 for byte in range(256))
@@ -186,12 +193,12 @@ class Old:
             hash (16) | id (16) | length (4 bytes, big-endian) | item
 
         with no stamp, and a Distro Sync message without its mark. The node's two limits hold
-        here as for /node/get. Data that is no list of ids is answered with nothing, as an
-        old-version node answers what it cannot read.
+        here as for a hand-over to a peer, and the hour is the same one. Data that is no list of
+        ids is answered with nothing, as an old-version node answers what it cannot read.
         """
         def make(held):
             ids = [as_bytes(id, 16) for id in data] if type(data) is list else [None]
-            parts, size = ([], 0) if None in ids else self.peers.gather(ids, old=True)
+            parts, size, _ = ([], 0, []) if None in ids else self.peers.gather(ids, old=True)
             RNS.log(f"A caller at the old address asks for {len(ids)} item(s), and is handed {size} bytes", RNS.LOG_DEBUG)
             if not size:
                 return []
@@ -210,25 +217,49 @@ class Old:
 
 
 class OldRound(Round):
-    """A round with an old-version node: open a link to its `rfed.node`, send /rfed/offer with the
-    empty list, send /rfed/get if anything is wanted, close the link. No identity is shown: an
-    old-version node asks for none."""
+    """A round with an old-version node (section 11, item 3):
+
+        open a link to the node's rfed.node, with no identify
+        /rfed/offer    with the empty list
+        /rfed/get      for the pairs the node wants, when it wants any
+        close the link
+
+    No identity is shown: an old-version node asks for none. After a round
+    that worked, the next one starts 10 seconds after its end.
+    """
 
     aspects = ("rfed", "node")
-    offer_path, get_path = "/rfed/offer", "/rfed/get"
+    pause = ROUND_WAIT
 
     def __init__(self, peers, address):
         super().__init__(peers, address)
         self.name = f"old-version node {RNS.prettyhexrep(address)}"
+        self.asked = set()      # the ids asked for in this round
+        self.offered = 0
 
     def identify(self, link):
         pass
 
-    def ids(self, ids):
-        return [list(id) for id in ids]
+    def first(self):
+        self.ask("/rfed/offer", [], self._offered)
+
+    def _offered(self, answer):
+        """The old-version node has answered with the list of what it stores."""
+        if is_refusal(answer):
+            return self.end(False, f"/rfed/offer was refused: {answer[1]}")
+        entries = self.entries(answer)
+        if entries is None:
+            return self.end(False, "the answer to /rfed/offer was not a list of what the peer stores")
+        wanted = [id for _, id, _ in self.peers.wanted(entries)]
+        self.offered = len(entries)
+        if not wanted:
+            return self.end(True, f"{self.offered} offered, none wanted")
+        self.asked = set(wanted)
+        self.ask("/rfed/get", [list(id) for id in wanted], self._got)
 
     def entries(self, answer):
-        """What /rfed/offer answers: pairs [hash, id]. An old-version node tells no value."""
+        """What /rfed/offer answers: pairs [hash, id], here as (hash, id, None, None). An
+        old-version node tells neither what a stamp is worth nor which kind an item is."""
         if type(answer) is not list:
             return None
         entries = []
@@ -236,11 +267,30 @@ class OldRound(Round):
             hash, id = (as_bytes(pair[0], 16), as_bytes(pair[1], 16)) if type(pair) is list and len(pair) == 2 else (None, None)
             if hash is None or id is None:
                 return None
-            entries.append((hash, id, None))
+            entries.append((hash, id, None, None))
         return entries
 
+    def _got(self, answer):
+        """The old-version node has handed over what was asked for."""
+        if is_refusal(answer):
+            return self.end(False, f"/rfed/get was refused: {answer[1]}")
+        found = self.items(answer)
+        if found is None:
+            return self.end(False, "the answer to /rfed/get was not a byte string")
+        del answer
+        items, whole = found
+        try:
+            new = self.take(items)
+        except Full as full:
+            return self.end(False, f"an item was handed over that the node's storage cannot hold: {full}")
+        if not whole:
+            self.end(False, f"the answer to /rfed/get ended in the middle of an item, {new} taken in")
+        else:
+            self.end(True, f"{self.offered} offered, {len(self.asked)} wanted, {len(items)} handed over, {new} taken in")
+
     def items(self, answer):
-        """What /rfed/get answers, as ([(hash, the id the old-version node gave, item), ...], whole)."""
+        """What /rfed/get answers, as ([(hash, the id the old-version node gave, item), ...], whole);
+        None when it is no byte string. `whole` is False when it ends in the middle of an item."""
         answer = as_bytes(answer)
         if answer is None:
             return None
@@ -262,8 +312,8 @@ class OldRound(Round):
         otherwise. Nothing is checked, since nothing can be. Each item is stored under the id this
         standard gives it, with no stamp, and the id it came under is remembered beside it. An
         item whose own id the node remembers is not stored or fanned out again (section 10); the
-        id it came under is remembered all the same."""
-        distros, _ = self.peers.terms({hash for hash, _, _ in items})
+        id it came under is remembered all the same. Returns how many were new here."""
+        distros = self.peers.registered({hash for hash, _, _ in items})
         new = 0
         for hash, given, item in items:
             if hash in distros:
@@ -273,4 +323,4 @@ class OldRound(Round):
                 digest = post_hash(hash, item)
                 id, kind = post_id(digest), POST
             new += self.peers.keep(hash, hash in distros, kind, id, item, None, 0, digest, given=given)
-        return new, 0
+        return new
