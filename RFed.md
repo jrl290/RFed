@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 6 and 8 are built, with the parts of section 10 they use (`RFed-python/` in the workspace). Of section 6 it is the node's side: no push bridge and no app is built yet. The rest is not built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 8 are built, and section 10 but for the limits of node peer sync (`RFed-python/` in the workspace). Of sections 6 and 7 it is the node's side: no push bridge and no app is built yet. Sections 9 and 11 are not built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -187,7 +187,8 @@ Costs are not told here. A device reads the cost of a post from the node's
 announce (§2), and LXMF's cost and size limit from the node's
 `lxmf.propagation` announce, as any LXMF client does. Position 6 is the
 one thing an announce cannot say: the cost of a device in the VIP tier
-(§10), with 0 for "no stamp asked".
+(§10), with 0 for "no stamp asked". A VIP is told it at every hello,
+active or silent.
 
 Refusals: `no_identity`; `is_distro` (the caller's own LXMF address is a
 Distro Address registered here); `no_backup` (§7.1);
@@ -545,6 +546,11 @@ nodes (§9). Each of them checks the stamp as it does any item's (§9.3)
 and hands the message on in this same way, to every device of the Distro
 it has.
 
+No node keeps the sender with a message. So a device's backup node can
+hand it its own Distro Sync message: one that node peer sync brings while
+the backup is activated, and any at a hello with `since` (§7.2). The
+device knows its own message by its hash.
+
 ## 6. Notify: wakes
 
 A wake is one packet that tells a device holding no link to open one and
@@ -740,7 +746,8 @@ finds its home node down, and makes it silent again with a silent hello
 when the home node is back (§7.3). The state belongs to the device at that
 node and covers everything it has registered there. The registration lasts
 while the device holds its link there or has anything registered there
-(§10).
+(§10). Once it has ended the node knows nothing of the device: its next
+hello there is a first hello, and makes no silent registration active.
 
 A node is not told which node is a device's home node, and does not watch
 it. So from the moment a home node goes down until the app next finds it
@@ -751,7 +758,10 @@ device as its home node did, wakes included, until the app makes the
 registration silent again.
 
 A node whose settings say `backup = no` announces `backup` false and
-refuses a silent hello with `no_backup`.
+refuses a silent hello with `no_backup`. A refused hello changes nothing:
+an active registration the device has there stays active. A node whose
+`backup` is switched off keeps the silent registrations it has until they
+end by themselves (§10).
 
 ### 7.2 What a node does
 
@@ -779,10 +789,27 @@ item arrived, to know what arrived in the last `since` seconds. An LXMF
 message for a Device Address needs no queue: LXMF holds it for
 `/propagation/get`, and the hello's answer says how many it holds.
 
+At a hello that makes a silent registration active, the node goes by the
+device's channels and Distros as they stand at that hello, and by when
+each item arrived here. It queues every post of those channels and every
+message of those Distros, Distro Sync messages among them, that arrived no
+earlier than `since` seconds before the hello and is not in the device's
+queue already. The node keeps no record of what a device has had, and no
+time for a subscription or a registration. So it queues an item the device
+had from it before, and one that arrived before the device subscribed.
+`since` 0, or `nil`, queues nothing. Where more arrived than the device's
+queue may hold (§10), the newest are queued. An entry queued this way
+waits its 7 days (§10) from that hello.
+
+A push that is on its way when a hello makes the registration silent is
+delivered if the device confirms it. If it does not, the item stays queued
+and the device is not woken for it.
+
 A device can get the same item from both nodes: what the home node had
 queued when it went down waits there until the device pulls it, and the
-backup node may hand over the same item. A device knows an item by its
-hash (§3.4).
+backup node may hand over the same item. It can get one twice from the
+backup node too, at a second hello with `since`. A device knows an item by
+its hash (§3.4).
 
 ### 7.3 What the app does
 
@@ -1042,7 +1069,7 @@ are over. A year is 365 days.
 | `channel_transfer_limit_mb`, `channel_sync_limit_mb` | 100, 1000 | the two sync limits |
 | `static_peers`, `from_static_only` | none, no | the listed peers, and whether only they are peers |
 | `backup` | yes | whether the node takes backup registrations |
-| `[vip] subscribers` | none | the Device Addresses of the VIP devices |
+| `[vip] subscribers` | none | the Device Addresses of the VIP devices, each as 32 hex digits, with commas between them |
 
 A node sorts devices into two tiers: the **VIP tier**, for the devices its
 settings list, and the **default tier**, for every other device. Each tier
@@ -1057,6 +1084,12 @@ has its own values of six settings, under `[policy.vip]` and
 | `deferred_pull_batch_limit` | 25 | 25 | the items in one of its pull pages |
 | `allow_subscription` | yes | yes | whether it may subscribe to channels |
 | `allow_notify_registration` | yes | yes | whether it may register relays |
+
+A setting left out of `[policy.vip]` has the VIP tier's default above,
+whatever `[policy.default]` says, as at today's node. The two `allow`
+settings refuse the request. What a device registered while its tier
+allowed it stays until the device removes it or it expires, and removing
+is always allowed.
 
 LXMF's own settings stay LXMF's, and no tier touches them. A node reads
 them from a section `[propagation]`, each under the name LXMF's own daemon
@@ -1245,7 +1278,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | Today | Now | How, or why |
 |---|---|---|
 | `name`, `announce_interval_minutes`, `announce_at_start` | kept | |
-| `[policy.default]` `stamp_cost`, `stamp_flexibility`, `deferred_queue_limit`, `deferred_pull_batch_limit`, `allow_notify_registration`, `allow_subscription` | kept | The default tier (§10) |
+| `[policy.default]` `stamp_cost`, `stamp_flexibility`, `deferred_queue_limit`, `deferred_pull_batch_limit`, `allow_notify_registration`, `allow_subscription` | kept | The default tier (§10). Two defaults differ: here a `stamp_cost` left out is 16 and a `stamp_flexibility` left out is 3. At today's node a cost left out asks no stamp of a post, and a flexibility left out is 0 |
 | `[policy.vip]` (the same six), `[vip] subscribers` | kept | The VIP tier (§10). The list holds Device Addresses; today identity hashes |
 | `limit_mb`, `channel_transfer_limit_mb`, `channel_sync_limit_mb` | kept | |
 | `static_peers`, `from_static_only` | kept | They name link addresses now |
@@ -1558,3 +1591,35 @@ rebuilt or changed in place is not decided. From that build:
   for each relay after the start of a node that runs no transport (§6.3).
   The item waits, and comes with the device's next start or wake. Asking
   for the bridges' paths at a node's start would save the second.
+
+§7 and the tiers of §10 were built next, on 2026-11-20: the node's side,
+tried with a scripted device against two nodes, its home node and its
+backup node. Node peer sync is not built, so the checks handed each item
+to both nodes themselves. No app is built (§7.3). From that build:
+
+- §7 and §10 are met by the node's own store and settings, and needed no
+  call into Reticulum or LXMF.
+- Where the standard was silent, the build's reading is now the
+  standard's: what a hello with `since` queues, by the device's channels
+  and Distros as they stand at that hello and by each item's arrival, also
+  what the device had before, the newest where the queue cannot hold all,
+  and nothing for `since` 0 or `nil` (§7.2); that such an entry waits its
+  7 days from that hello (§7.2); a push on its way when a hello makes the
+  registration silent (§7.2); that a refused silent hello changes nothing,
+  and that a registration which has ended leaves no state (§7.1); that a
+  setting left out of `[policy.vip]` has the VIP tier's own default, as at
+  today's node, and that the two `allow` settings refuse the request only
+  (§10).
+- A reading taken while James was away, the writer's until he says
+  otherwise: a device's backup node can hand it its own Distro Sync
+  message (§5.5, §7.2). The other way is for a node to keep, with each
+  Distro Sync message a device hands it, which device that was. That is
+  one more thing kept about a user, and it would not cover what node peer
+  sync brings.
+- Found while checking that build: at today's node a `stamp_cost` left
+  out of `[policy.default]` asks no stamp of a post, where this standard's
+  node asks 16 (Appendix A, "Settings"). The standard is left as it was.
+  Which default it should be is James's to say.
+- For §9: a node holds, and offers its peers, a VIP's posts worth less
+  than its own default tier asks. §9.3 already has such a post stop at the
+  nodes that ask more.
