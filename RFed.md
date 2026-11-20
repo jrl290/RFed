@@ -11,10 +11,11 @@ simplifications James decided on 2026-11-19
 RFed-rust's `SPEC.md` stay as the record of the old-version node. "Today"
 below means that node (RFed-rust main, e20c938).
 
-James decided the first draft's ten open points on 2026-11-19. Appendix B
-records his answers, and the readings taken of the shorter ones. One point
-he raised afterwards is not yet decided: proof of work between nodes (the
-end of Appendix B).
+James decided the first draft's ten open points on 2026-11-19, and three
+more that came up afterwards. Appendix B records his answers, and the
+readings taken of the shorter ones. One point found since is not yet
+decided: how a Distro Sync message passes between nodes (the end of
+Appendix B).
 
 | | Today | This standard |
 |---|---|---|
@@ -214,7 +215,7 @@ From a device to the node:
 | `/distro/unregister` | `bin(16)` Distro Address | `[true]` | | 5.1 |
 | `/distro/announce` | `[bin announce, bool ratchet]` | `[true]` | `not_registered`, `bad_signature` | 5.2 |
 | `/distro/pull` | `nil` | `[true, [bin message, ...], bool more]` | | 5.4 |
-| `/distro/sync` | `bin` message | `[true]` | `not_registered`, `too_large` | 5.5 |
+| `/distro/sync` | `[bin message, bin(64) signature]` | `[true]` | `not_registered`, `bad_signature`, `too_large` | 5.5 |
 | `/notify/register` | `[bin(64) alias public key, bin(16) bridge or nil]` | `[true]` | `not_allowed`, `too_many` | 6.2 |
 | `/notify/unregister` | `[bin(16) wake address, bin(16) bridge or nil]` | `[true]` | | 6.2 |
 | `/propagation/upload` | LXMF's upload, `[float timebase, [bin message]]` | `[true]` | `stamp_invalid`, `too_large` | 8 |
@@ -306,25 +307,34 @@ days after the device's last hello at the node (§10).
 ### 4.2 Posting
 
 `/channel/publish` `[channel, post, stamp]`. The caller need not be
-subscribed. When the node asks a stamp cost, `stamp` is an LXMF stamp for
-the post, made and checked with LXMF's own stamper:
+subscribed. `stamp` is an LXMF stamp for the post, made and checked with
+LXMF's own stamper:
 
     material  = channel (16 bytes) followed by post
     workblock = LXStamper.stamp_workblock(SHA-256(material), expand_rounds = 16)
-    valid when  LXStamper.stamp_value(workblock, stamp) >= cost - flexibility
+    value     = LXStamper.stamp_value(workblock, stamp); 0 when stamp is nil
+    valid when  value >= cost - flexibility
 
 `cost` and `flexibility` are those of the caller's tier (§10). The device
 takes `cost` from the newest announce of the node it has heard (§2), or,
 in the VIP tier, from its hello's answer (§3.2). When the node asks the
-caller no cost, `stamp` is `nil`, and one sent anyway is ignored. The node
-refuses a bad or missing stamp with `stamp_invalid`, a post of more than
+caller no cost, `stamp` may be `nil`. The node refuses a stamp worth too
+little, or a missing one, with `stamp_invalid`, a post of more than
 1,000,000 bytes with `too_large`, and a hash that is a Distro Address
 registered at it with `is_distro`. A device refused with `stamp_invalid`
 asks the network for the node's announce before it stamps another post:
 the cost may have changed.
 
-The node stores an accepted post without its stamp under a new random
-16-byte id, answers `[true]`, and fans it out.
+The node stores an accepted post with its stamp, answers `[true]`, and
+fans it out. The post's id is the first 16 bytes of SHA-256(material), so
+it is the same at every node. A post the node already holds is answered
+`[true]` and is not fanned out again.
+
+The stamp stays with the post because every node the post reaches checks
+it again, at the cost that node announces (§9.3). A post stamped for less
+goes no further than the nodes that ask no more. So a device that is
+asked less than its node announces, or nothing, may still stamp at the
+announced cost or above: the node keeps whatever stamp it is given.
 
 ### 4.3 Channel Fanout
 
@@ -338,8 +348,8 @@ device included:
         if its subscription has the wake flag: wake it (§6)
 
 A device whose registration here is silent is handled as §7.2 says. A post
-that arrives from another node (§9) is fanned out the same way; its stamp
-was checked where it was posted.
+that arrives from another node is fanned out the same way, once its stamp
+has passed this node's own check (§9.3).
 
 ### 4.4 Pulling
 
@@ -365,8 +375,9 @@ Distro Fanout only.
 under the Distro. `signature` is the Distro identity's signature over the
 caller's own 64-byte public key: it proves that a holder of the Distro's
 key wants this device in. The node checks it against the public key of the
-link's identity and refuses with `bad_signature`. This is the only
-signature in any payload.
+link's identity and refuses with `bad_signature`. It keeps the Distro's
+public key with the registration. This signature and the one on a Distro
+Sync message (§5.5) are the only two a payload carries.
 
 `/distro/unregister` `Distro Address` removes the caller from the Distro at
 this node. A device removes only itself.
@@ -415,9 +426,10 @@ between clients.
 A node sees LXMF messages as a propagation node does (§8). A message whose
 destination (its first 16 bytes) is a Distro Address registered here is
 taken by RFed: LXMF does not keep it and does not offer it to LXMF peers.
-RFed stores it without its propagation stamp. Its id is the first 16 bytes
-of the hash of those stored bytes, so it is the same at every node. A
-message the node already holds is not fanned out again.
+LXMF has checked its propagation stamp by then, and hands RFed the message
+and the stamp apart. RFed stores both. The message's id is the first 16
+bytes of SHA-256 of the message without the stamp, so it is the same at
+every node. A message the node already holds is not fanned out again.
 
 Distro Fanout, for each device registered under the Distro at this node:
 
@@ -428,8 +440,9 @@ Distro Fanout, for each device registered under the Distro at this node:
         wake it (§6)
 
 A device whose registration here is silent is handled as §7.2 says. Distro
-messages travel between nodes by node peer sync (§9), to every node
-where the Distro has a device, and are fanned out there on arrival.
+messages travel between nodes by node peer sync (§9), each with its
+stamp, to every node where the Distro has a device. Each of those nodes
+checks the stamp again and then fans the message out (§9.3).
 
 ### 5.4 Pulling
 
@@ -440,19 +453,29 @@ Distro at once (§3.5). Each message starts with its Distro Address.
 
 Distro Sync is what a device sends to its own Distro so that the user's
 other devices have it too. It goes straight to RFed, not through LXMF's
-upload.
+upload, and costs the device no stamp. In place of a stamp it carries a
+signature made with the Distro's key, which only the user's devices hold.
 
-`/distro/sync` `message`: one LXMF message addressed and encrypted to the
-Distro, as LXMF would upload it but with no propagation stamp:
+`/distro/sync` `[message, signature]`. `message` is one LXMF message
+addressed and encrypted to the Distro, as LXMF would upload it but with no
+propagation stamp:
 
     Distro Address (16) | encrypted part
 
-The caller must be registered here under that Distro (`not_registered`),
-and the message may not be larger than the node's LXMF limit, the one its
-`lxmf.propagation` announce gives (`too_large`).
+`signature` is the Distro identity's signature over these 65 bytes:
 
-The node stores it as any message for the Distro (§5.3) and hands it to the
-Distro's other devices here, not back to the caller:
+    "rfed.distro.sync" (16 ASCII bytes) | 0x01 | Distro Address (16) | SHA-256(message) (32)
+
+It is the signature today's apps make for Distro Sync. The node checks it
+with the Distro's public key, which it holds from the registration (§5.1),
+and refuses with `bad_signature`. The caller must be registered here under
+that Distro (`not_registered`), and the message may not be larger than the
+node's LXMF limit, the one its `lxmf.propagation` announce gives
+(`too_large`).
+
+The node stores the message with its signature, under the id any message
+for the Distro has (§5.3), and hands it to the Distro's other devices
+here, not back to the caller:
 
     if the device holds its link here:
         push /lxmf/delivery; done when it answers [true]
@@ -463,8 +486,10 @@ Distro's other devices here, not back to the caller:
         the entries it may (§10)
 
 So a user's own traffic wakes none of their devices; they fetch it at
-their next start or wake. A node that receives the message by node peer
-sync cannot tell it from any other message for the Distro, and wakes.
+their next start or wake. The signature travels with the message to other
+nodes (§9). A node that receives it there checks it, knows the message by
+it for Distro Sync, and hands it on in this same way, to every device of
+the Distro it has.
 
 ## 6. Notify: wakes
 
@@ -744,10 +769,13 @@ What RFed does when LXMF takes in a message, from a device or from a peer:
 
 ## 9. Node peer sync
 
-Nodes pass channel posts and Distro messages to each other. The sync is
-the one old-version nodes run today, with the same two requests, rounds
-and limits, on the link address. Where this section leaves something open,
-a node does as a standard LXMF propagation node does with its peers.
+Nodes pass channel posts and Distro messages to each other. The sync runs
+as the one old-version nodes run today: the same two requests, rounds and
+limits, on the link address. What this standard adds is LXMF's rule for a
+message's stamp: every item travels with its stamp, or with the signature
+that stands in for one (§5.5), and every node checks it for itself
+(§9.3). Where this section leaves something open, a node does as a
+standard LXMF propagation node does with its peers.
 
 ### 9.1 Peers and rounds
 
@@ -764,7 +792,9 @@ identify, §3.1), send `/node/offer`, send `/node/get` if anything is
 wanted, close the link. After a round that worked, the next one starts 10
 seconds later. After one that failed or was refused, the wait doubles each
 time, from 10 seconds up to an hour; the peer's announce, or a round that
-works, ends the wait.
+works, ends the wait. A round in which the peer handed over an item that
+did not pass (§9.3) counts as failed, and the peer's announce does not end
+the wait after it.
 
 ### 9.2 The two requests
 
@@ -778,7 +808,7 @@ link's identity (§3.1) and works out the link address that identity gives
     otherwise                                     the answer below
 
 Neither answer below can be mistaken for a refusal: the first is a list of
-pairs, the second a `bin`.
+lists, the second a `bin`.
 
 A node knows another as a peer once it has heard its announce, or by its
 settings. So a node that has just started is answered by every node that
@@ -788,33 +818,77 @@ between the two, in either direction, begins then.
 
 `/node/offer`. Data: the ids of what the asking node holds for its own
 devices' channels and Distros, `[bin(16) id, ...]` (today's nodes send
-this list and none reads it). Answer: one pair for every item the
+this list and none reads it). Answer: one entry for every item the
 answering node stores,
 
-    [ [bin(16) hash, bin(16) id], ... ]
+    [ [bin(16) hash, bin(16) id, uint value or nil], ... ]
 
-where `hash` is the channel hash or Distro Address and `id` is the id of a
-post (§4.2) or of a Distro message (§5.3).
+where `hash` is the channel hash or Distro Address, `id` is the id of a
+post (§4.2) or of a Distro message (§5.3), and `value` is what the item's
+stamp is worth: a post's as §4.2 works it out, a Distro message's as LXMF
+works out the worth of a propagation stamp, and 0 for an item with no
+stamp. A Distro Sync message has a signature and no stamp (§5.5); its
+`value` is `nil`.
 
-The asking node wants a pair when `hash` is a channel one of its devices
-subscribes to, or a Distro Address one of its devices is registered under,
-and it holds no item with that `id`.
+The asking node wants an entry when it holds no item with that `id`, and
+
+    hash is a channel one of its devices subscribes to, and
+        value >= the cost the asking node announces, less its flexibility (§10)
+    or hash is a Distro Address one of its devices is registered under, and
+        value is nil, or
+        value >= the cost LXMF asks at the asking node for a propagation
+                 stamp, less LXMF's flexibility
+
+So a node does not fetch an item it would then refuse (§9.3). LXMF has the
+same rule from the other side: a node does not offer a peer a message
+stamped for less than that peer asks.
 
 `/node/get`. Data: the wanted ids, `[bin(16) id, ...]`. Answer: one `bin`
 that holds the items one after another, each as
 
-    hash (16) | id (16) | length (4 bytes, big-endian) | item
+    hash (16) | proof length (1 byte) | proof | item length (4 bytes, big-endian) | item
 
-up to the answering node's limits (§10): 100 MB in one answer, and 1000 MB
-an hour for all peers together. What does not fit is left out and comes in
-a later round.
+`item` is the post, or the Distro message without its stamp. `proof` is
+the item's stamp (32 bytes), a Distro Sync message's signature (64 bytes),
+or nothing (length 0) for an item that has no stamp. The answer goes up to
+the answering node's limits (§10): 100 MB in one answer, and 1000 MB an
+hour for all peers together. What does not fit is left out and comes in a
+later round.
 
 ### 9.3 Taking items in
 
-The asking node stores each item under the id it came with. An item it did
-not hold is fanned out: by the Distro Fanout (§5.3) when its hash is a
-Distro Address registered here, by the Channel Fanout (§4.3) otherwise,
-never both. Stamps are not checked again.
+A node takes nothing on a peer's word. For each item of an answer it makes
+the id itself and checks the proof, as LXMF checks the stamp of every
+message a peer hands over:
+
+    hash is a Distro Address registered here:
+        the item must begin with that address
+        id = first 16 bytes of SHA-256(item)
+        proof of 32 bytes, a propagation stamp: LXMF's own check,
+            LXStamper.validate_pn_stamp(item | proof, cost), where cost is
+            what LXMF asks at this node, less LXMF's flexibility
+        proof of 64 bytes, a signature: made with the Distro's key over
+            the bytes §5.5 gives
+        no proof: passes only where that cost is 0
+    otherwise the hash is a channel:
+        id = first 16 bytes of SHA-256(hash | item)
+        proof: a stamp of 32 bytes, or none
+        passes when its value, worked out as in §4.2, is at least the
+            cost this node announces, less its flexibility (§10)
+
+    in both cases the id must be one the node asked for in this round
+
+An item that passes is stored with its proof and fanned out: by the Distro
+Fanout when its hash is a Distro Address registered here (§5.3, or §5.5
+when it carries a signature), by the Channel Fanout (§4.3) otherwise,
+never both. An item that does not pass is not stored. The others of the
+same answer are kept, and the round counts as failed (§9.1).
+
+A node asks its own cost of every post that reaches it this way, whoever
+posted it and whatever the poster was asked. A post stamped for a node
+that asks less, or at a VIP's own cost, stops at the nodes that ask more,
+and a node that asks no cost takes any post. LXMF does the same with its
+messages.
 
 ## 10. Limits, expiry and privacy
 
@@ -868,7 +942,7 @@ has its own values of six settings, under `[policy.vip]` and
 
 | Setting | Default tier | VIP tier | What it sets for a device of the tier |
 |---|---|---|---|
-| `stamp_cost` | 16 | 8 | the cost of its posts; 0 asks none. The default tier's is the cost the node announces |
+| `stamp_cost` | 16 | 8 | the cost of its posts; 0 asks none. The default tier's is the cost the node announces, and the one it asks of every post another node hands it (§9.3) |
 | `stamp_flexibility` | 3 | 2 | how far below the cost a stamp may fall |
 | `deferred_queue_limit` | 256 | 1024 | its queue |
 | `deferred_pull_batch_limit` | 25 | 25 | the items in one of its pull pages |
@@ -895,6 +969,12 @@ LXMF's own settings stay LXMF's, and no tier touches them.
   A peer is not a trusted party: unless a node takes only its listed
   peers, any node whose announce it has heard is one, as with LXMF. For as
   long as `rfed.node` is kept, a node also answers any caller there (§11).
+- A Distro Sync message is known for what it is wherever it goes: it
+  carries a signature where every other message for a Distro carries a
+  stamp, and the offer says so (§5.5, §9.2). So any peer can tell, for a
+  Distro Address, which of the stored messages the user's own devices
+  sent, and when each arrived. Today only the node a device hands it to
+  knows. Whether this stays is not yet decided (the end of Appendix B).
 - Anyone who learns an announced wake address can send it a packet. A
   device therefore acts only on a wake that names its home or backup node,
   and all it then does is link and say hello.
@@ -910,13 +990,22 @@ also does the following, and nothing else of the old protocol:
 1. It holds `rfed.node` under its identity and announces it as an
    old-version node does, with the app_data
    `[name, channel stamp cost or nil, 2, LXMF stamp cost or nil, LXMF limit in kB or nil]`.
-2. It answers there `/rfed/offer` and `/rfed/get`, which are `/node/offer`
-   and `/node/get` (§9.2) under their old paths. There it answers any
-   caller and asks for no identity, as old-version nodes do.
-3. It runs its rounds with an old-version peer on that peer's `rfed.node`,
-   with those two paths. An old-version peer is one it knows from an
-   `rfed.node` announce, or by an `rfed.node` address in its settings, and
-   not from a version-3 link announce.
+2. It answers there `/rfed/offer` and `/rfed/get`, the two requests of
+   §9.2 under their old paths and in today's forms. The offer is answered
+   with pairs `[hash, id]`, and each item of the other is
+
+       hash (16) | id (16) | length (4 bytes, big-endian) | item
+
+   with no stamp and no signature. There it answers any caller and asks
+   for no identity, as old-version nodes do.
+3. It runs its rounds, with those two paths, with the old-version nodes
+   whose `rfed.node` address its settings list, and with no other
+   old-version node. An old-version node keeps no stamp and no signature,
+   so nothing it hands over can be checked (§9.3): the operator's list is
+   all that stands for those items. The node wants a pair when the hash
+   is a channel one of its devices subscribes to, or a Distro Address one
+   of its devices is registered under, and it holds no item with that id.
+   It stores what it gets and fans it out as today's node does.
 4. It answers `/rfed/backup/push` there with the bare msgpack value `true`,
    and keeps nothing of it. An old-version node that is refused, or not
    answered, sends the same push again every 30 seconds.
@@ -926,8 +1015,17 @@ On `rfed.node`, in both directions, every byte string of `/rfed/offer` and
 is written as a msgpack array of integers 0 to 255, one for each byte, and
 not as `bin`. Old-version nodes write them so and read nothing else.
 
-Posts and Distro messages cross between old and new nodes unchanged: their
-ids are made the same way on both.
+An old-version node gives a post a random id, and a Distro message the id
+of §5.3. A new-version node stores every item under the id this standard
+gives it (§4.2, §5.3). For an item it took from an old-version node it
+also keeps the id that node gave: it does not ask for that id again, and
+on `rfed.node` it names the item by that id. Every other item it names
+there by its own id; an old-version node takes any id.
+
+An item taken from an old-version node has no stamp and no signature. To
+new-version nodes it is worth 0 (§9.2), so it passes on only to a node
+that asks no cost. Until the old-version nodes are gone, a new-version
+node gets their posts and Distro messages by listing them itself.
 
 Every other old address, request, payload form and packet lives only on
 old-version nodes. A device of this standard uses only version-3 nodes; an
@@ -958,7 +1056,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | (none) | new: `/hello` | One hello at a start in place of the chatter for each channel. It also says whether the node is to serve the device or keep its registration silent, as a backup |
 | `/channel/subscribe` | changed | `[channel, wake]`, the caller known from the link; was `[channel, public key, signature]`. Answers `[true]`; was `[true, stamp cost]` or a bare `false`. Not sent at every start |
 | `/channel/unsubscribe` | changed | `channel` alone; was the same signed payload as subscribe |
-| `/channel/publish` | changed | A msgpack array; was one byte string ending in the stamp. `too_short`, `stamp_too_short` and `stamp_legacy` are now `invalid` or `stamp_invalid`; `store_failed` is `failed`; `too_large` and `is_distro` are new |
+| `/channel/publish` | changed | A msgpack array; was one byte string ending in the stamp. `too_short`, `stamp_too_short` and `stamp_legacy` are now `invalid` or `stamp_invalid`; `store_failed` is `failed`; `too_large` and `is_distro` are new. The post is stored with its stamp, under an id made from it; was stored without, under a random id (§4.2) |
 | `/channel/pull` | changed | Answers `[true, [post, ...], more]`; was `[[[hash, post], ...], more]` with bare numbers for errors. No longer renews the subscription |
 | `/channel/stream/open` | gone | The hello makes the link the device's link for all its channels |
 | `/propagation/stream/open` | gone | The same |
@@ -973,8 +1071,8 @@ old-version node is gone, this section and `rfed.node` go with it.
 | `/distro/announce` | changed | `[announce, ratchet]`; was `[flags and announce, Distro key, signature]`. The outer signature is replaced by the rule that the caller is registered under the Distro. Handed in when the node holds none, when what it says changes, and at a hello once a day at most; was handed in at every start |
 | `/distro/pull` | changed | Answers `[true, [message, ...], more]`; was pairs with the Distro Address |
 | `/distro/list` | gone | No app calls it |
-| (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19 |
-| `/node/offer`, `/node/get` | changed | Answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin` (§9.2). Today they are arrays of integers, a form kept only toward old-version nodes (§11) |
+| (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19. It carries the signature today's apps put in LXMF's upload, and no stamp (§5.5) |
+| `/node/offer`, `/node/get` | changed | Answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin` (§9.2). Today they are arrays of integers, a form kept only toward old-version nodes (§11). The offer also tells what each item's stamp is worth. Each item comes with its stamp or signature, and without its id, which the asking node makes itself; today an item comes with its id and no stamp (§9.2) |
 | `/node/backup/push` | gone | The app arranges the backup |
 | `/node/capabilities` | gone | No app calls it. The cost of a post is read from the node's announce |
 
@@ -1004,7 +1102,12 @@ old-version node is gone, this section and `rfed.node` go with it.
 | Today | Now | How, or why |
 |---|---|---|
 | The signed payload `[value, public key, signature]` | gone | The link's identity, proven by Reticulum's identify (§3.1), serves every request |
-| The Distro Sync proof in LXMF's upload | gone | `/distro/sync` |
+| The Distro Sync proof in LXMF's upload | moved | The same signature goes in `/distro/sync` and stays with the message from node to node (§5.5). The message needs no LXMF stamp; today it needs one |
+| A stamp is checked once, where an item enters, and is not kept | changed | Kept with the item and checked again by every node it reaches, as LXMF does with a message's stamp; decided 11-19 (§9.3) |
+| A node stores whatever another node hands it, under the id it is told | changed | It makes the id itself and checks the stamp or signature; what does not pass is not stored, and that node waits (§9.1, §9.3) |
+| A post's id is 16 random bytes | changed | Made from the post, so one stamp pays for one post however often it is handed over (§4.2) |
+| A Distro Sync message that arrives from another node wakes like any message | changed | Known by its signature at every node, and wakes only at the bounds (§5.5) |
+| Sync with any old-version node that is heard | changed | Only with the old-version nodes the settings list: their items carry no stamp (§11) |
 | A sync upload goes to every device, the sender included | changed | To the Distro's other devices |
 | The wake `{"receiver", "channel", "message"}`, sent to a relay found by trying two names | changed | `[node, message, channel]`, encrypted to the alias; the bridge gets `[wake address, id, encrypted wake]` |
 | The bridge's registration map, unsigned | changed | `/register` on a link identified with the alias |
@@ -1013,7 +1116,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | The capabilities map | gone | With its request |
 | The cost of a post told in the announce, in the answer to every subscribe, and in the capabilities | changed | In the announce alone, as LXMF tells a stamp cost; a VIP's own cost in the hello's answer |
 | The backup push payload, the node's choice of a backup, rows dropped after 180 s, "not heard" after 90 s | gone | The app makes a backup registration at a node it chooses, and activates it itself when it finds its home node down. No node watches another (§7) |
-| The VIP tier | kept | Two tiers as today (§10). A VIP is listed by its Device Address; today by its identity hash. Its stamp cost applies to its posts, and the hello tells it that cost; today the poster is not known, so everyone pays the default tier's |
+| The VIP tier | kept | Two tiers as today (§10). A VIP is listed by its Device Address; today by its identity hash. Its stamp cost applies to its posts, and the hello tells it that cost; today the poster is not known, so everyone pays the default tier's. Other nodes ask their own cost of a post that reaches them (§9.3) |
 | A peer that is not listed is forgotten two hours after its last announce | changed | After 14 days not heard, as LXMF forgets a peer (§9.1) |
 | Protocol versions 1 and 2 side by side | gone | Version 3 only |
 | A subscription renewed by subscribing, pulling or naming it on a link | changed | Renewed by the hello |
@@ -1043,7 +1146,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 ## Appendix B. Decisions
 
 James decided these on 2026-11-19, and his words are quoted. The numbers
-are those of the first draft's questions; 11 and 12 came up afterwards.
+are those of the first draft's questions; 11 to 13 came up afterwards.
 
 1. **The VIP tier.** Asked whether to remove it: "No. It stays". §10.
 2. **Three requests no app sends.** "I think we need to have the "Forget
@@ -1142,6 +1245,18 @@ are those of the first draft's questions; 11 and 12 came up afterwards.
     standard: the two requests are answered only to a caller that has
     identified itself and is one of the node's peers. §9.2. On `rfed.node`
     nothing changes until it goes (§11).
+13. **Proof of work between nodes.** "Yes, as LXMF does". He had asked:
+    "Do we not have any proof of work between nodes?" For ordinary LXMF
+    messages there is, and it is LXMF's own. RFed's own sync had none, in
+    today's node and in this standard as first written: a stamp was
+    checked once, where an item entered, and not kept, and a node stored
+    whatever another node handed it. A node syncs with any node whose
+    announce it has heard, so whoever announced as a node could put posts
+    into any channel, and messages into any Distro, without paying for
+    them. What was put to him: a stamp stays with its item, and every node
+    checks it again at its own cost, as LXMF does with a message's stamp.
+    The choice not taken: as today, the cost paid once and nodes taking
+    each other's items on trust. §4.2, §5.3, §5.5, §9, §11.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
@@ -1194,70 +1309,52 @@ otherwise.
   sync has neither, and they would change who syncs with whom. LXMF's
   proof of work between nodes was left out of this reading, for a reason
   that does not hold (that no node pushes into another: a node asks every
-  peer for items, which protects it no better). Whether it belongs here
-  is not yet decided (below).
+  peer for items, which protects it no better). James decided it
+  afterwards (item 13).
+- *"As LXMF does"* is read with what was put to him beside it. A Distro
+  Sync message has no stamp (item 9), so it carries a signature made with
+  the Distro's key, which costs a device no work; it is the one today's
+  apps already make. A VIP's own cost of a post holds at its node, and
+  every other node asks its own. A post from a node that asks no cost
+  stops at the nodes that ask one. Old-version nodes' items are taken
+  only from the old-version nodes a node's settings list. LXMF's other
+  proof of work, the key a node works out before it hands messages to a
+  peer, is not taken over: it is paid once and prices nothing after that.
+  Five things follow that were not put to him in so many words:
+  - a post's id is made from the post and is no longer random, so that
+    one stamp pays for one post however often it is handed over (§4.2);
+  - the offer tells what each stamp is worth, so that a node does not
+    fetch, round after round, what it would refuse (§9.2);
+  - a Distro Sync message that arrives from another node is known by its
+    signature, and wakes only at the bounds, as at the node it was handed
+    in to (§5.5);
+  - after a round with an item that did not pass, the peer's announce
+    does not end the wait (§9.1);
+  - a device that is asked less than its node announces may stamp higher,
+    so that its post passes other nodes too (§4.2).
 
-**Not yet decided.** Raised by James on 2026-11-19: "Do we not have any
-proof of work between nodes?" Until he decides, the text describes today's
-node.
+**Not yet decided.** Found while item 13 was written into the text, and
+put to James on 2026-11-19. Until he decides, the text has the signature,
+as it was put to him with item 13.
 
-- *Proof of work between nodes.* For ordinary LXMF messages there is, and
-  it is LXMF's own (§8). A node that hands messages to another first works
-  out a key for the two of them, at the cost the receiving node announces.
-  Every message keeps its stamp, and each node checks it again at its own
-  cost before it stores the message; a peer whose messages fail is cut off
-  and made to wait.
+- *How a Distro Sync message passes between nodes.* With the signature
+  (§5.5) a Distro Sync message is recognisable. It carries 64 bytes where
+  every other message for a Distro carries a stamp, the offer says so
+  (`value` is `nil`, §9.2), and anyone who has the Distro's announce can
+  check the signature. Node peer sync answers any peer, and a peer is any
+  node whose announce has been heard (§9.1). So any node can tell, for
+  any Distro Address, which of the stored messages the user's own devices
+  sent, and when each arrived. Today those cannot be told from messages
+  that others sent to the user, except by the node a device hands them
+  to. What a message says stays hidden either way. This was not said when
+  the signature was put to him. It cannot be hidden: a stamp can be
+  checked by anyone, so whatever passes without one shows that it does.
 
-  RFed's own sync has neither, today and in this text. A post's stamp is
-  checked once, by the node it is posted at, and is not kept (§4.2). A
-  message for a Distro that came through LXMF had its stamp checked by
-  LXMF, and RFed does not keep it (§5.3). A Distro Sync message has none
-  (§5.5, item 9). A node stores what a peer hands it as it comes, under
-  the id it is told (§9.3). And a peer is any node whose announce it has
-  heard, unless its settings take only listed ones (§9.1).
-
-  So the cost of a post, and LXMF's cost of a message to a Distro, are
-  paid only by a sender who comes through a device's link or LXMF's
-  upload. Whoever announces a version-3 link address is asked what it
-  holds by every node that hears it and does not keep to listed peers. It
-  can answer with items of its own making, for any channel those nodes'
-  devices subscribe to and any Distro registered at them (§9.2). Each
-  node stores them, hands them to the devices, queues them, and wakes
-  phones for them. Nothing is paid for any of it, and nothing about an
-  item shows a node whether work was done for it.
-
-  This becomes permanent with the freeze: what a node keeps with an item,
-  how an id is made, and what `/node/get` carries are the standard.
-
-  The choices:
-
-  1. As LXMF does. An item keeps its stamp, the stamp travels with it,
-     and every node checks it at its own cost before it stores the item.
-     That would change:
-     - §4.2: a post is stored with its stamp, and its id is made from
-       `channel | post` (the hash a wake already names, §6.3) and is no
-       longer random, so that one stamp pays for one post however often a
-       peer hands it over;
-     - §5.3: a message for a Distro is stored with LXMF's stamp;
-     - §9.2, §9.3: `/node/get` carries the stamp; the asking node makes
-       the id itself, checks the stamp, and stores nothing that fails; a
-       peer that hands over such items waits as after a failed round;
-     - §5.5: a Distro Sync message has no stamp. It would need a proof of
-       its own that any node can check: a signature made with the
-       Distro's key, which every node with a device under the Distro
-       holds (§5.1). The other way is a stamp for every Distro Sync
-       message, which item 9 set aside;
-     - §10: each node asks its own cost, as with LXMF. A VIP's own cost
-       of a post would count at its node only, and a post from a node
-       that asks no cost would stop at the nodes that ask one;
-     - §11: an old-version node keeps no stamps and makes a post's id at
-       random, so a new-version node could take its items only on its
-       operator's word, from old-version nodes its settings list.
-  2. As today. The cost is paid once, where an item enters, and nodes take
-     each other's items on trust. The standard then says so in plain
-     words, and an operator who will not trust nodes it has only heard of
-     takes only its listed peers (§9.1).
-
-  LXMF's other proof of work, the key for a pair of nodes, is worked out
-  once and prices nothing after that. Taken over alone it would close
-  nothing.
+  The other choice: a Distro Sync message carries LXMF's stamp like any
+  message for the Distro, as it does today. `/distro/sync` then takes the
+  message with its stamp; there is no signature, no `nil` in the offer,
+  and one kind of proof between nodes. The node a device hands it to
+  still knows it for Distro Sync, by the request, and wakes only at the
+  bounds. Every other node cannot tell, and wakes, as today's nodes do.
+  The device works out one stamp for each Distro Sync message, as today's
+  apps do; item 9 had taken that work away.
