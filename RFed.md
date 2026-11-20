@@ -690,6 +690,19 @@ once. The bridge sends each push once and drops a wake for an address it
 does not know. It can read neither the device's address nor what the wake
 is for.
 
+The two bridges that run today take this form beside their old ones
+(§11). They build and send each push as they do today, but for what it
+carries:
+
+    Apple    body    { "aps": as the bridge's settings have it,
+                       "rfed": { "id": id, "wake": wake } }
+             header  apns-collapse-id: id
+    Google   a data message with the two fields "id" and "wake"
+
+A Google data message is shown by the app, which shows one notification
+for one `id`. An Apple bridge refuses an `environment` that is neither of
+the two with `invalid`. A Google bridge does not read it.
+
 ### 6.5 A device's own wake address
 
 A device hosts its wake address, and registers a relay with no bridge, in
@@ -1334,7 +1347,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | Sync with any old-version node that is heard | changed | Only with the old-version nodes the settings list: their items carry no stamp (§11) |
 | A sync upload goes to every device, the sender included | changed | To the Distro's other devices |
 | The wake `{"receiver", "channel", "message"}`, sent to a relay found by trying two names | changed | `[node, message, channel]`, encrypted to the alias; the bridge gets `[wake address, id, encrypted wake]` |
-| The bridge's registration map, unsigned | changed | `/register` on a link identified with the alias |
+| The bridge's registration map, unsigned | changed | `/register` on a link identified with the alias. A token ends one year after it was last registered; today it never ends |
 | The push's `rfed` fields: receiver, channel, message, in hex | changed | `id` and the encrypted `wake` |
 | The retry schedule in `Notify.md` | gone | A wake is sent once |
 | The capabilities map | gone | With its request |
@@ -1365,7 +1378,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | `lxmf_propagation_autopeer`, `lxmf_propagation_from_static_only`, `lxmf_propagation_sequential_validation`, `lxmf_propagation_static_peers_bypass_sequential`, `lxmf_propagation_max_inbound_syncs`, `transfer_limit_mb`, `sync_limit_mb`, `propagation_peers`, `peering_cost` | not in this standard | LXMF's own settings |
 | `[reticulum]`, `[interfaces]` | not in this standard | Reticulum's own |
 | Command-line flags (`--config`, `--rnsconfig`, `--identity`, `--name`, `--announce-interval`, `--no-announce-at-start`, `--stamp-cost`, `--stamp-flexibility`, `--peering-cost`, `--storage-limit`, `--static-peer`, `--from-static-only`, `-v`, `-q`, `-h`) | not in this standard | Implementation |
-| Bridge settings (`[bridge]` `identity_path`, `db_path`, `rns_config`, `rns_tcp_host`, `rns_tcp_port`, `rns_tcp_endpoints`; `[apns]` `key_file`, `key_id`, `team_id`, `bundle_id`, `sandbox`, `push_type`, `alert_title`, `alert_body`, `token_ttl`) | not in this standard | A bridge's own; `token_ttl` gives way to the one-year rule |
+| Bridge settings (`[bridge]` `identity_path`, `db_path`, `rns_config`, `rns_tcp_host`, `rns_tcp_port`, `rns_tcp_endpoints`; `[apns]` `key_file`, `key_id`, `team_id`, `bundle_id`, `sandbox`, `push_type`, `alert_title`, `alert_body`, `token_ttl`) | not in this standard | A bridge's own. `token_ttl` is how long the bridge reuses its own sign-in at Apple or Google, and has nothing to do with a device's push token |
 
 ## Appendix B. Decisions
 
@@ -1521,6 +1534,10 @@ otherwise.
   either, until the operator sets the VIP tier's cost. Today's node has 8
   for a VIP where none is set and never applies it: it asks every poster
   what the default tier asks.
+- *"add the new form to the Rust bridges"* is read for both bridges, and
+  as adding: what they do for old-version nodes stays as it is until
+  those are gone (§11). What Google's push carries had not been written;
+  it is today's data message with the two new fields (§6.4).
 
 - *"Anything that is a registration"* is read as everything a hello
   renews: the device's subscriptions, its registrations under Distros and
