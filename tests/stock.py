@@ -21,7 +21,12 @@ sends what a node would send. A check that fails there names rfed/wakes.py.
 The part after it tries what node peer sync leans on (section 9): an answer of
 megabytes sent as a Resource, what the asking end is told when such an answer
 fails on a link that stays up, and how a link to a host that no longer answers
-ends. A check that fails there names rfed/peers.py.
+ends. Then the request of megabytes that a hand-over is (/node/items): that
+its data arrives whole, up to the 100 MB one hand-over may carry; and what the
+asking end is told when a request that left as a Resource is answered late,
+or never. That differs between a request Reticulum sends as one Resource and
+one it sends as more than one, and both are tried. A check that fails there
+names rfed/peers.py.
 """
 
 import argparse
@@ -105,7 +110,21 @@ def far_main(args):
                      request_id=request_id, is_response=True, auto_compress=False)
         return None
 
-    for path, generator in (("/who", who), ("/echo", echo), ("/silent", silent), ("/order", in_order), ("/page", page)):
+    def digest(path, data, request_id, link_id, remote_identity, requested_at):
+        # What a node's hand-over leans on (section 9.2): the data of a request, megabytes of it.
+        whole = type(data) is bytes
+        events.emit("request_seen", size=len(data) if whole else None, digest=RNS.Identity.full_hash(data) if whole else None,
+                    seconds=time.time() - requested_at)
+        return [True, len(data) if whole else None]
+
+    def late(path, data, request_id, link_id, remote_identity, requested_at):
+        # An answer that takes longer to make than Reticulum waits for one. `data` is [seconds, padding].
+        time.sleep(data[0])
+        events.emit("late_answered", seconds=time.time() - requested_at, size=len(data[1]))
+        return [True, "late"]
+
+    for path, generator in (("/who", who), ("/echo", echo), ("/silent", silent), ("/order", in_order), ("/page", page),
+                            ("/digest", digest), ("/late", late)):
         destination.register_request_handler(path, generator, allow=RNS.Destination.ALLOW_ALL)
 
     def push(link, path, data, tag, hook=False):
@@ -520,7 +539,8 @@ def body(args):
                     f"answers a push")
 
         # ---- 9.2: an answer of megabytes
-        # A node answers /node/offer and /node/get with a Resource it makes from bytes (rfed/peers.py, `send`).
+        # A node answers /node/offer, and /rfed/offer and /rfed/get at its old address, with a Resource it makes
+        # from bytes (rfed/peers.py, `send`).
         # (On a TCP interface RNS 1.5.2 gives a link packets of up to 262 kB, so megabytes move in a few packets here.)
         near = Near(RNS, far_hash)
         size = 3_000_000
@@ -576,6 +596,93 @@ def body(args):
                             "with a peer that has stopped; the node runs no timer of its own for it",
                      reported and link.status == RNS.Link.CLOSED and link.teardown_reason == RNS.Link.TIMEOUT,
                      f"reported closed after {took:.1f} s; status {link.status}, reason {getattr(link, 'teardown_reason', None)}")
+
+        # ---- 9.2: a request of megabytes
+        # A node hands its items to a peer as the data of the request /node/items (rfed/peers.py): up to 100 MB of it.
+        near = Near(RNS, far_hash)
+        tried = []
+        for size, bound in ((100_000, 30.0), (3_000_000, 60.0), (30_000_000, 300.0), (100_000_000, 900.0)):
+            data = os.urandom(size)
+            want = RNS.Identity.full_hash(data).hex()
+            moved = [time.time()]
+            done, result = near.send("/digest", data)
+            del data
+            receipt = result["receipt"]
+            # `RequestReceipt.resource` and `Resource.progress_callback`: RNS does not document them; rfed/link.py
+            # follows a request on its way out with them. `total_segments` is undocumented too.
+            resource = getattr(receipt, "resource", None)
+            if resource is not None:
+                resource.progress_callback(lambda resource: moved.append(time.time()))
+            if not done.wait(bound):
+                raise TestFailure(f"a request with {size} bytes of data was not answered within {bound:g} s")
+            moved.append(time.time())
+            ev = far.wait_event("request_seen", NETWORK_BOUND, size=size)
+            tried.append({"size": size, "whole": ev["digest"] == want, "answer": result.get("answer"), "failed": result.get("failed", False),
+                          "seconds": round(result.get("seconds", 0), 2), "seconds_to_arrive": round(ev["seconds"], 2),
+                          "segments": getattr(resource, "total_segments", None), "one_packet": receipt.packet_receipt is not None,
+                          "moved": len(moved) - 2, "longest_silence": round(max(b - a for a, b in zip(moved, moved[1:])), 2)})
+        checks.check("9.2", "a request whose data needs a Resource (100 kB), and three larger than Reticulum sends in one piece "
+                            "(3 MB, 30 MB and 100 MB, the most one /node/items may carry): the data of each reaches the "
+                            "answering end whole, in one call of its handler, and the answer comes back. RNS sends such a "
+                            "request as segments of a megabyte, one Resource after another",
+                     all(t["whole"] and t["answer"] == [True, t["size"]] and not t["failed"] and not t["one_packet"] for t in tried)
+                     and [t["segments"] for t in tried] == [1, 3, 29, 96],
+                     "; ".join(f"{t['size'] / 1e6:g} MB{'' if t['whole'] else ' NOT WHOLE'}: {t['segments']} segment(s), there "
+                               f"after {t['seconds_to_arrive']:g} s, answered after {t['seconds']:g} s, longest silence "
+                               f"{t['longest_silence']:g} s" for t in tried))
+        near.link.teardown()
+
+        # ---- 9.1: a request that left as a Resource, and its answer
+        near = Near(RNS, far_hash)
+        done, result = near.send("/silent", os.urandom(100_000))
+        far.wait_event("silent_seen", NETWORK_BOUND)
+        told = done.wait(30.0)
+        checks.check("9.1", "a request that left as a Resource and is never answered: Reticulum tells the asking end that it "
+                            "failed, at its own request timeout. That is what ends a node's round when a peer does not answer",
+                     told and result.get("failed") is True and 5.0 < result["seconds"] < 20.0 and near.link.status == RNS.Link.ACTIVE,
+                     f"told {'failed' if result.get('failed') else result.get('answer')!r} after {result.get('seconds', 0):.1f} s; "
+                     f"link status {near.link.status}")
+        wait = 16.0
+        done, result = near.send("/late", [wait, os.urandom(100_000)])
+        told = done.wait(30.0)
+        ev = far.wait_event("late_answered", 30.0)
+        time.sleep(2.0)
+        checks.check("9.1", f"an answer that takes {wait:g} s to make, to a request that left as a Resource: the asking end is told "
+                            "that its request failed, at Reticulum's request timeout, and the answer that leaves later reaches "
+                            "no one. So a hand-over that a peer takes longer to check than Reticulum waits is a failed round for "
+                            "the node that handed it over",
+                     told and result.get("failed") is True and result["seconds"] < wait and "answer" not in result
+                     and near.link.status == RNS.Link.ACTIVE,
+                     f"told {'failed' if result.get('failed') else result.get('answer')!r} after {result.get('seconds', 0):.1f} s; "
+                     f"the far end answered after {ev['seconds']:.1f} s; link status {near.link.status}")
+        near.link.teardown()
+
+        # ---- 9.1: the same two, with a request that Reticulum sends as more than one Resource
+        near = Near(RNS, far_hash)
+        large = 1_500_000
+        done, result = near.send("/late", [wait, os.urandom(large)])
+        told = done.wait(60.0)
+        ev = far.wait_event("late_answered", 60.0, size=large)
+        checks.check("9.1", f"the same answer, {wait:g} s in the making, to a request of 1.5 MB, which Reticulum sends as two "
+                            "Resources one after another: the asking end is not told that its request failed, and it is handed the "
+                            "answer when that comes. Reticulum's request timeout does not run for a request it sends in more than "
+                            "one Resource",
+                     told and result.get("answer") == [True, "late"] and not result.get("failed") and result["seconds"] > wait
+                     and near.link.status == RNS.Link.ACTIVE,
+                     f"told {'failed' if result.get('failed') else result.get('answer')!r} after {result.get('seconds', 0):.1f} s; "
+                     f"the far end answered after {ev['seconds']:.1f} s; link status {near.link.status}")
+        watched = 40.0
+        done, result = near.send("/silent", os.urandom(large))
+        far.wait_event("silent_seen", 30.0)
+        told = done.wait(watched)
+        status = result["receipt"].get_status()
+        checks.check("9.1", f"and such a request that is never answered: in the {watched:g} seconds the check waits after it arrived, "
+                            "more than three times Reticulum's request timeout, the asking end is told nothing, neither an answer "
+                            "nor a failure, and its link stays up. While the link is up, nothing of Reticulum's ends a node's round "
+                            "then (reported as a point)",
+                     not told and "failed" not in result and "answer" not in result and near.link.status == RNS.Link.ACTIVE,
+                     f"{'told' if told else 'not told'}; request status {status}; link status {near.link.status}")
+        near.link.teardown()
     return run_body
 
 

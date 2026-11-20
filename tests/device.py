@@ -28,6 +28,9 @@ into the network, and it runs a stock LXMF client. A `Peer` is a stock LXMF
 propagation node, in a process of its own too (tests/peer.py). A `Bridge` is
 a stand-in for a push bridge, in a process of its own (tests/bridge.py).
 
+A `Tap` is a relay of the rig's between two nodes, which counts every byte
+that passes between them and reads none of it.
+
 A device is woken through its `Alias` (section 6): the alias hosts the
 device's wake address in the rig's Reticulum, where a wake arrives as one
 packet, and it opens the wakes that come as pushes through a bridge.
@@ -41,6 +44,7 @@ import base64
 import json
 import os
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -201,8 +205,21 @@ class Node:
         with open(os.path.join(self.folder, "config"), "w", encoding="utf-8") as f:
             f.write(settings)
 
+    # With a number here the program runs with its hour that many seconds long: the hour over
+    # which a node's hand-overs are limited (section 9.2). No check can wait a real hour for it
+    # to be over. The rig sets that one number in the program's memory as it starts it, and
+    # changes nothing else: the files of the program are the same.
+    hour = None
+    # Where the program is run from: this checkout. tests/measure.py sets another folder here to
+    # measure an earlier state of the program beside this one.
+    source = harness.REPO
+
     def command(self):
-        return [sys.executable, "-u", "-m", "rfed", "--config", self.folder, "--rnsconfig", self.rnsconfig]
+        arguments = ["--config", self.folder, "--rnsconfig", self.rnsconfig]
+        if self.hour is None:
+            return [sys.executable, "-u", "-m", "rfed"] + arguments
+        short = "import sys, rfed.peers, rfed.__main__; rfed.peers.HOUR = float(sys.argv.pop(1)); rfed.__main__.main()"
+        return [sys.executable, "-u", "-c", short, str(self.hour)] + arguments
 
     def start(self, announces=True):
         """Start the program and wait until it says it is up and, with `announces`, until its
@@ -216,7 +233,7 @@ class Node:
         before = len(self.rig.heard)
         mark = len(self.lines)
         self.starts += 1
-        self.proc = subprocess.Popen(self.command(), cwd=harness.REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        self.proc = subprocess.Popen(self.command(), cwd=self.source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf-8")
         self.ended = None
         self.reader = threading.Thread(target=self._read, args=(self.proc, os.path.join(self.folder, f"output-{self.starts}.log")),
@@ -751,25 +768,34 @@ def transient_id(message):
 # ---- a scripted node (sections 9 and 11) -----------------------------------------
 
 def record(hash, stamp, item):
-    """One item as /node/get lays it out (section 9.2):
+    """One item as the data of /node/items lays it out (section 9.2):
     hash (16) | stamp length (1 byte) | stamp | item length (4 bytes, big-endian) | item"""
     stamp = stamp or b""
     return hash + bytes([len(stamp)]) + stamp + len(item).to_bytes(4, "big") + item
 
 
-def records(answer):
-    """The items of a /node/get answer, each as [hash, stamp or None, item]. It must hold whole items and nothing else."""
+def records(data):
+    """The items in the data of a /node/items, each as [hash, stamp or None, item]. It must hold whole items and nothing else."""
     found, at = [], 0
-    while at < len(answer):
-        hash, size = answer[at:at + 16], answer[at + 16]
-        stamp = answer[at + 17:at + 17 + size]
+    while at < len(data):
+        hash, size = data[at:at + 16], data[at + 16]
+        stamp = data[at + 17:at + 17 + size]
         at += 17 + size
-        length = int.from_bytes(answer[at:at + 4], "big")
-        found.append([hash, stamp or None, answer[at + 4:at + 4 + length]])
+        length = int.from_bytes(data[at:at + 4], "big")
+        found.append([hash, stamp or None, data[at + 4:at + 4 + length]])
         at += 4 + length
-        if at > len(answer) or len(hash) != 16 or len(stamp) != size:
-            raise TestFailure(f"a /node/get answer of {len(answer)} bytes ends in the middle of an item")
+        if at > len(data) or len(hash) != 16 or len(stamp) != size:
+            raise TestFailure(f"the data of a /node/items, {len(data)} bytes, ends in the middle of an item")
     return found
+
+
+def entry(hash, stamp, item, distro):
+    """The entry /node/offer has for an item (section 9.2): [hash, id, value, distro]. `item` is as
+    /node/items lays it out: a post, or a Distro message without its stamp, a Distro Sync message
+    with its mark in front."""
+    if distro:
+        return [hash, RNS.Identity.full_hash(item)[:16], pn_stamp_value(item, stamp) if stamp else 0, True]
+    return [hash, post_id(hash, item), stamp_value(hash, item, stamp) if stamp else 0, False]
 
 
 def old_record(hash, id, item):
@@ -798,16 +824,25 @@ def is_integers(value, length=None):
 class ScriptedNode:
     """As much of a node as node peer sync sees of one, in the rig's own Reticulum (section 9).
 
-    It hosts a link address and answers /node/offer and /node/get there with
-    what the script has put into `offer` and `items`: a value, a function of
-    the request's data, or None to leave the request unanswered. Everything
-    asked of it is kept in `asked`, with the link address of the identity the
-    caller showed. `link` opens a link to the node under test, as a peer's.
+    It hosts a link address and answers the node's /node/offer and
+    /node/items there with what the script has put into `wants` and `takes`:
+    a value, a function of the request's data, or None to leave the request
+    unanswered. As it comes it wants everything it is offered and takes
+    whatever it is handed: [true, [every id of the offer]] and [true].
+    Everything asked of it is kept in `asked`, with the link address of the
+    identity the caller showed. `link` opens a link to the node under test,
+    as a peer's; on it the script offers and hands over in its turn (`give`).
 
     With `old` it stands in for an old-version node (section 11): it hosts
-    `rfed.node`, answers /rfed/offer and /rfed/get, and what it is asked and
-    what it answers are in the old forms.
+    `rfed.node`, answers /rfed/offer and /rfed/get with what the script has
+    put into `offer` and `items`, and what it is asked and what it answers
+    are in the old forms.
     """
+
+    @staticmethod
+    def all_of(data):
+        """What a peer answers an offer when it wants every item of it."""
+        return [True, [entry[1] for entry in data]]
 
     def __init__(self, rig, name, old=False):
         self.rig = rig
@@ -819,14 +854,16 @@ class ScriptedNode:
         # What Reticulum itself says for the address when it answers a path request.
         self.destination.set_default_app_data(umsgpack.packb([name.encode("utf-8"), None, 2 if old else 3] + ([] if old else [True])))
         self.announced = 0                  # the second, in whole seconds, in which it last announced itself
-        self.offer = []                     # what it answers the offer with
-        self.items = [] if old else b""     # what it answers the get with
+        self.wants = self.all_of            # what it answers /node/offer with
+        self.takes = [True]                 # what it answers /node/items with
+        self.offer = []                     # an old-version node: what it answers /rfed/offer with
+        self.items = []                     # an old-version node: what it answers /rfed/get with
         self.asked = []                     # [when, path, data, the caller's link address or None] of every request
         self.arrived = threading.Condition()
         self.links = []                     # every link opened to it
         self.on_request = None              # called with (path, link) when a request arrives, before it is answered
         self.destination.set_link_established_callback(self._opened)
-        for path in ("/rfed/offer", "/rfed/get") if old else ("/node/offer", "/node/get"):
+        for path in ("/rfed/offer", "/rfed/get") if old else ("/node/offer", "/node/items"):
             self.destination.register_request_handler(path, self._asked, allow=RNS.Destination.ALLOW_ALL)
 
     def _opened(self, link):
@@ -839,7 +876,8 @@ class ScriptedNode:
         with self.arrived:
             self.asked.append([time.time(), path, data, caller])
             self.arrived.notify_all()
-        answer = self.offer if path.endswith("/offer") else self.items      # as the script has it when the request arrives
+        # As the script has it when the request arrives.
+        answer = {"/node/offer": self.wants, "/node/items": self.takes, "/rfed/offer": self.offer, "/rfed/get": self.items}[path]
         if self.on_request is not None:
             self.on_request(path, next(link for link in self.links if link.link_id == link_id))
         time.sleep(DISTANCE)
@@ -882,10 +920,140 @@ class ScriptedNode:
         with self.arrived:
             return not self.arrived.wait_for(lambda: len([e for e in self.asked if path is None or e[1] == path]) > count, within)
 
+    def offered(self, since=0, by=None):
+        """Every entry it has been offered, in the order they came, from its request number `since`
+        on. Every node of a run that hears its announce takes it for a peer: `by` is the link
+        address of the one node whose offers are meant."""
+        return [entry for _, path, data, caller in self.requests()[since:]
+                if path == "/node/offer" and by in (None, caller) for entry in data]
+
+    def handed(self, since=0, by=None):
+        """Every item it has been handed, as [hash, stamp or None, item], from its request number `since` on."""
+        return [item for _, path, data, caller in self.requests()[since:]
+                if path == "/node/items" and by in (None, caller) for item in records(data)]
+
     def link(self, node, identify=True):
         """A link to the node under test, as a peer opens one: identified with this node's identity.
         An old-version node links to `rfed.node` and shows no identity."""
         return Session(self, node, identify and not self.old, old=self.old)
+
+    def give(self, session, items, bulk=False):
+        """One turn of a round with the node under test, on a link of this node's: offer `items`,
+        each as (hash, stamp or None, item, distro), and hand over the ones the node wants.
+        Returns [the answer to /node/offer, the answer to /node/items or None when nothing was
+        wanted]."""
+        entries = [entry(*item) for item in items]
+        wanted = session.ask("/node/offer", entries)
+        if not (type(wanted) is list and len(wanted) == 2 and wanted[0] is True and wanted[1]):
+            return [wanted, None]
+        data = b"".join(record(hash, stamp, item) for (hash, stamp, item, _), made in zip(items, entries) if made[1] in wanted[1])
+        return [wanted, session.ask("/node/items", data, bulk)]
+
+
+# ---- a relay that counts what passes between two nodes ---------------------------
+
+class Tap:
+    """A relay of the rig's between two nodes of a run, which counts what passes (section 9.1).
+
+    The node that joins another names the tap in its `joins` in place of that node. The tap takes
+    the connection, opens one of its own to the node that listens, and passes every byte on as it
+    comes, in both directions. It reads nothing of what it passes: `passed` is how many bytes went
+    toward the node that listens and how many came from it, and `pieces` is when each piece came.
+    Both of its ends are on 127.0.0.1. The rig runs no transport, so between two nodes joined
+    through a tap there is no other way: what it counts is all that passes between them, whoever
+    sends it: Reticulum, LXMF or the node.
+    """
+
+    def __init__(self, rig, node, name=None):
+        self.name = name or f"{node.name}-counted"
+        self.target = node.listens
+        self.listens = rig.port + 5
+        harness.check_ports_free([self.listens])
+        self.passed = [0, 0]
+        self.pieces = []                # [when, 0 toward the node that listens or 1 from it, bytes]
+        self.lock = threading.Lock()
+        self.held = []                  # every socket it holds
+        self.stopping = False
+        self.server = socket.create_server(("127.0.0.1", self.listens))
+        # The wait for a connection ends twice a second to see whether the tap is stopped: a
+        # listener that is closed under a thread that waits on it may stay bound.
+        self.server.settimeout(0.5)
+        self.accepting = threading.Thread(target=self._accept, daemon=True)
+        self.accepting.start()
+
+    def _accept(self):
+        while not self.stopping:
+            try:
+                near, _ = self.server.accept()
+                near.settimeout(None)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            try:
+                far = socket.create_connection(("127.0.0.1", self.target), NETWORK_BOUND)
+                far.settimeout(None)
+            except OSError:
+                near.close()            # the node that listens is not up: the other one tries again by itself
+                continue
+            for each in (near, far):
+                each.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with self.lock:
+                self.held += [near, far]
+            threading.Thread(target=self._pass, args=(near, far, 0), daemon=True).start()
+            threading.Thread(target=self._pass, args=(far, near, 1), daemon=True).start()
+
+    def _pass(self, source, sink, direction):
+        try:
+            while True:
+                data = source.recv(65536)
+                if not data:
+                    break
+                with self.lock:
+                    self.passed[direction] += len(data)
+                    self.pieces.append([time.time(), direction, len(data)])
+                sink.sendall(data)
+        except OSError:
+            pass
+        self._close(source, sink)
+
+    @staticmethod
+    def _close(*sockets):
+        for each in sockets:
+            try:
+                each.shutdown(socket.SHUT_RDWR)     # this ends the other direction's wait too
+            except OSError:
+                pass
+            each.close()
+
+    def count(self):
+        """[bytes toward the node that listens, bytes from it] so far."""
+        with self.lock:
+            return list(self.passed)
+
+    def since(self, when):
+        """Every piece that came after `when`: [seconds after `when`, direction, bytes]."""
+        with self.lock:
+            return [[round(at - when, 3), direction, size] for at, direction, size in self.pieces if at > when]
+
+    def settled(self, still=1.0, bound=NETWORK_BOUND):
+        """Wait until nothing has passed for `still` seconds, and return the count."""
+        ends = time.time() + bound
+        while time.time() < ends:
+            with self.lock:
+                last = self.pieces[-1][0] if self.pieces else 0.0
+            if time.time() - last >= still:
+                break
+            time.sleep(0.05)
+        return self.count()
+
+    def stop(self):
+        self.stopping = True
+        self.accepting.join(NETWORK_BOUND)
+        self.server.close()
+        with self.lock:
+            held, self.held = self.held, []
+        self._close(*held)
 
 
 # ---- a real old-version node, and a device of the old protocol ------------------

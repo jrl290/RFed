@@ -1,36 +1,54 @@
-"""What one round of node peer sync costs at a store of real size (REPORT.md, the points of stage 5).
+"""What node peer sync costs (REPORT.md, the points of stage 5 as rebuilt).
 
-    python tests/measure.py [--base-port N] [--sizes N ...] [--window S] [--get-mb N] [--offered N] [--remembered N]
+    python tests/measure.py [--base-port N] [--only PART ...] [--source DIR] [--seconds S] [--stored N]
+                            [--items N ...] [--messages N ...] [--late N] [--late-messages N]
+                            [--unanswered N ...] [--watch S] [--entries N ...]
 
 A measurement, to know and not to fix. It is no part of tests/run.py and it
 decides nothing: each number is printed, and written as an observation into
 the run's folder. Like everything that starts a Reticulum instance it runs on
 the test Mac only.
 
-For each size it makes a store with that many posts of 300 bytes, spread over
-ten channels and put there through the store's own `put`, and measures
-
-  1. at the store alone, with no network: what the node reads and writes to
-     answer /node/offer and /rfed/offer, and what the asking node does with
-     the answer;
-  2. over Reticulum, a scripted peer and the node itself: one /node/offer,
-     one /rfed/offer, and the node's own round with the scripted peer;
-  3. over Reticulum, two nodes of this standard in step that hold the same
-     items for their devices: how long one of their rounds takes, and what a
-     minute of such rounds costs each of the two programs.
-
-Then one answer of /node/get that fills the limit of one answer (100 MB).
-Last, at the store alone: what working out what it wants costs a node that is
-offered 100,000 entries and remembers 600,000 ids (section 10), 100,000 of
-items it holds and 500,000 of items it has let go of.
+  between   Two nodes that list each other, joined through a relay of the
+            rig's that counts every byte between them (tests/device.py, Tap).
+            `--stored` posts are made at one and go over to the other; then
+            nothing is stored for `--seconds`, and the bytes and the rounds
+            of that time are told. With `--source DIR` the program is run
+            from that folder: an earlier state of the node, to compare with.
+  taking    How fast a node takes in what a peer hands it. Each node has one
+            listed peer, a scripted one, and takes no other (so nothing it
+            takes in is offered on to anyone). The peer offers the node N
+            items and hands them over in one /node/items: posts without a
+            stamp, stamped posts, messages for a Distro. Each request is
+            timed until its answer is whole, and where Reticulum tells when
+            its data was delivered (a request it sends as one Resource), from
+            there until the answer too. Such a request Reticulum gives up
+            about 11 seconds after it was delivered, on a fast link; one it
+            sends as more than one Resource (over about 1 MB) it does not
+            give up.
+  late      Two nodes, one with `--late` posts still to offer the other, or
+            with `--late-messages` messages for a Distro: a hand-over the
+            other needs longer to check than Reticulum waits for an answer.
+            What the two then do, and what is still to offer afterwards.
+  unanswered  A hand-over that is never answered. A scripted peer wants all
+            a node offers it and does not answer /node/items. For each count
+            in `--unanswered` (posts of 300 bytes: 2000 go as one Resource,
+            4000 as more than one) the node's round is watched for `--watch`
+            seconds after the hand-over arrived: when it ended, or that it
+            was still open, and what the node wrote meanwhile.
+  offer     A large offer. At the store alone: what building it costs the
+            node that offers, and what working out what it wants costs the
+            node offered. Over Reticulum: one /node/offer of N entries, sent
+            by a scripted peer to a node.
+  remembered  At the store alone: working out what it wants at a node that
+            is offered 100,000 entries and remembers 600,000 ids (section
+            10), 100,000 of items it holds and 500,000 of items it has let go
+            of.
 """
 
 import argparse
 import os
-import resource
-import shutil
 import statistics
-import subprocess
 import sys
 import threading
 import time
@@ -38,32 +56,37 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import RNS
+from LXMF import LXStamper
 from RNS.vendor import umsgpack
 
 import harness
-from device import Device, Node, Rig, ScriptedNode, channel
+from device import Device, Distro, Node, Rig, ScriptedNode, Tap, channel, record
 from harness import NETWORK_BOUND, TestFailure
 
 sys.path.insert(0, harness.REPO)
-from rfed import old, peers                 # noqa: E402    the node's own code, for what is measured at the store alone
+from rfed import peers                      # noqa: E402    the node's own code, for what is measured at the store alone
 from rfed.settings import DAY, Settings     # noqa: E402
-from rfed.store import LOOKED_UP_AT_ONCE, POST, Store   # noqa: E402
+from rfed.store import LOOKED_UP_AT_ONCE, MESSAGE, POST, Store   # noqa: E402
 
 CHANNELS = 10           # the channels the posts are spread over
 BODY = 300              # the bytes of one post
-ROUND_WAIT = 10.0       # the standard's wait between two rounds (section 9.1)
+PARTS = ("between", "taking", "late", "unanswered", "offer", "remembered")
 
 SETTINGS = """
 [node]
 name = {name}
 
 [policy.default]
-stamp_cost = 16
-stamp_flexibility = 3
+stamp_cost = {cost}
+stamp_flexibility = {flexibility}
 
 [propagation]
+propagation_stamp_cost_target = 13
+propagation_stamp_cost_flexibility = 10
 autopeer = no
-
+{more}
+"""
+LISTED = """
 [peering]
 static_peers = {listed}
 from_static_only = yes
@@ -78,22 +101,20 @@ def ms(seconds):
     return f"{seconds * 1000:.1f} ms"
 
 
-def kb(count):
-    return f"{count / 1000:.1f} kB"
+def said(node, text, mark=0):
+    """The last line the node wrote that holds `text`, without its date."""
+    lines = node.log_lines(text, mark)
+    return lines[-1].split("] ")[-1].strip() if lines else "(no such line)"
 
 
-def fill(path, count, body=BODY, channels=CHANNELS):
-    """Make a store with `count` posts of `body` bytes, spread over `channels` channels, each with a
-    stamp of 32 bytes that is worth 16. Returns (the channels, the ids, the seconds it took)."""
-    hashes = [channel(f"measure/{n}") for n in range(channels)]
-    ids = [os.urandom(16) for _ in range(count)]
-    began = now = time.time()
-    store = Store(path, Settings())
-    with store:
-        for n, id in enumerate(ids):
-            store.put(id, POST, hashes[n % channels], os.urandom(body), os.urandom(32), 16, os.urandom(32), now)
-    store.db.close()
-    return hashes, ids, time.time() - began
+def errors(nodes):
+    return [line.strip()[:200] for node in nodes for line in node.lines if "[Error]" in line or "[Critical]" in line or "Traceback" in line]
+
+
+def stopped(c, name, *nodes):
+    wrong = errors(nodes)
+    hows = [node.stop() for node in nodes]
+    c.note("measure", f"{name}: the node(s) stopped, and what was written of errors", f"{hows}; {wrong or 'none'}")
 
 
 def timed(act, times=5):
@@ -107,71 +128,442 @@ def timed(act, times=5):
     return statistics.median(took), result
 
 
+def request(session, path, data, give_up=1800.0):
+    """One request on the session's link, as a node makes it: with the time Reticulum itself gives
+    a request. Timed in three parts: until Reticulum says the request's data is delivered, from
+    there until the answer begins to arrive, and from there until it is whole. Returns (the answer,
+    or None when the request failed; the three times; whether it failed)."""
+    at, done = {}, threading.Event()
+
+    def progress(receipt):
+        if receipt.get_status() == RNS.RequestReceipt.RECEIVING:
+            at.setdefault("receiving", time.time())
+
+    def answered(receipt):
+        at["end"], at["answer"] = time.time(), receipt.get_response()
+        done.set()
+
+    def failed(receipt):
+        at["end"], at["failed"] = time.time(), True
+        done.set()
+    sent = time.time()
+    receipt = session.link.request(path, data, response_callback=answered, failed_callback=failed, progress_callback=progress)
+    if receipt is False:
+        raise TestFailure(f"{path} could not be sent")
+    while not done.wait(0.005):
+        if "delivered" not in at and receipt.get_status() not in (RNS.RequestReceipt.SENT, RNS.RequestReceipt.FAILED):
+            at["delivered"] = time.time()
+        if time.time() - sent > give_up:
+            raise TestFailure(f"{path} was neither answered nor given up within {give_up:.0f} s")
+    delivered = at.get("delivered", at["end"])
+    receiving = max(delivered, at.get("receiving", at["end"]))
+    return at.get("answer"), [delivered - sent, receiving - delivered, at["end"] - receiving], at.get("failed", False)
+
+
+def parts(times):
+    return f"{times[0]:.2f} s until its data was delivered, {times[1]:.2f} s until the answer began, {times[2]:.2f} s until it was whole"
+
+
+def a_node(rig, name, cost=0, flexibility=0, listed=None, **more):
+    node = Node(rig, name, **more)
+    if listed is None:
+        node.write_settings(SETTINGS.format(name=name, cost=cost, flexibility=flexibility, more=""))
+    return node
+
+
+def listing(node, cost, flexibility, *listed):
+    node.write_settings(SETTINGS.format(name=node.name, cost=cost, flexibility=flexibility,
+                                        more=LISTED.format(listed=", ".join(address.hex() for address in listed))))
+
+
+def subscribed(node, hashes, name, distro=None):
+    """A device says hello at the node, subscribes to every channel, registers under the Distro if
+    there is one, and closes its link: what arrives for it afterwards waits in its queue."""
+    device = Device(name)
+    session, answer = device.hello(node)
+    answers = [session.ask("/channel/subscribe", [hash, False]) for hash in hashes]
+    if distro is not None:
+        answers.append(session.ask("/distro/register", distro.registration(device)))
+    session.close()
+    if answer[0] is not True or not all(type(given) is list and given[0] is True for given in answers):
+        raise TestFailure(f"{name} could not subscribe at {node.name}: {harness.brief([answer] + answers)}")
+    return device
+
+
 # ==============================================================================
-# 1. at the store alone
+# between: two nodes in step, and the bytes between them
 # ==============================================================================
 
-def alone(c, path, count, hashes):
-    """The node's own code, called directly on a copy of the store, in which one device subscribes
-    to every channel: the node then holds every item for a device of its own."""
-    name = f"{count} items, the store alone"
-    copy = path + ".alone"
-    shutil.copy(path, copy)
-    store = Store(copy, Settings())
-    device = os.urandom(16)
+def between(rig, c, cleanup, seconds, source, stored):
+    """Two nodes in step that both hold `stored` posts. `source` is the folder the program is run
+    from, or None for this checkout."""
+    name = f"two nodes in step with {stored} post(s) each, the program run from {source or 'this checkout'}"
+    X = channel("measure/between")
+    Node.source = source or harness.REPO
+    a = Node(rig, "between-a", listens=0, loglevel=6).make_identity()
+    tap = Tap(rig, a)
+    cleanup(tap.stop)
+    b = Node(rig, "between-b", joins=[tap], loglevel=6).make_identity()
+    listing(a, 0, 0, b.hash)
+    listing(b, 0, 0, a.hash)
+    for node in (a, b):
+        cleanup(node.stop)
+        node.start()
+    # The posts are made at the first node. A device at the second subscribes to their channel and
+    # closes its link, so the second node wants them and keeps them for it.
+    subscribed(b, [X], "a device at the second node")
+    poster, _ = Device("a device that posts at the first node").hello(a)
+    for n in range(stored):
+        if poster.ask("/channel/publish", [X, os.urandom(BODY), None]) != [True]:
+            raise TestFailure("a post was not taken")
+    poster.close()
+    time.sleep(40.0)        # the program before this stage brings them over in its next rounds, one every 10 seconds
+    crossed = tap.settled(2.0, 30.0)
+    c.note("measure", f"{name}: until both were up, knew each other, and the posts had gone over",
+           f"{crossed[0]} bytes toward the first node, {crossed[1]} toward the second")
+    marks = {node: len(node.lines) for node in (a, b)}
+    before, began = tap.count(), time.time()
+    time.sleep(seconds)
+    after, pieces = tap.count(), tap.since(began)
+    passed = [after[0] - before[0], after[1] - before[1]]
+    rounds = {node.name: len([line for line in node.lines[marks[node]:] if "A round with peer" in line and
+                              (" worked" in line or " failed" in line)]) for node in (a, b)}
+    c.note("measure", f"{name}: what passed between them in {seconds:.0f} s with nothing new",
+           f"{passed[0]} bytes toward the first node and {passed[1]} toward the second, {sum(passed)} in all, in {len(pieces)} "
+           f"piece(s); that is {sum(passed) * 3600 / seconds / 1e6:.2f} MB an hour and {sum(passed) * 86400 / seconds / 1e6:.1f} MB "
+           f"a day. Rounds that ended in that time, by each node's own log: {rounds}")
+    stopped(c, name, a, b)
+    tap.stop()
+    c.note("measure", f"{name}: what the two stopped stores hold",
+           f"{a.rows('SELECT COUNT(*) FROM items')[0][0]} items at the first node, {b.rows('SELECT COUNT(*) FROM items')[0][0]} at the second")
+    Node.source = harness.REPO
+
+
+# ==============================================================================
+# taking: how fast a node takes in what a peer hands it
+# ==============================================================================
+
+def posts(count, stamped):
+    """`count` posts of 300 bytes over ten channels, each as (hash, stamp or None, post, False,
+    what the stamp is worth). A stamp is worth 4 or more: the least the measured node takes."""
+    hashes = [channel(f"measure/{n}") for n in range(CHANNELS)]
+    made = []
+    for n in range(count):
+        hash, body, stamp, worth = hashes[n % CHANNELS], os.urandom(BODY), None, 0
+        if stamped:
+            workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(hash + body), expand_rounds=16)
+            while worth < 4:
+                stamp = os.urandom(32)
+                worth = LXStamper.stamp_value(workblock, stamp)
+        made.append((hash, stamp, body, False, worth))
+    return hashes, made
+
+
+def messages(count, sender, distro):
+    """`count` LXMF messages for the Distro, each with a propagation stamp worth 3 or more (the least
+    the measured node takes), as (the Distro Address, stamp, message, True, what the stamp is worth)."""
+    made = []
+    for n in range(count):
+        message = sender.message_to(distro.identity, f"message {n} " + "x" * 200)
+        workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(message), expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
+        worth = 0
+        while worth < 3:
+            stamp = os.urandom(32)
+            worth = LXStamper.stamp_value(workblock, stamp)
+        made.append((distro.address, stamp, message, True, worth))
+    return made
+
+
+def entry_of(hash, stamp, item, distro, worth):
+    return [hash, RNS.Identity.full_hash(item if distro else hash + item)[:16], worth, distro]
+
+
+def handed(c, node, peer, what, items):
+    """The node's one peer, a scripted one, offers it `items` and hands them all over in one /node/items."""
+    name = f"{len(items)} {what}"
+    session = peer.link(node)
+    entries = [entry_of(*item) for item in items]
+    wanted, times, failed = request(session, "/node/offer", entries)
+    if failed or type(wanted) is not list or wanted[0] is not True:
+        c.note("measure", f"{name}: the offer was not answered as expected", f"{harness.brief(wanted)}; failed: {failed}; {parts(times)}")
+        session.close()
+        return None
+    c.note("measure", f"{name}: the offer of {len(entries)} entries ({len(umsgpack.packb(entries)) / 1e3:.0f} kB), all wanted",
+           f"{parts(times)}; {len(wanted[1])} ids wanted")
+    data = b"".join(record(hash, stamp, item) for hash, stamp, item, _, _ in items)
+    mark, sent = len(node.lines), time.time()
+    answer, times, failed = request(session, "/node/items", data)
+    # The node says what it took in when it has checked every item, whether or not the peer still waits.
+    try:
+        node.wait_log(f"Peer {pretty(peer.address)} handed over {len(items)} item(s)", 1800.0, mark)
+    except TestFailure:
+        pass
+    told = node.when(f"Peer {pretty(peer.address)} handed over {len(items)} item(s)", mark)
+    checked = told[-1] - sent - times[0] if told else None
+    c.note("measure", f"{name}: the hand-over, one /node/items of {len(data) / 1e6:.2f} MB",
+           f"{parts(times)}; answered {harness.brief(answer)}" + ("; THE REQUEST FAILED: Reticulum gave it up" if failed else "")
+           + f". The node said: {said(node, 'handed over', mark)}"
+           + (f", {checked:.2f} s after the data was delivered: {len(items) / checked:.0f} items a second, "
+              f"{checked * 1000 / len(items):.2f} ms an item" if checked and checked > 0 else ""))
+    session.close()
+    return len(items) / checked if checked and checked > 0 else None
+
+
+def taking(rig, c, cleanup, counts, message_counts):
+    """Returns the posts without a stamp a node took in a second, at the largest count tried."""
+    club = Distro(rig, "measure/club")
+    free = Node(rig, "taking-free", loglevel=6)
+    asks = Node(rig, "taking-asks", loglevel=6)
+    # Each node has one peer, a scripted one, and takes no other. What it is handed is then to offer
+    # to nobody (an item is not offered to the peer it came from), and nothing else passes while a
+    # hand-over is timed.
+    peer = {free: ScriptedNode(rig, "the scripted peer of the node that asks no stamp"),
+            asks: ScriptedNode(rig, "the scripted peer of the node that asks stamps")}
+    listing(free, 0, 0, peer[free].address)
+    listing(asks, 6, 2, peer[asks].address)
+    rate = None
+    for node in (free, asks):
+        cleanup(node.stop)
+        node.start()
+        peer[node].announce()
+        node.wait_log(f"Listed peer {pretty(peer[node].address)} is a node of this standard", NETWORK_BOUND)
+    hashes, _ = posts(0, False)
+    subscribed(free, hashes, "a device at the node that asks no stamp")
+    sender = subscribed(asks, hashes, "a device at the node that asks stamps", club)
+    for count in counts:
+        began = time.time()
+        _, plain = posts(count, False)
+        _, stamped = posts(count, True)
+        c.note("measure", f"{count} posts made in the rig, and {count} with a stamp each", f"{time.time() - began:.1f} s")
+        rate = handed(c, free, peer[free], "posts of 300 bytes without a stamp, at a node that asks none", plain) or rate
+        handed(c, asks, peer[asks], "posts of 300 bytes with a stamp each, at a node that asks 6 less 2", stamped)
+    for count in message_counts:
+        began = time.time()
+        made = messages(count, sender, club)
+        c.note("measure", f"{count} messages for a Distro made in the rig, with a propagation stamp each", f"{time.time() - began:.1f} s")
+        handed(c, asks, peer[asks], "messages for a Distro with a propagation stamp each, at a node where LXMF asks 13 less 10", made)
+    stopped(c, "taking", free, asks)
+    return rate
+
+
+# ==============================================================================
+# late: more in one hand-over than the peer can check in the time Reticulum gives
+# ==============================================================================
+
+def late(rig, c, cleanup, count, message_count):
+    """A round between two real nodes with more in one hand-over than the peer checks quickly:
+    `count` posts, or with `message_count` that many messages for a Distro, whose stamps cost far
+    more to check. The offering node's store is filled before it starts."""
+    hashes = [channel(f"measure/{n}") for n in range(CHANNELS)]
+    club = Distro(rig, "measure/late-club")
+    giver = Node(rig, "late-giver", listens=0, loglevel=6).make_identity()
+    taker = Node(rig, "late-taker", joins=[giver], loglevel=6).make_identity()
+    listing(giver, 0, 0, taker.hash)
+    listing(taker, 0, 0, giver.hash)
+    if message_count:
+        name = f"{message_count} messages for a Distro still to offer one peer"
+        made = messages(message_count, Device("a device that sends to the Distro"), club)
+    else:
+        name = f"{count} posts still to offer one peer"
+    began = now = time.time()
+    store = Store(os.path.join(giver.folder, "rfed.db"), Settings())
     with store:
-        store.hello(device, time.time(), True)
-        for hash in hashes:
-            store.subscribe(device, hash, False)
-    # What Peers.wanted reads of the node: its store, whether a device holds a link, what LXMF asks, the settings.
-    node = types.SimpleNamespace(store=store, settings=Settings(), links=types.SimpleNamespace(holds_link=lambda device: False),
-                                 propagation=types.SimpleNamespace(asks=lambda: (0, 0)))
+        store.add_peer(taker.hash, now)
+        if message_count:
+            for address, stamp, message, _, worth in made:
+                digest = RNS.Identity.full_hash(message)
+                store.put(digest[:16], MESSAGE, address, message, stamp, worth, digest, now)
+        else:
+            for n in range(count):
+                hash, body = hashes[n % CHANNELS], os.urandom(BODY)
+                digest = RNS.Identity.full_hash(hash + body)
+                store.put(digest[:16], POST, hash, body, None, 0, digest, now)
+    store.db.close()
+    c.note("measure", f"{name}: the store is filled through its own `put`, with the peer in it first", f"{time.time() - began:.1f} s")
+    cleanup(taker.stop)
+    cleanup(giver.stop)
+    giver.start()
+    taker.start()
+    subscribed(taker, hashes, "a device at the node that takes", club)
+    # The node with something to offer runs its rounds by itself, and its own log tells them. A
+    # round that works crosses off all it offered, so the first one that does is the end of it.
+    about = f"A round with peer {pretty(taker.hash)} "
+    try:
+        giver.wait_log(about + "worked: ", 1800.0)
+    except TestFailure:
+        c.note("measure", f"{name}: no round worked within half an hour", "")
+    time.sleep(15.0)        # what the node offered writes when it has checked a hand-over the other gave up on
+    times = giver.when(about)
+    first = times[0] if times else time.time()
+    for line, at in zip([line for line in giver.lines if about in line], times):
+        c.note("measure", f"{name}: the offering node, {at - first:7.1f} s", line.split("] ")[-1].strip()[:260])
+    for line, at in zip(taker.log_lines(f"Peer {pretty(giver.hash)} "), taker.when(f"Peer {pretty(giver.hash)} ")):
+        c.note("measure", f"{name}: the node offered, {at - first:7.1f} s", line.split("] ")[-1].strip()[:260])
+    breaches = [line.split("] ")[-1].strip()[:200] for node in (giver, taker) for line in node.lines if "5-second" in line or "5 s" in line and "rule" in line]
+    c.note("measure", f"{name}: what either node wrote of the 5-second rule", breaches or "nothing")
+    stopped(c, name, giver, taker)
+    c.note("measure", f"{name}: afterwards, in the stopped stores",
+           f"{giver.rows('SELECT COUNT(*) FROM to_offer')[0][0]} still to offer at the offering node; "
+           f"{taker.rows('SELECT COUNT(*) FROM items')[0][0]} items at the node offered")
 
-    def expire():
+
+# ==============================================================================
+# unanswered: a hand-over the peer takes in and never answers
+# ==============================================================================
+
+def unanswered(rig, c, cleanup, counts, watch):
+    """How the offering node's round ends when its peer never answers /node/items: for a hand-over
+    Reticulum sends as one Resource (under 1 MB), and for one it sends in more than one."""
+    hashes = [channel(f"measure/{n}") for n in range(CHANNELS)]
+    for count in counts:
+        name = f"a hand-over of {count} posts that is never answered"
+        peer = ScriptedNode(rig, f"a scripted peer that never answers ({count})")
+        peer.takes = None
+        node = Node(rig, f"unanswered-{count}", loglevel=6).make_identity()
+        listing(node, 0, 0, peer.address)
+        now = time.time()
+        store = Store(os.path.join(node.folder, "rfed.db"), Settings())
         with store:
-            store.expire(time.time(), lambda device: False)
+            store.add_peer(peer.address, now)
+            for n in range(count):
+                hash, body = hashes[n % CHANNELS], os.urandom(BODY)
+                digest = RNS.Identity.full_hash(hash + body)
+                store.put(digest[:16], POST, hash, body, None, 0, digest, now)
+        store.db.close()
+        cleanup(node.stop)
+        node.start()
+        mark = len(node.lines)
+        peer.announce()
+        about = f"A round with peer {pretty(peer.address)} "
+        try:
+            arrived = peer.wait_asked(1, "/node/items", 120.0)[0]
+        except TestFailure as failure:
+            c.note("measure", f"{name}: the hand-over did not arrive", str(failure)[:300])
+            stopped(c, name, node)
+            continue
+        size = len(arrived[2]) if type(arrived[2]) is bytes else None
+        try:
+            node.wait_log(about + "failed", watch, mark)
+        except TestFailure:
+            pass
+        ended = [(at - arrived[0], line.split("] ")[-1].strip()[:240]) for line, at in
+                 zip(node.log_lines(about, mark), node.when(about, mark)) if " failed" in line or " worked" in line]
+        still = [line.split("] ")[-1].strip()[:240] for line in node.lines[mark:] if "stood still" in line]
+        c.note("measure", f"{name}: one /node/items of {size} bytes arrived at the peer, which says nothing",
+               (f"the node's round ended {ended[0][0]:.1f} s after it arrived: {ended[0][1]}" if ended
+                else f"the node's round was still open {watch:.0f} s after it arrived")
+               + f". What the node wrote of a request that stood still: {still or 'nothing'}")
+        stopped(c, name, node)
 
-    def offer():
+
+# ==============================================================================
+# offer: a large offer
+# ==============================================================================
+
+def fill(path, count, peer=None):
+    """A store with `count` posts of 300 bytes over ten channels, each with a stamp of 32 bytes that
+    is worth 16; with `peer` in it first, so that every post is still to offer it. Returns (the
+    channels, the ids, the seconds it took)."""
+    hashes = [channel(f"measure/{n}") for n in range(CHANNELS)]
+    ids = [os.urandom(16) for _ in range(count)]
+    began = now = time.time()
+    store = Store(path, Settings())
+    with store:
+        if peer is not None:
+            store.add_peer(peer, now)
+        for n, id in enumerate(ids):
+            store.put(id, POST, hashes[n % CHANNELS], os.urandom(BODY), os.urandom(32), 16, os.urandom(32), now)
+    store.db.close()
+    return hashes, ids, time.time() - began
+
+
+def offer_alone(c, rundir, count):
+    """At the store alone, with no network: the node that offers `count` items, and the node offered them."""
+    name = f"an offer of {count} entries, at the store alone"
+    peer, now = os.urandom(16), time.time()
+    path = os.path.join(rundir, f"store-offer-{count}.db")
+    hashes, ids, took = fill(path, count, peer)
+    c.note("measure", f"{name}: a store with {count} posts, each still to offer one peer, filled through its own `put`",
+           f"{took:.1f} s; {os.path.getsize(path) / 1e6:.0f} MB")
+    store = Store(path, Settings())
+    settings = Settings()
+    node = types.SimpleNamespace(store=store, settings=settings, blocked={}, hour=peers.Allowance(settings.sync_limit_bytes, now))
+
+    def build():
         with store:
-            return store.offer()
-
-    def write(offered):
-        # As Peers._offer writes the answer (rfed/peers.py).
-        return b"".join([peers.array_header(len(offered))]
-                        + [b"\x93\xc4\x10" + hash + b"\xc4\x10" + id + peers.UINT[worth] for hash, id, worth in offered])
-
-    def named():
-        with store:
-            return store.offer_named()
-
-    def write_old(pairs):
-        # As the old address writes its answer (rfed/old.py).
-        return b"".join([peers.array_header(len(pairs))] + [b"\x92" + old.integers(hash) + old.integers(id) for hash, id in pairs])
-
-    c.note("measure", f"{name}: the file", f"{os.path.getsize(copy) / 1e6:.1f} MB")
-    c.note("measure", f"{name}: the node forgets what has outlived its time (done before every offer, asked or answered)",
-           ms(timed(expire)[0]))
-    took, offered = timed(offer)
-    c.note("measure", f"{name}: /node/offer, reading the store", f"{ms(took)} for {len(offered)} entries")
-    took, answer = timed(lambda: write(offered))
-    c.note("measure", f"{name}: /node/offer, writing the answer", f"{ms(took)}, {kb(len(answer))}")
-    took, read = timed(lambda: umsgpack.unpackb(answer))
-    c.note("measure", f"{name}: the asking node reads that answer (RNS does, with its own msgpack)", ms(took))
-    took, entries = timed(lambda: peers.Round.entries(None, read))
-    c.note("measure", f"{name}: the asking node looks whether it is a list of entries", ms(took))
-    took, wanted = timed(lambda: peers.Peers.wanted(node, entries))
-    c.note("measure", f"{name}: the asking node works out what it wants of it (it remembers every id: each is looked up in the "
-                      "store)", f"{ms(took)}, {len(wanted)} wanted")
-    took, pairs = timed(named)
-    c.note("measure", f"{name}: /rfed/offer, reading the store", f"{ms(took)} for {len(pairs)} pairs")
-    took, answer = timed(lambda: write_old(pairs))
-    c.note("measure", f"{name}: /rfed/offer, writing the answer as arrays of integers", f"{ms(took)}, {kb(len(answer))}")
-    took, read = timed(lambda: umsgpack.unpackb(answer), times=1)
-    c.note("measure", f"{name}: a node of this standard reads such an answer (RNS does, with its own msgpack)", ms(took))
-    took, entries = timed(lambda: old.OldRound.entries(None, read), times=1)
-    c.note("measure", f"{name}: and turns the arrays of integers into byte strings", ms(took))
+            return peers.Peers.offer(node, store, peer, time.time())
+    took, entries = timed(build)
+    c.note("measure", f"{name}: the offering node builds the offer (it holds the store's lock for that long)",
+           f"{ms(took)}; {len(entries)} entries: one hand-over's {settings.transfer_limit_bytes / 1e6:.0f} MB bounds it")
+    took, data = timed(lambda: umsgpack.packb(entries))
+    c.note("measure", f"{name}: the offer packed as the request's data", f"{ms(took)}; {len(data) / 1e6:.2f} MB")
+    took, read = timed(lambda: peers.offered(umsgpack.unpackb(data)))
+    c.note("measure", f"{name}: the node offered reads it", f"{ms(took)}; {len(read or [])} entries")
     store.db.close()
 
+    # The node offered: one that holds none of the items, with a device subscribed to every channel,
+    # and one that holds all of them.
+    for what, holds in (("holds none of them and wants all", False), ("holds all of them and wants none", True)):
+        other = os.path.join(rundir, f"store-offered-{count}-{int(holds)}.db")
+        if holds:
+            fill_with(other, hashes, ids)
+        taker = Store(other, Settings())
+        device = os.urandom(16)
+        with taker:
+            taker.hello(device, time.time(), True)
+            for hash in hashes:
+                taker.subscribe(device, hash, False)
+        stand_in = types.SimpleNamespace(store=taker, settings=Settings(), links=types.SimpleNamespace(holds_link=lambda device: False),
+                                         propagation=types.SimpleNamespace(asks=lambda: (0, 0)))
+        took, wanted = timed(lambda: peers.Peers.wanted(stand_in, read))
+        c.note("measure", f"{name}: the node offered works out what it wants; it {what}", f"{ms(took)}; {len(wanted)} wanted")
+        took, packed = timed(lambda: umsgpack.packb([True, [id for _, id, _ in wanted]]))
+        c.note("measure", f"{name}: and packs its answer", f"{ms(took)}; {len(packed) / 1e6:.2f} MB")
+        taker.db.close()
+
+
+def fill_with(path, hashes, ids):
+    now = time.time()
+    store = Store(path, Settings())
+    with store:
+        for n, id in enumerate(ids):
+            store.put(id, POST, hashes[n % CHANNELS], os.urandom(BODY), os.urandom(32), 16, os.urandom(32), now)
+    store.db.close()
+
+
+def offer_wire(rig, c, node, count):
+    """Over Reticulum: a scripted peer sends the node one /node/offer of `count` entries it holds none of."""
+    name = f"an offer of {count} entries, over Reticulum"
+    hashes = [channel(f"measure/{n}") for n in range(CHANNELS)]
+    entries = [[hashes[n % CHANNELS], os.urandom(16), 16, False] for n in range(count)]
+    peer = ScriptedNode(rig, f"a scripted peer ({count} entries)")
+    mark = len(node.lines)
+    peer.announce()
+    node.wait_log(f"Node {pretty(peer.address)} announced itself (version 3): it is a peer now", NETWORK_BOUND, mark)
+    session = peer.link(node)
+    answer, times, failed = request(session, "/node/offer", entries)
+    wanted = len(answer[1]) if type(answer) is list and len(answer) == 2 and type(answer[1]) is list else None
+    c.note("measure", f"{name}: {len(umsgpack.packb(entries)) / 1e6:.2f} MB of request",
+           f"{parts(times)}; {wanted} ids wanted" + ("; THE REQUEST FAILED: Reticulum gave it up" if failed else "")
+           + f". The node said: {said(node, 'offers', mark)}")
+    session.close()
+
+
+def offer(rig, c, cleanup, counts):
+    for count in counts:
+        offer_alone(c, rig.log.rundir, count)
+    node = a_node(rig, "offer-node", loglevel=6)
+    cleanup(node.stop)
+    node.start()
+    subscribed(node, [channel(f"measure/{n}") for n in range(CHANNELS)], "a device at the node")
+    for count in counts:
+        offer_wire(rig, c, node, count)
+    stopped(c, "offer", node)
+
+
+# ==============================================================================
+# remembered: a node that remembers many ids
+# ==============================================================================
 
 def remembering(c, rundir, offered, remembered):
     """What working out what it wants costs a node that remembers many ids (sections 9.2 and 10), at
@@ -219,12 +611,12 @@ def remembering(c, rundir, offered, remembered):
         with store:
             store.expire(time.time(), lambda device: False)
     took, _ = timed(expire)
-    c.note("measure", f"{name}: the node forgets what has outlived its time (done before every offer, asked or answered)", ms(took))
-    cases = (("every id is of an item the node holds (two nodes in step)", ids),
+    c.note("measure", f"{name}: the node forgets what has outlived its time (done before every offer it answers)", ms(took))
+    cases = (("every id is of an item the node holds", ids),
              ("every id is of an item the node has let go of, and a peer still offers", gone[:offered]),
              ("the node remembers none of the ids", [os.urandom(16) for _ in range(offered)]))
     for what, some in cases:
-        entries = [(hashes[n % len(hashes)], id, 16) for n, id in enumerate(some)]
+        entries = [(hashes[n % len(hashes)], id, 16, False) for n, id in enumerate(some)]
         peers.Peers.wanted(node, entries)       # one call that is not counted
         took = []
         for _ in range(5):
@@ -237,257 +629,47 @@ def remembering(c, rundir, offered, remembered):
                f"{len(held)} times ({LOOKED_UP_AT_ONCE} ids looked up in one), the longest for {ms(max(held))}, the median "
                f"{ms(statistics.median(held))}")
     Store.__enter__, Store.__exit__ = enter, leave
-    with store:
-        began = time.perf_counter()
-        store.db.execute("UPDATE remembered SET arrived = arrived - ? WHERE arrived < ?", (150 * DAY, now - DAY))
-        aged = time.perf_counter() - began
-    began = time.perf_counter()
-    expire()
-    took = time.perf_counter() - began
-    with store:
-        left_over = store._one("SELECT COUNT(*) FROM remembered")
-    c.note("measure", f"{name}: the {len(gone)} ids of the items it let go of are made 190 days old, and the node forgets them in "
-                      "one go, in the transaction of one request",
-           f"{took:.2f} s; {left_over} ids are remembered afterwards (making them old took {aged:.2f} s, and is no part of the node)")
     store.db.close()
-
-
-# ==============================================================================
-# 2 and 3. over Reticulum
-# ==============================================================================
-
-def wire():
-    """(bytes sent, bytes received) by the rig's own Reticulum on its connections to the nodes.
-
-    UNDOCUMENTED attributes `Interface.txb` and `Interface.rxb`: RNS documents
-    no call for an interface's byte counts. Used by this measurement alone.
-    """
-    links = [interface for interface in RNS.Transport.interfaces if type(interface).__name__ == "TCPClientInterface"]
-    return sum(interface.txb for interface in links), sum(interface.rxb for interface in links)
-
-
-def of_process(pid, what):
-    return subprocess.run(["ps", "-o", f"{what}=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-
-
-def cpu_seconds(pid):
-    """The processor time a program has used so far, as `ps` tells it: [[days-]hours:]minutes:seconds."""
-    days, _, rest = of_process(pid, "time").rpartition("-")
-    seconds = 0.0
-    for part in rest.split(":"):
-        seconds = seconds * 60 + float(part)
-    return seconds + (int(days) * 86400 if days else 0)
-
-
-def memory_mb(pid):
-    """The memory a program holds now, as `ps` tells it (its resident set, which `ps` gives in units of 1024 bytes)."""
-    said = of_process(pid, "rss")
-    return int(said) * 1024 / 1e6 if said else 0.0
-
-
-def node_on(rig, name, source, **more):
-    """A node of this standard with a copy of the store `source` in its folder, and an identity. Not started."""
-    node = Node(rig, name, loglevel=7, **more).make_identity()
-    shutil.copy(source, os.path.join(node.folder, "rfed.db"))
-    return node
-
-
-def started(node, listed):
-    """Start the node with these peers listed, and no other taken. Returns the seconds until it said it was up."""
-    node.write_settings(SETTINGS.format(name=node.name, listed=", ".join(address.hex() for address in listed)))
-    began = time.time()
-    node.start()
-    return node.up_at - began
-
-
-def subscribes(node, hashes, name):
-    """A device says hello at the node and subscribes to every channel. The node then holds every item for a device."""
-    session, answer = Device(name).hello(node)
-    answers = [session.ask("/channel/subscribe", [hash, False]) for hash in hashes]
-    session.close()
-    if answer[0] is not True or not all(type(given) is list and given[0] is True for given in answers):
-        raise TestFailure(f"{name} could not subscribe at {node.name}: {harness.brief([answer] + answers)}")
-
-
-def asks(session, path, data):
-    """One request: (the seconds to its answer, the answer, the bytes the rig sent and received meanwhile)."""
-    sent, received = wire()
-    pending = session.send(path, data)
-    answer = pending.wait(bulk=True)
-    now = wire()
-    return pending.seconds, answer, now[0] - sent, now[1] - received
-
-
-def rounds(node, peer, mark):
-    """How long each of the node's rounds with `peer` took, from line `mark` on, that began and ended there:
-    from the line that says it begins to the line that says how it went, as the rig read them."""
-    about = f"A round with peer {pretty(peer)} "
-    took, begun = [], None
-    with node.wrote:
-        for line, at in zip(node.lines[mark:], node.times[mark:]):
-            if about + "begins" in line:
-                begun = at
-            elif about + "worked: " in line and begun is not None:
-                took.append(at - begun)
-                begun = None
-            elif about + "failed: " in line:
-                begun = None
-    return took
-
-
-def after_a_round(node, peer):
-    """Wait until a round of the node with `peer` is over: the next is then 10 seconds away."""
-    node.wait_rounds(peer, 1, len(node.lines), ROUND_WAIT + 3 * NETWORK_BOUND)
-    return len(node.lines)
-
-
-def errors(nodes):
-    return [line.strip()[:200] for node in nodes for line in node.lines if "[Error]" in line or "[Critical]" in line or "Traceback" in line]
-
-
-def asked(rig, c, cleanup, path, count, hashes):
-    """2. A node on the store, and a scripted peer it lists: the peer asks, and the node asks the peer."""
-    name = f"{count} items, a scripted peer"
-    asker = ScriptedNode(rig, f"a scripted peer ({count})")
-    node = node_on(rig, f"measure-asked-{count}", path)
-    cleanup(node.stop)
-    c.note("measure", f"{name}: the node's start on that store, until it says it is up", f"{started(node, [asker.address]):.2f} s")
-    rig.pace()          # the node asks for the path to its listed peer, and the rig's Reticulum answers with an announce
-    node.wait_log(f"A round with peer {pretty(asker.address)} worked", ROUND_WAIT + 3 * NETWORK_BOUND)
-    mark = len(node.lines)
-    session = asker.link(node)
-
-    def median(path, data, times=3):
-        """The request, `times` times. No device subscribes yet, so the node's own rounds with the
-        scripted peer carry next to nothing meanwhile."""
-        found = [asks(session, path, data) for _ in range(times)]
-        return (statistics.median(took for took, _, _, _ in found), found[-1][1],
-                statistics.median(out for _, _, out, _ in found), statistics.median(back for _, _, _, back in found))
-
-    took, answer, out, back = median("/node/offer", [])
-    c.note("measure", f"{name}: /node/offer with the empty list, from the request leaving to the answer read",
-           f"{took:.3f} s for {len(answer)} entries; the rig sent {kb(out)} and received {kb(back)}")
-    old_caller = ScriptedNode(rig, f"an old-version caller ({count})", old=True).link(node)
-    found = [asks(old_caller, "/rfed/offer", []) for _ in range(3)]
-    c.note("measure", f"{name}: /rfed/offer with an empty list, the answer read as arrays of integers",
-           f"{statistics.median(took for took, _, _, _ in found):.3f} s for {len(found[-1][1])} pairs; the rig received "
-           f"{kb(statistics.median(back for _, _, _, back in found))}")
-    old_caller.close()
-    session.close()
-
-    subscribes(node, hashes, f"a device at {node.name}")
-    mark = after_a_round(node, asker.address)
-    node.wait_rounds(asker.address, 3, mark, 3 * ROUND_WAIT + 4 * NETWORK_BOUND)
-    took = rounds(node, asker.address, mark)
-    carried = {len(umsgpack.packb(data)) for _, path, data, _ in asker.requests("/node/offer")}
-    c.note("measure", f"{name}: the node's own round with the scripted peer, which offers nothing, while a device of the node "
-                      f"subscribes to every channel (it holds all {count} items for that device)",
-           f"{statistics.median(took):.3f} s (the median of {len(took)}); the data of its /node/offer was {sorted(carried)} byte(s)")
-    c.note("measure", f"{name}: the node's memory at the end", f"{memory_mb(node.proc.pid):.0f} MB")
-    wrong = errors([node])
-    how = node.stop()
-    c.note("measure", f"{name}: the node stopped, and what it wrote of errors", f"{how}; {wrong or 'none'}")
-
-
-def in_step(rig, c, cleanup, path, count, hashes, window):
-    """3. Two nodes on the same store, each listing the other, each with a device that subscribes to every channel."""
-    name = f"{count} items, two nodes in step"
-    one = node_on(rig, f"measure-one-{count}", path, listens=0)
-    two = node_on(rig, f"measure-two-{count}", path, joins=[one])
-    for node, other in ((one, two), (two, one)):
-        cleanup(node.stop)
-        started(node, [other.hash])
-    for node in (one, two):
-        subscribes(node, hashes, f"a device at {node.name}")
-    marks = {node: after_a_round(node, other.hash) for node, other in ((one, two), (two, one))}
-    cpu = {node: cpu_seconds(node.proc.pid) for node in (one, two)}
-    began = time.time()
-    time.sleep(window)
-    watched = time.time() - began
-    for node, other in ((one, two), (two, one)):
-        took = rounds(node, other.hash, marks[node])
-        said = node.round_lines(other.hash, marks[node])
-        used = cpu_seconds(node.proc.pid) - cpu[node]
-        c.note("measure", f"{name}: {node.name}, watched for {watched:.0f} s",
-               f"{len(took)} round(s), the median {statistics.median(took):.3f} s and the longest {max(took):.3f} s; "
-               f"the program used {used:.2f} s of processor time, {100 * used / watched:.1f} % of one core; it holds "
-               f"{memory_mb(node.proc.pid):.0f} MB; its last round: {said[-1].split('] ')[-1].strip() if said else 'none'}")
-    wrong = errors([one, two])
-    hows = [node.stop() for node in (two, one)]
-    c.note("measure", f"{name}: the nodes stopped, and what they wrote of errors", f"{hows}; {wrong or 'none'}")
-
-
-def full_answer(rig, c, cleanup, megabytes, item=100_000):
-    """One answer of /node/get that fills the limit of one answer: a store with `megabytes` MB of
-    posts of 100 kB under one channel, and a scripted peer that asks for all of them at once."""
-    count = megabytes * 1_000_000 // item
-    name = f"a full answer of /node/get ({count} posts of {item // 1000} kB stored)"
-    path = os.path.join(rig.log.rundir, "store-full.db")
-    hashes, ids, took = fill(path, count, body=item, channels=1)
-    asker = ScriptedNode(rig, "a scripted peer (full answer)")
-    node = node_on(rig, "measure-full", path)
-    cleanup(node.stop)
-    started(node, [asker.address])
-    rig.pace()
-    node.wait_log(f"A round with peer {pretty(asker.address)} worked", ROUND_WAIT + 3 * NETWORK_BOUND)
-    session = asker.link(node)
-    at_rest, peak, watching = memory_mb(node.proc.pid), [0.0], threading.Event()
-
-    def watch():
-        while not watching.wait(0.05):
-            peak[0] = max(peak[0], memory_mb(node.proc.pid))
-    threading.Thread(target=watch, daemon=True).start()
-    advertised = []
-    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    sent, received = wire()
-    pending = session.send("/node/get", ids, on_resource=lambda: advertised.append(time.time()))
-    answer = pending.wait(bulk=True)
-    now = wire()
-    watching.set()
-    told = node.wait_lines("and is handed", 1, 0, NETWORK_BOUND)
-    c.note("measure", f"{name}: asked for all {count} at once",
-           f"{len(answer) / 1e6:.1f} MB arrived in {pending.seconds:.2f} s; the answer's Resource was advertised "
-           f"{advertised[0] - pending.sent:.2f} s after the request left; the rig received {(now[1] - received) / 1e6:.1f} MB; "
-           f"the node said: {told[-1].split('] ')[-1].strip() if told else '?'}")
-    c.note("measure", f"{name}: the node's memory", f"{at_rest:.0f} MB before, {peak[0]:.0f} MB at the most while it answered, "
-           f"{memory_mb(node.proc.pid):.0f} MB after")
-    c.note("measure", f"{name}: the asking program's memory (the rig's own, the most it ever held)",
-           f"{own / 1e6:.0f} MB before, {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.0f} MB after")
-    del answer
-    took, answer, _, back = asks(session, "/node/get", ids)
-    c.note("measure", f"{name}: asked for all of them again", f"{len(answer) / 1e6:.1f} MB arrived in {took:.2f} s")
-    session.close()
-    wrong = errors([node])
-    how = node.stop()
-    c.note("measure", f"{name}: the node stopped, and what it wrote of errors", f"{how}; {wrong or 'none'}")
 
 
 def body(args):
     def run_body(log, c, cleanup):
         rig = Rig(log, args.base_port)
-        for count in args.sizes:
-            path = os.path.join(log.rundir, f"store-{count}.db")
-            hashes, ids, took = fill(path, count)
-            c.note("measure", f"{count} items: the store is filled through its own `put`, in one transaction", f"{took:.1f} s")
-            alone(c, path, count, hashes)
-            asked(rig, c, cleanup, path, count, hashes)
-            in_step(rig, c, cleanup, path, count, hashes, args.window)
-        if args.get_mb:
-            full_answer(rig, c, cleanup, args.get_mb)
-        if args.remembered:
-            remembering(c, log.rundir, args.offered, args.remembered)
+        rate = None
+        if "between" in args.only:
+            between(rig, c, cleanup, args.seconds, args.source, args.stored)
+        if "taking" in args.only:
+            rate = taking(rig, c, cleanup, args.items, args.messages)
+        if "late" in args.only:
+            # With no number given: what the node took in a second, for 16 seconds. Reticulum gives
+            # a request about 11, and the wait after a round that failed is 20.
+            late(rig, c, cleanup, args.late or int((rate or 2500) * 16), args.late_messages)
+        if "unanswered" in args.only:
+            unanswered(rig, c, cleanup, args.unanswered, args.watch)
+        if "offer" in args.only:
+            offer(rig, c, cleanup, args.entries)
+        if "remembered" in args.only:
+            remembering(c, log.rundir, 100000, 600000)
     return run_body
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="What one round of node peer sync costs at a store of real size. A measurement, not a check.")
+    p = argparse.ArgumentParser(description="What node peer sync costs. A measurement, not a check.")
     p.add_argument("--base-port", type=int, default=47160, help="the 127.0.0.1 port the rig listens on (default %(default)s)")
-    p.add_argument("--sizes", type=int, nargs="*", default=[1000, 10000, 100000], help="the stored items (default %(default)s)")
-    p.add_argument("--window", type=float, default=60.0, help="the seconds two nodes in step are watched (default %(default)s)")
-    p.add_argument("--get-mb", type=int, default=105, help="the megabytes stored for the one full answer of /node/get; 0 leaves it out "
-                                                           "(default %(default)s)")
-    p.add_argument("--offered", type=int, default=100000, help="the entries offered to a node that remembers many ids (default %(default)s)")
-    p.add_argument("--remembered", type=int, default=600000, help="the ids that node remembers; 0 leaves the measurement out "
-                                                                  "(default %(default)s)")
+    p.add_argument("--only", nargs="*", default=list(PARTS), choices=PARTS, help="the parts to measure (default: all)")
+    p.add_argument("--source", default=None, help="between: the folder the program is run from (default: this checkout)")
+    p.add_argument("--seconds", type=float, default=240.0, help="between: how long two nodes in step are watched (default %(default)s)")
+    p.add_argument("--stored", type=int, default=2, help="between: the posts both nodes hold (default %(default)s)")
+    p.add_argument("--items", type=int, nargs="*", default=[1000, 10000], help="taking: the posts of one hand-over (default %(default)s)")
+    p.add_argument("--messages", type=int, nargs="*", default=[200, 1000], help="taking: the Distro messages of one hand-over "
+                                                                                "(default %(default)s)")
+    p.add_argument("--late", type=int, default=0, help="late: the posts still to offer (default: 16 seconds' worth, by what "
+                                                       "`taking` measured)")
+    p.add_argument("--late-messages", type=int, default=0, help="late: messages for a Distro in place of the posts (default: posts)")
+    p.add_argument("--unanswered", type=int, nargs="*", default=[2000, 4000], help="unanswered: the posts of the hand-over "
+                                                                                   "(default %(default)s)")
+    p.add_argument("--watch", type=float, default=90.0, help="unanswered: how long the round is watched (default %(default)s)")
+    p.add_argument("--entries", type=int, nargs="*", default=[10000, 100000, 300000], help="offer: the entries of one offer "
+                                                                                          "(default %(default)s)")
     code = harness.run("measure", body(p.parse_args()))
     os._exit(code)
