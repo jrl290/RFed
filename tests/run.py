@@ -7,10 +7,15 @@ real program (`python -m rfed`) over Reticulum links, as scripted devices and
 scripted peers on stock RNS (tests/device.py). Twenty-one runs, each with a
 node or more of its own:
 
-    defaults   no settings file: the defaults of section 10, and LXMF's own
-    main       most of sections 2, 3 and 4, and the lifetimes of section 10
+    defaults   no settings file: the defaults of section 10, and LXMF's own.
+               No stamp is asked until the operator sets a cost: a node with
+               nothing set, with a VIP device listed and nothing else, and
+               with a cost for each tier
+    main       most of sections 2, 3 and 4, and the lifetimes of section 10:
+               the 30 days of a post, and the 180 days its id is remembered
     no-cost    a node that asks no stamp; the default queue and page limits
-    small      small limits: the tier's settings and the storage limit
+    small      small limits: the tier's settings and the storage limit; what
+               the store dropped to make room is taken from no one again
     closed     a node whose settings take no subscriptions, no relays and no
                backup registrations
     settings   settings files, and a store, the node must not start with
@@ -34,8 +39,9 @@ node or more of its own:
                six settings, and position 6 of the hello's answer
     sync       section 9 between three nodes in a chain: a listed peer and
                peers found by their announces, items passed on from node to
-               node and fanned out, wakes for them, restarts, a peer that
-               has stopped
+               node and fanned out, wakes for them, restarts, an item one
+               node has let go of and a peer still offers, a peer that has
+               stopped
     forms      section 9 with one node and scripted peers: who is answered,
                the forms of the two requests, what a node wants, what it
                takes in and what does not pass, the rounds and their waits,
@@ -45,9 +51,10 @@ node or more of its own:
     allowance  the two limits of section 9.2, and `from_static_only`
     backup-sync  section 7 with node peer sync: what a backup node has of a
                device's channels and Distros
-    old        section 11 with scripted stand-ins for old-version nodes, and
-               a listed address that is neither kind of node's
-    pieces     parts of sections 9 and 11 that need no network
+    old        section 11 with scripted stand-ins for old-version nodes, a
+               listed address that is neither kind of node's, and the ids an
+               old-version node gave after their items are gone
+    pieces     parts of sections 9, 10 and 11 that need no network
     real       section 11 with two real old-version nodes (the built `rfed`
                of RFed-rust), each with a data folder of its own under the
                run's folder and interfaces on 127.0.0.1 alone. Where that
@@ -59,7 +66,8 @@ four after it). It starts Reticulum instances that reach only 127.0.0.1, and
 stops every one of them at its end.
 
 tests/measure.py is not a check: it measures what a round of node peer sync
-costs at stores of 1,000, 10,000 and 100,000 items.
+costs at stores of 1,000, 10,000 and 100,000 items, and what working out what
+a node wants costs against 600,000 remembered ids.
 """
 
 import argparse
@@ -231,21 +239,22 @@ def defaults(rig, c, cleanup):
     cleanup(node.stop)
     first = node.start()
     _, address, identity, app_data = rig.heard[first]
-    c.equal("2", "a node with no settings announces [\"rfed\", 16, 3, true]: the default name, the default cost, version 3, and "
-                 "backup, which is on by default", unpack(app_data), [b"rfed", 16, 3, True])
+    c.equal("2", "a node with no settings announces [\"rfed\", nil, 3, true]: the default name, no cost (no stamp is asked until "
+                 "the operator sets a cost), version 3, and backup, which is on by default", unpack(app_data), [b"rfed", None, 3, True])
     c.equal("2", "the address it announces is rfed.link under its identity", address, RNS.Destination.hash(identity, "rfed", "link"))
+    heard = rig.wait_other(node.old, 1, NETWORK_BOUND, "the node's announce of its old address")[0]
+    c.equal("11", "and the announce of its old address tells nil for the cost too: [name, nil, 2, LXMF's cost, LXMF's limit in kB]",
+            unpack(heard[3]), [b"rfed", None, 2, 16, 256])
 
     X = channel("defaults")
-    session, _ = Device("poster").hello(node)
+    poster = Device("poster")
+    session, _ = poster.hello(node)
 
     def post(n):
-        return f"a post at the default cost, number {n}".encode()
-    c.equal("4.2", "default tier (cost 16, flexibility 3): a stamp worth exactly 13 is accepted",
-            session.ask("/channel/publish", [X, post(1), stamp(X, post(1), exactly=13)]), [True])
-    c.equal("4.2", "default tier: a stamp worth exactly 12 is refused [false, \"stamp_invalid\"]",
-            session.ask("/channel/publish", [X, post(2), stamp(X, post(2), exactly=12)]), [False, "stamp_invalid"])
-    c.equal("4.2", "default tier: a missing stamp is refused [false, \"stamp_invalid\"]",
-            session.ask("/channel/publish", [X, post(3), None]), [False, "stamp_invalid"])
+        return f"a post at a node whose settings set its cost or leave it out, number {n}".encode()
+    c.equal("4.2", "with no cost set no post needs a stamp: a post with no stamp is accepted, and so is one whose stamp is worth "
+                   "exactly 1", [session.ask("/channel/publish", [X, post(1), None]),
+                                 session.ask("/channel/publish", [X, post(2), stamp(X, post(2), exactly=1)])], [[True], [True]])
     c.equal("10", "allow_notify_registration is yes by default: a node with no settings takes a relay",
             [session.ask("/notify/register", [Alias(rig, "the poster's alias").key, None]), len(session.ask("/hello", HELLO)[3])], [[True], 1])
     quiet, answer = Device("backup by default").hello(node, active=False)
@@ -257,8 +266,68 @@ def defaults(rig, c, cleanup):
                   "lists no peer, and takes the nodes it hears for its peers",
             len(told) == 1 and "0 peer(s) listed. One answer carries up to 100 MB, all answers of an hour 1000 MB" in told[0], told)
     lxmf_defaults(node, c)
-    c.check("2", "the default announce interval is long: one announce of rfed.link was heard in the whole run", len(rig.heard) == first + 1,
-            f"{len(rig.heard) - first} heard")
+    mine = [entry for entry in rig.heard[first:] if entry[1] == node.hash]
+    c.check("2", "the default announce interval is long: one announce of the node's rfed.link was heard in all that time", len(mine) == 1,
+            f"{len(mine)} heard")
+
+    # ---- with no cost set, what a peer offers and hands over
+    reader = subscribe(Device("reader"), node, X, stay=True)
+    peer = ScriptedNode(rig, "a peer of the node with no settings")
+    bare, weak = b"a post a peer holds, with no stamp", b"a post a peer holds, its stamp worth exactly 1"
+    stock = {post_id(X, bare): record(X, None, bare), post_id(X, weak): record(X, stamp(X, weak, exactly=1), weak)}
+    peer.offer = [[X, post_id(X, bare), 0], [X, post_id(X, weak), 1]]
+    peer.items = lambda ids: b"".join(stock[id] for id in ids)
+    mark = len(node.lines)
+    peer.announce()
+    line = node.wait_rounds(peer.address, 1, mark)[0]
+    get = peer.wait_asked(1, "/node/get")[0]
+    c.check("9.2", "with no cost set a post is wanted from a peer whatever it is worth: a peer offers two posts of a channel a device "
+                   "subscribes to here, one worth 0 and one worth 1, and the node asks for both",
+            same(get[2], [post_id(X, bare), post_id(X, weak)]), harness.brief(get[2]))
+    pushed = reader.wait_pushes(2)
+    c.check("9.3", "and a post with no stamp is taken from a peer: both are taken in, and pushed to the device",
+            worked(line) == [2, 2, 2, 2]
+            and same(sorted(pushed), sorted([["/channel/delivery", [X, bare]], ["/channel/delivery", [X, weak]]])), [tails([line]), pushed])
+    peer.offer = REFUSES
+    reader.close()
+    session.close()
+
+    # ---- the same node, started again with a VIP device listed and nothing else set
+    how = node.stop()
+    vip = Device("a VIP device")
+    node.write_settings(f"[vip]\nsubscribers = {vip.address.hex()}\n")
+    first = node.start()
+    v, vip_hello = vip.hello(node)
+    session, plain_hello = poster.hello(node)
+    c.equal("3.2", "with a VIP device listed and no cost set: the node announces no cost, position 6 of the VIP device's hello is 0, "
+                   "not nil, and it is nil for a device of the default tier. Neither device's post needs a stamp",
+            [how.endswith("terminated (0)"), unpack(rig.heard[first][3]), vip_hello[6], plain_hello[6],
+             v.ask("/channel/publish", [X, post(3), None]), session.ask("/channel/publish", [X, post(4), None])],
+            [True, [b"rfed", None, 3, True], 0, None, [True], [True]])
+    v.close()
+    session.close()
+
+    # ---- and again, with a cost set for each tier and the flexibilities left out
+    how = node.stop()
+    node.write_settings(f"[policy.default]\nstamp_cost = 16\n\n[policy.vip]\nstamp_cost = 8\n\n[vip]\nsubscribers = {vip.address.hex()}\n")
+    first = node.start()
+    v, vip_hello = vip.hello(node)
+    session, plain_hello = poster.hello(node)
+    c.equal("10", "an operator sets the two costs, 16 for the default tier and 8 for the VIP tier: the node announces 16, and "
+                  "position 6 tells the VIP device 8",
+            [how.endswith("terminated (0)"), unpack(rig.heard[first][3]), vip_hello[6], plain_hello[6]], [True, [b"rfed", 16, 3, True], 8, None])
+    c.equal("4.2", "default tier, cost 16, its flexibility left at the default of 3: a stamp worth exactly 13 is accepted",
+            session.ask("/channel/publish", [X, post(5), stamp(X, post(5), exactly=13)]), [True])
+    c.equal("4.2", "default tier: a stamp worth exactly 12 is refused [false, \"stamp_invalid\"]",
+            session.ask("/channel/publish", [X, post(6), stamp(X, post(6), exactly=12)]), [False, "stamp_invalid"])
+    c.equal("4.2", "default tier: a missing stamp is refused [false, \"stamp_invalid\"]",
+            session.ask("/channel/publish", [X, post(7), None]), [False, "stamp_invalid"])
+    c.equal("10", "VIP tier, cost 8, its flexibility left at the default of 2: the VIP device's post is accepted with a stamp worth "
+                  "exactly 6, and refused with one worth exactly 5 or with none",
+            [v.ask("/channel/publish", [X, post(8), stamp(X, post(8), exactly=6)]),
+             v.ask("/channel/publish", [X, post(9), stamp(X, post(9), exactly=5)]), v.ask("/channel/publish", [X, post(10), None])],
+            [[True], [False, "stamp_invalid"], [False, "stamp_invalid"]])
+    v.close()
     the_end(node, c, session)
 
 
@@ -818,9 +887,10 @@ def lifetimes(rig, node, c, need, later):
     node.start()
     watcher, _ = ian.hello(node)
     session, _ = poster.hello(node)
-    session.ask("/channel/publish", [P, held, held_stamp])
-    c.equal("10", "after 30 days and 1 hour the node holds the post no longer: handed in again, it is taken as new and fanned out",
-            watcher.wait_pushes(1), [["/channel/delivery", [P, held]]])
+    c.equal("10", "after 30 days and 1 hour the node holds the post no longer, and it remembers the post's id: handed in again, the "
+                  "post is answered [true]", session.ask("/channel/publish", [P, held, held_stamp]), [True])
+    c.check("10", "and it is not stored or fanned out again", watcher.quiet(0))
+    watcher.close()
     publish(session, S, b"posted after", need)
     session, answer = gus.hello(node)
     c.equal("10", "a subscription ends 30 days after the device's last hello", answer[1], [])
@@ -829,6 +899,34 @@ def lifetimes(rig, node, c, need, later):
     session, answer = hal.hello(node)
     c.equal("3.2", "step 3: a hello renews everything the device has registered: the device that said hello in between is still "
                    "subscribed, and both posts wait for it", [answer[1], answer[4]], [[[S, False]], [[S, 2]]])
+    the_end(node, c, session)
+    of_it = (post_id(P, held),)
+    c.equal("10", "(in the stopped node's store) the store has let that post go, and its id is among the ids the node remembers",
+            [node.rows("SELECT COUNT(*) FROM items WHERE id = ?", of_it), node.rows("SELECT COUNT(*) FROM remembered WHERE id = ?", of_it)],
+            [[(0,)], [(1,)]])
+
+    # ---- 179 days and 23 hours
+    node.age(149 * DAY + 22 * HOUR)
+    node.start()
+    watcher = subscribe(ian, node, P, stay=True)        # his subscription ended months ago: he subscribes anew
+    session, _ = poster.hello(node)
+    c.equal("10", "the node remembers the id of a post it has stored for 180 days after the post arrived, over each restart: after "
+                  "179 days and 23 hours the post, handed in again, is answered [true]",
+            session.ask("/channel/publish", [P, held, held_stamp]), [True])
+    c.check("10", "and it is not stored or fanned out", watcher.quiet(0))
+    watcher.close()
+    the_end(node, c, session)
+
+    # ---- 180 days and 1 hour
+    node.age(2 * HOUR)
+    node.start()
+    watcher = subscribe(ian, node, P, stay=True)
+    session, _ = poster.hello(node)
+    session.ask("/channel/publish", [P, held, held_stamp])
+    c.equal("10", "after 180 days and 1 hour the id is forgotten. The 180 days count from the post's arrival: none of the four "
+                  "times it was handed in since has renewed them. Handed in again, the post is taken as new and fanned out",
+            watcher.wait_pushes(1), [["/channel/delivery", [P, held]]])
+    watcher.close()
     the_end(node, c, session)
 
 
@@ -959,13 +1057,36 @@ def small(rig, c, cleanup):
     post(poster, S, e)
     c.check("10", "when the store is full the oldest items are dropped to make room: a post the node still holds is not fanned out again",
             watcher.quiet(5))
-    post(poster, S, a)
-    c.equal("10", "and one it has dropped is taken as new when it is handed in again",
-            watcher.wait_pushes(6)[5], ["/channel/delivery", [S, a]])
+    c.check("10", "and neither is one the store has dropped to make room: the node remembers its id (section 10). Handed in again, "
+                  "it is answered [true], and it is not stored or fanned out", same(post(poster, S, a), [True]) and watcher.quiet(5))
+
+    # ---- what the store has dropped for the storage limit, and a peer that still offers it
+    peer = ScriptedNode(rig, "a peer of the small node")
+    never_here = os.urandom(1000)
+    bodies = {post_id(S, body): body for body in (whole, a, never_here)}
+    peer.offer = [[S, post_id(S, whole), 0], [S, post_id(S, a), 0], [S, post_id(S, never_here), 0]]
+    peer.items = lambda ids: b"".join(record(S, None, bodies[id]) for id in ids)
+    mark = len(node.lines)
+    peer.announce()
+    line = node.wait_rounds(peer.address, 1, mark)[0]
+    get = peer.wait_asked(1, "/node/get")[0]
+    pushed = watcher.wait_pushes(6)[5:]
+    c.check("9.2", "an item the node has dropped for the storage limit is wanted from no peer. A peer offers the two posts the store "
+                   "let go of to make room, and one the node has never had: the node asks for that one alone, takes it in, and "
+                   "hands its device nothing else",
+            same(get[2], [post_id(S, never_here)]) and worked(line) == [3, 1, 1, 1]
+            and same(pushed, [["/channel/delivery", [S, never_here]]]) and watcher.quiet(6), [harness.brief(get[2]), tails([line]), len(pushed)])
+    peer.offer = REFUSES
     session, answer = sleeper.hello(node)
-    c.equal("3.5", "nothing that waits for a device is lost when the store lets go of it: the device pulls each post whole "
-                   "(its own queue of 5 dropped its oldest)", [answer[4], session.drain(S)], [[[S, 5]], [[[a, b, d], True, True], [[e, a], False, True]]])
+    c.equal("3.5", "nothing that waits for a device is lost when the store lets go of it: the device pulls each post whole, the two "
+                   "the store has dropped among them (its own queue of 5 dropped its oldest)",
+            [answer[4], session.drain(S)], [[[S, 5]], [[[a, b, d], True, True], [[e, never_here], False, True]]])
     the_end(node, c, session)
+    dropped = (post_id(S, whole), post_id(S, a))
+    c.equal("10", "(in the stopped node's store) the store holds neither of the two posts it dropped, and the node remembers the id "
+                  "of each",
+            [node.rows("SELECT COUNT(*) FROM items WHERE id IN (?, ?)", dropped),
+             node.rows("SELECT COUNT(*) FROM remembered WHERE id IN (?, ?)", dropped)], [[(0,)], [(2,)]])
 
 
 # ==============================================================================
@@ -1746,9 +1867,9 @@ def distro_lifetimes(rig, node, c, later):
     node.start()
     w, _ = wim.hello(node)
     s, _ = sam.hello(node)
-    s.ask("/distro/sync", synced(held, held_stamp))
-    c.equal("10", "after 30 days and 1 hour the node holds it no longer: handed in again, it is taken as new and handed on",
-            w.wait_pushes(1), [["/lxmf/delivery", held]])
+    c.equal("10", "after 30 days and 1 hour the node holds it no longer, and it remembers the message's id: handed in again, the "
+                  "Distro Sync message is answered [true]", s.ask("/distro/sync", synced(held, held_stamp)), [True])
+    c.check("10", "and it is not stored or handed on again", w.quiet(0))
     the_end(node, c, w)
 
     # ---- 364 days and 23 hours
@@ -1756,6 +1877,11 @@ def distro_lifetimes(rig, node, c, later):
     mark = len(node.lines)
     node.start()
     s, _ = sam.hello(node)
+    w, _ = wim.hello(node)
+    s.ask("/distro/sync", synced(held, held_stamp))
+    c.equal("10", "the id of a Distro message is forgotten 180 days after the message arrived: after 364 days and 23 hours the "
+                  "Distro Sync message, handed in again, is taken as new and handed on", w.wait_pushes(1), [["/lxmf/delivery", held]])
+    w.close()
     c.check("10", "a Distro registration lives one year from the device's last hello: after 364 days and 23 hours the address is still "
                   "a Distro Address here, and the node still sends the Distro's announce",
             same(s.ask("/channel/subscribe", [Z.address, False]), [False, "is_distro"])
@@ -1865,12 +1991,12 @@ def limits(rig, c, cleanup):
     up(g, d_whole)
     c.check("10", "when the store is full the oldest items are dropped to make room: a message the node still holds is not fanned out again",
             w.quiet(3))
-    up(g, a_whole)
-    c.equal("10", "and one it has dropped is taken as new when it is handed in again", w.wait_pushes(4)[3], ["/lxmf/delivery", a])
+    c.check("10", "and neither is one the store has dropped to make room: the node remembers its id (section 10). Handed in again "
+                  "at /propagation/upload it is answered [true], as a message LXMF already has is, and it is not stored or fanned out",
+            same(up(g, a_whole), [True]) and w.quiet(3))
     session, answer = sleeper.hello(node)
-    c.equal("3.5", "nothing that waits for a device is lost when the store lets go of it: the device pulls each message whole, in "
-                   "pages of 3 (deferred_pull_batch_limit)", [answer[4], session.drain()],
-            [[[box.address, 4]], [[[a, b, d], True, True], [[a], False, True]]])
+    c.equal("3.5", "nothing that waits for a device is lost when the store lets go of it: the device pulls each message whole, the "
+                   "one the store has dropped among them", [answer[4], session.drain()], [[[box.address, 3]], [[[a, b, d], False, True]]])
     session.ask("/forget")
     session.close()
 
@@ -3404,17 +3530,19 @@ stamp_cost = 0
 subscribers = {}
 """
 
-# The other way round, with the VIP tier's cost, flexibility, queue and page left at their defaults.
+# The other way round: a cost set for the default tier alone, and the VIP tier's cost, flexibility,
+# queue and page left at their defaults. The second VIP device is the poster of the queue's check.
 VIP_ALONE = """
 [policy.default]
-stamp_cost = 0
+stamp_cost = 7
+stamp_flexibility = 0
 
 [policy.vip]
 allow_subscription = no
 allow_notify_registration = no
 
 [vip]
-subscribers = {}
+subscribers = {}, {}
 """
 
 
@@ -3547,17 +3675,18 @@ def allowances(rig, c, cleanup, vip, plain):
 
     # ---- the same node, started again on other settings
     how = node.stop()
-    node.write_settings(VIP_ALONE.format(vip.address.hex()))
+    vip_poster = Device("vip poster")
+    node.write_settings(VIP_ALONE.format(vip.address.hex(), vip_poster.address.hex()))
     first = node.start()
     v, vip_hello = vip.hello(node)
     p, plain_hello = plain.hello(node)
-    c.equal("10", "a setting left out of [policy.vip] has the VIP tier's own default, whatever [policy.default] says: at a node whose "
-                  "settings list a VIP device and set only the default tier's cost, to 0, the node announces no cost, and position "
-                  "6 tells the VIP device 8",
-            [how.endswith("terminated (0)"), unpack(rig.heard[first][3]), vip_hello[6], plain_hello[6]], [True, [b"rfed", None, 3, True], 8, None])
-    c.equal("10", "the VIP tier at its defaults (cost 8, flexibility 2): the VIP device's post is accepted with a stamp worth "
-                  "exactly 6 and refused with one worth exactly 5 or with none, where the default device's needs none",
-            [hand_in(v, 5, 6), hand_in(v, 6, 5), hand_in(v, 7, None), hand_in(p, 8, None)],
+    c.equal("10", "a setting left out of [policy.vip] has the VIP tier's own default, whatever [policy.default] says. So a node whose "
+                  "operator sets a cost for the default tier alone (7 here, with no flexibility) asks its VIP devices none: the "
+                  "node announces 7, and position 6 tells the VIP device 0",
+            [how.endswith("terminated (0)"), unpack(rig.heard[first][3]), vip_hello[6], plain_hello[6]], [True, [b"rfed", 7, 3, True], 0, None])
+    c.equal("10", "the VIP device's post needs no stamp there, where the default device's is refused without one and with one worth "
+                  "exactly 6, and accepted with one worth exactly 7",
+            [hand_in(v, 5, None), hand_in(p, 6, None), hand_in(p, 7, 6), hand_in(p, 8, 7)],
             [[True], [False, "stamp_invalid"], [False, "stamp_invalid"], [True]])
     c.equal("10", "allow_subscription and allow_notify_registration, no for the VIP tier and yes (the default) for the default "
                   "tier: now the VIP device is refused both, and the default device subscribes and registers a relay",
@@ -3573,7 +3702,7 @@ def allowances(rig, c, cleanup, vip, plain):
 
     # ---- the queues at their defaults
     posts = [f"default queues, number {n:04}".encode() for n in range(1030)]
-    poster, _ = Device("vip poster").hello(node)
+    poster, _ = vip_poster.hello(node)      # a VIP device, which is asked no stamp here
     for body in posts:
         poster.ask("/channel/publish", [S, body, None])
     v, vip_hello = vip.hello(node)
@@ -3639,7 +3768,8 @@ def sync_run(rig, c, cleanup):
     and c never hear each other. b lists a. c lists no one, and no one lists c."""
     X, Y = channel("sync/x"), channel("sync/y")
     club = Distro(rig, "sync/club")
-    a = Node(rig, "sync-a", SYNC.format(name="a", node="", more=""), listens=0)
+    # Log level 7 (a and b): Reticulum says when it takes in a path.
+    a = Node(rig, "sync-a", SYNC.format(name="a", node="", more=""), listens=0, loglevel=7)
     cleanup(a.stop)
     a.start()
     # b announces every 6 seconds, so that a node which starts later hears it soon.
@@ -3780,20 +3910,48 @@ def sync_run(rig, c, cleanup):
     c.check("9", "no device was handed anything a second time, and none was woken again",
             sh.quiet(3) and sf.quiet(3, 0) and away.alias.quiet(2, 0) and bridge.no_push("bridged's token", 0))
 
-    # ---- 9.2 and 10: an item that has expired here, and that a peer still holds
+    # ---- 9.2 and 10: an item the node has let go of after its 30 days, and that a peer still offers
+    def a_again(seconds, tables):
+        """Stop a, make what it keeps in `tables` older, and start it. A node that has been started
+        again holds no paths, so the wake address of a's device is announced to it anew. Returns a's
+        line count before the start."""
+        a.stop()
+        for table in tables:
+            a.age(seconds, only=table)
+        mark = len(a.lines)
+        a.start()
+        rig.announce(ann.alias.hosted)
+        a.learns_path(ann.alias.address, mark)
+        return mark
+
+    its_rounds = f"A round with peer {pretty(b.hash)} worked: "
+    hosting(a, ann)                 # ann gets a relay at a, straight to its wake address: a wake would reach it
+    relay(sa, ann.alias)
     sa.close()
-    a.stop()
-    a.age(30 * DAY + 60, only="items")
-    a.start()
-    mark = len(a.lines) - 1
-    a.wait_log(" 3 taken in", NEXT_ROUND, mark)
-    lines = a.round_lines(b.hash, mark)
+    mark = a_again(30 * DAY + 60, ("items", "remembered"))
+    lines = a.wait_lines(its_rounds, 2, mark, 2 * NEXT_ROUND)
+    c.check("9.2", "an item a node has let go of after its 30 days is wanted from no peer: the node remembers its id (section 10). "
+                   "What a stores is made 30 days old, and a is started again. It holds none of its four items now; b still "
+                   "offers the three it took from a, and in a's next two rounds with b none is wanted",
+            [worked(line) for line in lines] == [[3, 0, 0, 0]] * 2, tails(lines))
+    unwoken = ann.alias.quiet(0, 0)
     session, answer = ann.hello(a)
-    c.check("9.2", "as the standard is written (reported as a point): a node drops an item after 30 days and then holds no item with "
-                   "that id, so it wants it again from a peer that took it in a little later. a's items are made 30 days old; at its "
-                   "next round with b it fetches the three again and hands them to its device a second time",
-            worked(lines[-1]) == [3, 3, 3, 3] and same(sorted(answer[4]), sorted([[X, 1], [club.address, 2]])), [tails(lines), answer[4]])
     session.close()
+    c.check("10", "and no device is handed one of them again, or woken for it: a's device, which holds no link and has a relay, is "
+                  "sent no wake, and finds nothing waiting at its next hello", unwoken and same(answer[4], []), [unwoken, answer[4]])
+    a.stop()
+    kept = [a.rows("SELECT COUNT(*) FROM items"), a.rows("SELECT COUNT(*) FROM remembered")]
+    c.equal("10", "(looked up in a's store while a is stopped) a stores no item, and remembers the ids of the four it has stored", kept, [[(0,)], [(4,)]])
+    mark = a_again(150 * DAY, ("remembered",))
+    line = a.wait_log(its_rounds, NEXT_ROUND, mark)
+    wakes = ann.alias.wait_wakes(1)
+    session, answer = ann.hello(a)
+    session.close()
+    c.check("10", "an id is forgotten 180 days after its item arrived, and the item is taken again then. The ids a remembers are made "
+                  "180 days old, and a is started again: in its next round with b it wants the three that b offers and takes them "
+                  "in. Its device is woken once, for the Distro message, and finds the three waiting",
+            worked(line) == [3, 3, 3, 3] and same(wakes, [[a.hash, transient_id(m1), None]]) and ann.alias.quiet(1)
+            and same(sorted(answer[4]), sorted([[X, 1], [club.address, 2]])), [tails([line]), wakes, answer[4]])
     sh.close()
     sf.close()
 
@@ -3898,9 +4056,8 @@ def forms_run(rig, c, cleanup):
                    "stores nothing answers /node/offer with the empty list, and /node/get with the empty byte string",
             took and same(answers, [[], b""]), [took, answers])
     c.check("9.1", "and the node runs its first round with the new peer at once: it links to the peer's rfed.link, shows its own "
-                   "identity (the address that identity gives is the node's link address), and sends /node/offer with the list "
-                   "of what it holds for its devices: empty here",
-            same(first[2], []) and first[3] == node.hash, first[1:])
+                   "identity (the address that identity gives is the node's link address), and sends /node/offer with the empty "
+                   "list", same(first[2], []) and first[3] == node.hash, first[1:])
     answer = listed.link(node).ask("/node/offer", [])
     asked = listed.wait_asked(1, "/node/offer")
     c.check("9.1", "a listed peer is a peer without an announce: the node asked the network for its path, runs its rounds with it, "
@@ -3937,7 +4094,7 @@ def forms_run(rig, c, cleanup):
                    "stamp with 0", pending.wait(), offer)
     unread = {"nil": None, "a str": "what do you hold?", "ids of the wrong length": [b"short"], "5000 ids": [os.urandom(16) for _ in range(5000)]}
     answers = {name: caller.ask("/node/offer", data, bulk=True) for name, data in unread.items()}
-    c.check("9.2", "the list of ids sent with /node/offer is not read: whatever is sent, the answer is the same "
+    c.check("9.2", "the node reads nothing of what is sent with /node/offer: whatever is sent, the answer is the same "
                    f"({', '.join(unread)}). And the node sends every answer that holds something as a Reticulum Resource",
             all_are(answers, offer) and pending.as_resource, others(answers, offer))
     pending = caller.send("/node/get", [ids[0], os.urandom(16), ids[1], ids[2], ids[3], ids[0]])
@@ -3957,8 +4114,9 @@ def forms_run(rig, c, cleanup):
 
     # ---- 9.2: the node's own two requests, and what it wants
     asked = s.wait_asked(len(s.requests("/node/offer")) + 1, "/node/offer", NEXT_ROUND)[-1]
-    c.check("9.2", "the node's own /node/offer carries [bin(16) id, ...]: the ids of what it holds for its devices' channels and "
-                   "Distros, the four items here", type(asked[2]) is list and sorted(asked[2]) == sorted(ids) and asked[3] == node.hash, asked[1:])
+    c.check("9.2", "the data of the node's own /node/offer is the empty list, also now that it holds four items for its devices' "
+                   "channels and Distros: nothing is sent with an offer",
+            type(asked[2]) is list and asked[2] == [] and asked[3] == node.hash, asked[1:])
     least, strong = post_of(X, "offered: worth exactly the least", 4), post_of(X, "offered: said to be worth 255", 6)
     low, nobody = post_of(X, "offered: worth one less than the least", 3), post_of(Q, "offered: in a channel nobody is here for", 8)
     m_least, m_low = message_of(club, "offered: worth exactly LXMF's least", 3), message_of(club, "offered: worth one less", 2)
@@ -3986,7 +4144,8 @@ def forms_run(rig, c, cleanup):
                    "the order they were offered: the entries whose hash is a channel one of its devices subscribes to and whose "
                    "value is its cost less its flexibility or more, and those whose hash is a Distro Address one of its devices is "
                    "registered under and whose value is LXMF's cost less LXMF's flexibility or more. Not: a value one below, a "
-                   "channel or a Distro no device is here for, an id it holds, and an id offered a second time", get[2], wanted)
+                   "channel or a Distro no device is here for, an id it remembers (it holds the item), and an id offered a second "
+                   "time", get[2], wanted)
     pushed = sd.wait_pushes(7)[3:]      # its own post, its Distro message and the VIP's post were pushed to it when they were made
     line = node.wait_rounds(s.address, 1, mark)[-1]
     c.check("9.3", "the four are taken in and fanned out: the device that holds its link is pushed the two posts under their channel "
@@ -3995,8 +4154,20 @@ def forms_run(rig, c, cleanup):
             and same(sorted(pushed), sorted([["/channel/delivery", [X, least[0]]], ["/lxmf/delivery", m_least[0]],
                                              ["/channel/delivery", [X, strong[0]]], ["/lxmf/delivery", m_sync[0]]])), [tails([line]), pushed])
     line = node.wait_rounds(s.address, 2, mark, NEXT_ROUND)[-1]
-    c.check("9.2", "in the next round the peer offers the same 11 again, and the node wants none: it holds the four now",
-            worked(line) == [11, 0, 0, 0] and sd.quiet(7), tails([line]))
+    c.check("9.2", "in the next round the peer offers the same 11 again, and the node wants none: it remembers the ids of the four "
+                   "now", worked(line) == [11, 0, 0, 0] and sd.quiet(7), tails([line]))
+    # An item the node has never stored: no device was here for its channel when it was offered.
+    stock[post_id(Q, nobody[0])] = record(Q, nobody[1], nobody[0])
+    mark, gets = len(node.lines), len(s.requests("/node/get"))
+    sd.ask("/channel/subscribe", [Q, False])
+    get = s.wait_asked(gets + 1, "/node/get", NEXT_ROUND)[-1]
+    pushed = sd.wait_pushes(8)[7:]
+    line = node.wait_rounds(s.address, 1, mark)[-1]
+    c.check("9.2", "an item the node has never stored is remembered by no id, and is wanted as soon as a device is here for it. The "
+                   "post in the channel nobody was here for has been offered in two rounds and never asked for. The device "
+                   "subscribes to that channel: in the next round the node asks for that post alone, takes it in, and pushes it",
+            same(get[2], [post_id(Q, nobody[0])]) and worked(line) == [11, 1, 1, 1]
+            and same(pushed, [["/channel/delivery", [Q, nobody[0]]]]), [harness.brief(get[2]), tails([line]), pushed])
     s.offer = REFUSES
 
     # ---- 9.3: what does not pass
@@ -4039,7 +4210,7 @@ def forms_run(rig, c, cleanup):
          record(club.address, unmarked[1], MARK + unmarked[0]), [message_id(unmarked[0], marked=True), message_id(unmarked[0])],
          "its stamp is not worth the 3 LXMF asks here"),
     ]
-    absent, present, pushes = [], [], 7
+    absent, present, pushes = [], [], 8
     for number, (what, entry, bad, bad_ids, why) in enumerate(cases, 1):
         good = [post_of(X, f"handed over with case {number}: a good post, {place} it", 4) for place in ("before", "after")]
         peer = ScriptedNode(rig, f"the peer of case {number}")
@@ -4166,7 +4337,15 @@ def forms_run(rig, c, cleanup):
     def known():
         return [address in [row[0] for row in node.rows("SELECT address FROM peers")] for address in (early.address, late.address)]
     mark = later(10)
-    node.wait_rounds(late.address, 2, mark)     # no path, and then a round that works: 10 days after its announce
+    # Started again, the node holds no paths and asks the network for every peer's at once. The
+    # rig's Reticulum takes more than three such questions a second, on an interface under two
+    # hours old, for a burst. Of the later ones it holds eight at most and drops the rest, and
+    # for 45 seconds it drops a further question for an address whose question it dropped (stock
+    # RNS 1.5.2, its ingress limit for path requests: REPORT.md). So the check sends this peer's
+    # answer itself: its announce, marked as one that answers a path request. It ends the wait
+    # and does not count as hearing the peer.
+    late.announce(path_response=True)
+    node.wait_log(f"A round with peer {pretty(late.address)} worked: ", NETWORK_BOUND, mark)    # 10 days after its announce
     late.offer = REFUSES
     mark = later(3.8)
     node.wait_rounds(listed.address, 1, mark)
@@ -4191,11 +4370,13 @@ def forms_run(rig, c, cleanup):
                    "the node has the two addresses its settings list and no other, the one it has never heard among them",
             gone and sorted(row[0] for row in node.rows("SELECT address FROM peers")) == sorted([listed.address, ghost]),
             [gone, node.rows("SELECT hex(address), heard FROM peers")])
-    stored = [row[0] for row in node.rows("SELECT id FROM items")]
+    stored, remembered = ([row[0] for row in node.rows(f"SELECT id FROM {table}")] for table in ("items", "remembered"))
     c.check("9.3", "(looked up in the stopped node's store) nothing that did not pass is stored, under any id: not the post under "
                    "either channel's id, and not the Distro Sync message as the plain message either. The posts handed over "
-                   f"beside them, {len(present)} in all, are",
-            not [id for id in absent if id in stored] and all(id in stored for id in present), [len(absent), len(present), len(stored)])
+                   f"beside them, {len(present)} in all, are. And the node remembers the ids of what it has stored and no other: "
+                   "none of an item that did not pass",
+            not [id for id in absent if id in stored] and all(id in stored for id in present) and sorted(remembered) == sorted(stored),
+            [len(absent), len(present), len(stored), len(remembered)])
 
 
 def brief_records(answer):
@@ -4713,8 +4894,8 @@ def old_run(rig, c, cleanup):
     is_old = logs(node, f"Listed peer {pretty(oldie.address)} is an old-version node: the address is its rfed.node")
     c.check("11", "the node runs its rounds with the old-version node its settings list: it asks the network for the path to the "
                   "listed address, learns from the identity that the address is an rfed.node, links to it, shows no identity, and "
-                  "sends /rfed/offer with the ids it holds for its devices (none yet). An old-version node that holds nothing "
-                  "answers with the empty list, and the round works",
+                  "sends /rfed/offer with the empty list. An old-version node that holds nothing answers with the empty list, "
+                  "and the round works",
             is_old and worked(first) == [0, 0, 0, 0] and same(asked[2], []) and asked[3] is None, [is_old, tails([first]), asked[1:]])
     mark = len(node.lines)
     stray.announce(version=2)
@@ -4757,15 +4938,14 @@ def old_run(rig, c, cleanup):
     offer = oldie.requests("/rfed/offer")[-1]
     line = node.wait_rounds(oldie.address, 1, mark, NETWORK_BOUND, old=True)[0]
     pushed = sd.wait_pushes(4)[2:]              # its own post and its own Distro message were pushed to it when they were made
-    c.check("11", "the two requests as the node sends them to an old-version node: every byte string is a msgpack array of "
-                  "integers, not a bin. /rfed/offer carries the ids of the three items it holds for its devices, each an array of "
-                  "16 integers; /rfed/get carries the wanted ids in the same form. No identity is shown",
-            type(offer[2]) is list and sorted(bytes(id) for id in offer[2] if is_integers(id, 16)) == sorted(id for _, id in own)
-            and type(get[2]) is list and all(is_integers(id, 16) for id in get[2])
+    c.check("11", "the two requests as the node sends them to an old-version node. The data of /rfed/offer is the empty list, "
+                  "though the node holds three items for its devices: nothing is sent with an offer. /rfed/get carries the ids "
+                  "the node wants, each a msgpack array of 16 integers, not a bin. No identity is shown",
+            type(offer[2]) is list and offer[2] == [] and type(get[2]) is list and all(is_integers(id, 16) for id in get[2])
             and [bytes(id) for id in get[2]] == [R, message_id(their_message)] and offer[3] is None and get[3] is None,
             [harness.brief(offer[2]), harness.brief(get[2])])
     c.check("11", "what the node wants of an old-version node's pairs: a hash that is a channel one of its devices subscribes to, or "
-                  "a Distro Address one is registered under, and an id it holds no item with. No value is told, and none is asked. "
+                  "a Distro Address one is registered under, and an id it does not remember. No value is told, and none is asked. "
                   "Of four pairs it asks for two, not for the channel nobody is here for and not for the post it holds. It stores "
                   "what it gets and fans it out as today's node does: the post by the Channel Fanout, the message by the Distro "
                   "Fanout, pushed to the device that holds its link",
@@ -4787,7 +4967,7 @@ def old_run(rig, c, cleanup):
     unread = {"nil": None, "ids as bin": [R], "a str": "what do you hold?"}
     answers = {name: caller.ask("/rfed/offer", data) for name, data in unread.items()}
     with_identity = Session(stray, node, True, old=True)
-    c.check("11", "the ids sent with /rfed/offer are not read there either, and a caller that does show an identity is answered "
+    c.check("11", "what is sent with /rfed/offer is not read there either, and a caller that does show an identity is answered "
                   "the same", all(same(pairs_of(got), named) for got in answers.values())
             and same(pairs_of(with_identity.ask("/rfed/offer", [])), named), {name: harness.brief(got) for name, got in answers.items()})
     with_identity.close()
@@ -4897,8 +5077,10 @@ def old_run(rig, c, cleanup):
                    "says why, and no link is ever opened to it", known and said and not linked, [known, said, len(linked)])
     for session in list(sessions.values()) + [sd]:
         session.close()
-    for stopped in (free, dear, lister, node):
+    for stopped in (free, dear):
         the_end(stopped, c)
+    node.stop()
+    lister.stop()
     c.check("11", "(looked up in the stopped node's store) the item taken from the old-version node is stored under the id this "
                   "standard gives it, with no stamp and worth 0, and the id the old-version node gave is kept beside it. The Distro "
                   "message has the same id at both kinds of node, and needs none kept. The node's peers: the listed old-version "
@@ -4920,6 +5102,63 @@ def old_run(rig, c, cleanup):
             == sorted([(R, post_id(X, theirs)), (message_id(ds, marked=True), message_id(ds))]),
             [lister.rows("SELECT hex(id), kind, stamp IS NULL, worth FROM items"), lister.rows("SELECT hex(given), hex(item) FROM given_ids")])
 
+    # ---- 10 and 11: what the node has let go of, and an old-version node that still offers it
+    lister.start()              # the node joins it, so it is up again before the node is started
+    R3 = os.urandom(16)         # a third random id: the old-version node holds the node's own post under an id of its own
+    stock[R3], stock[own[0][1]] = old_record(X, R3, mine), old_record(X, own[0][1], mine)
+    oldie.offer = in_integers + [[list(X), list(R3)]]
+    its_rounds = f"A round with old-version node {pretty(oldie.address)} worked: "
+
+    def again(seconds, tables):
+        """Make what the stopped node keeps in `tables` older, and start it. Returns its line count before the start."""
+        for table in tables:
+            node.age(seconds, only=table)
+        mark = len(node.lines)
+        node.start()
+        rig.pace()      # the node asks for the path to the listed old-version node anew, and the rig's Reticulum answers
+        return mark
+
+    def given_ids():
+        return sorted(node.rows("SELECT given, item FROM given_ids"))
+    both = sorted([(R, post_id(X, theirs)), (R3, post_id(X, mine))])
+    mark = again(30 * DAY + 60, ("items", "remembered"))
+    lines = node.wait_lines(its_rounds, 2, mark, 2 * NEXT_ROUND)
+    session, answer = dev.hello(node)
+    session.close()
+    c.check("11", "an item the node has let go of after its 30 days is wanted from no old-version node either: the node remembers "
+                  "the item's own id and the id an old-version node gave it, after the item itself is gone. What the node stores "
+                  "is made 30 days old, and the node is started again: it holds none of its five items. The old-version node "
+                  "offers its four pairs, and the node's own post under a random id the node has never seen. In the first round "
+                  "the node asks for that one alone; it is handed a post whose own id it remembers, stores nothing, and records "
+                  "the id it was given. In the second round it wants none. Its device finds nothing waiting",
+            [worked(line) for line in lines] == [[5, 1, 1, 0], [5, 0, 0, 0]] and same(answer[4], []), [tails(lines), answer[4]])
+    node.stop()
+    c.check("11", "(looked up in the stopped node's store) the node stores no item. It remembers the ids of the five it has "
+                  "stored, and beside them two ids an old-version node gave: the one that came with an item it took, and the one "
+                  "it was offered for an item it no longer holds",
+            node.rows("SELECT COUNT(*) FROM items") == [(0,)] and node.rows("SELECT COUNT(*) FROM remembered") == [(5,)]
+            and given_ids() == both, [node.rows("SELECT COUNT(*) FROM items"), node.rows("SELECT COUNT(*) FROM remembered"), len(given_ids())])
+    mark = again(150 * DAY, ("remembered",))
+    line = node.wait_log(its_rounds, NEXT_ROUND, mark)
+    session, answer = dev.hello(node)
+    got = [sorted(session.pull(X)[0][1]), session.pull()[0][1]]
+    session.close()
+    c.check("10", "an id an old-version node gave is forgotten with its item's own id, 180 days after the item arrived. The ids the "
+                  "node remembers are made 180 days old, and it is started again. Of the five pairs it wants four (not the one in "
+                  "the channel nobody is here for) and is handed four items. It takes three in: its own post comes twice, under "
+                  "its own id and under the old-version node's, and is stored once. Its device finds the two posts and the Distro "
+                  "message waiting",
+            worked(line) == [5, 4, 4, 3] and same(sorted(answer[4]), sorted([[X, 2], [club.address, 1]]))
+            and same(got, [sorted([theirs, mine]), [their_message]]), [tails([line]), answer[4]])
+    the_end(node, c)
+    the_end(lister, c)
+    three = sorted([post_id(X, theirs), message_id(their_message), post_id(X, mine)])
+    c.check("11", "(looked up in the stopped node's store) the three items are stored once each, the ids the node remembers are "
+                  "theirs, and each of the two ids the old-version node gave is kept beside the item it names",
+            sorted(node.rows("SELECT id, stamp IS NULL, worth FROM items")) == [(id, 1, 0) for id in three]
+            and sorted(node.rows("SELECT id FROM remembered")) == [(id,) for id in three] and given_ids() == both,
+            [len(node.rows("SELECT id FROM items")), len(node.rows("SELECT id FROM remembered")), len(given_ids())])
+
 
 def after_a_round_old(node, peer):
     """`after_a_round`, for the rounds with an old-version node."""
@@ -4933,10 +5172,14 @@ def after_a_round_old(node, peer):
 
 def pieces_run(rig, c, cleanup):
     """Parts of the node's own code, called directly: how the hour of the hourly limit is counted,
-    the old form of a byte string, and how an answer that ends in the middle of an item is read."""
+    the old form of a byte string, how an answer that ends in the middle of an item is read, and
+    the ids the node remembers, at its store alone."""
+    import types
     sys.path.insert(0, harness.REPO)
     from RNS.vendor import umsgpack
     from rfed import old, peers
+    from rfed import store as stores
+    from rfed.settings import Settings, Tier
 
     hour = peers.Allowance(1000, 5000.0)        # 1000 bytes an hour, begun at second 5000 of a clock of the check's own
     steps = [hour.left(5000.0)]
@@ -5002,6 +5245,77 @@ def pieces_run(rig, c, cleanup):
     c.check("9.1", "the version a link announce tells is position 2 of its app_data, an integer; anything else tells none, and "
                    f"makes no peer ({', '.join(versions)})",
             all(peers.version_of(umsgpack.packb(said) if said is not None else None) == want for said, want in versions.values()))
+
+    # ---- 10: the ids the node remembers, at its store alone, with a clock of the check's own
+    def nobody(device):
+        return False
+    kept = stores.Store(os.path.join(rig.log.rundir, "pieces-clock.db"), Settings())
+    channel_hash, held, given, never = (os.urandom(16) for _ in range(4))
+    at = 1000000.0              # the second the item arrives in
+
+    def looks(now):
+        """The store at second `now`, after what has outlived its time is forgotten: whether it holds
+        the item, whether it remembers the item's id, which of three ids it remembers either way,
+        and the item an old-version node's id names."""
+        with kept as store:
+            store.expire(now, nobody)
+            return [store.item(held) is not None, store.remembers(held), sorted(store.remembered_of([held, given, never])) ==
+                    sorted([held, given]), store.named(given) == held]
+    with kept as store:
+        store.put(held, stores.POST, channel_hash, b"a post", None, 0, os.urandom(32), at)
+        store.give_id(given, held)
+    steps = [looks(at + 30 * DAY - 1), looks(at + 30 * DAY), looks(at + 180 * DAY - 1), looks(at + 180 * DAY)]
+    with kept as store:
+        store.put(held, stores.POST, channel_hash, b"a post", None, 0, os.urandom(32), at + 180 * DAY)
+        again = [store.item(held) is not None, store.remembers(held), sorted(store.remembered_of([held, given, never])) == [held]]
+    c.check("10", "the store's own rule, second by second: one second before its 30 days an item is held, and its id and the id an "
+                  "old-version node gave it are remembered; at 30 days the item is gone and both ids are still remembered, the "
+                  "given one still naming the item's own; so it is one second before 180 days; at 180 days both are forgotten. "
+                  "The item can then be stored again, and its own id is remembered anew, without the id that was given",
+            steps == [[True, True, True, True], [False, True, True, True], [False, True, True, True], [False, False, False, False]]
+            and again == [True, True, True], [steps, again])
+
+    # ---- 9.2: what the node wants of a long offer, with many remembered ids
+    settings = Settings(default=Tier(stamp_cost=6, stamp_flexibility=2))
+    kept = stores.Store(os.path.join(rig.log.rundir, "pieces-wanted.db"), settings)
+    device, here, elsewhere, club_address = (os.urandom(16) for _ in range(4))
+    own_ids, given_ids, new_ids = ([os.urandom(16) for _ in range(count)] for count in (300, 150, 560))
+    now = time.time()
+    with kept as store:
+        store.hello(device, now, True)
+        store.subscribe(device, here, False)
+        store.register(device, club_address)
+        for id in own_ids:
+            store.put(id, stores.POST, here, b"x", None, 0, id, now)
+        for id, item in zip(given_ids, own_ids):
+            store.give_id(id, item)
+    # 1,000 entries under the device's channel, worth the least a post may be here (6 less 2): the
+    # 450 ids the node remembers, either way, scattered among 550 it has never seen.
+    mixed = own_ids + given_ids + new_ids[:550]
+    mixed = [mixed[(at * 7) % 1000] for at in range(1000)]
+    entries = ([(here, id, 4) for id in mixed]
+               + [(here, id, 4) for id in mixed[:100]]                         # offered a second time
+               + [(here, new_ids[550], 3), (elsewhere, new_ids[551], 9)]       # worth too little; a channel nobody is here for
+               + [(club_address, new_ids[552], 3), (club_address, new_ids[553], 2)]    # a Distro message worth LXMF's least, and one below
+               + [(here, new_ids[554], None), (elsewhere, new_ids[555], None)])        # an old-version node's pairs: no value is told
+    looked_up = []
+    lookup = kept.remembered_of
+
+    def counted(ids):
+        looked_up.append(len(ids))
+        return lookup(ids)
+    kept.remembered_of = counted
+    node = types.SimpleNamespace(store=kept, settings=settings, links=types.SimpleNamespace(holds_link=nobody),
+                                 propagation=types.SimpleNamespace(asks=lambda: (3, 256000)))
+    wanted = peers.Peers.wanted(node, entries)
+    want = [id for id in mixed if id in new_ids] + [new_ids[552], new_ids[554]]
+    c.check("9.2", "what the node wants of a long offer, worked out at its store alone (no network): of 1,106 entries it wants "
+                   "the 552 whose ids it does not remember and that its devices are here for at a value that is enough, in the "
+                   "order they were offered and each once. The 450 ids it remembers are left out, 300 as an item's own id and "
+                   "150 as an id an old-version node gave. It never loads the ids it remembers: it looks the offered ids up, at "
+                   f"most {stores.LOOKED_UP_AT_ONCE} in one transaction ({', '.join(map(str, looked_up))} here)",
+            wanted == want and len(want) == 552 and len(looked_up) == 3 and max(looked_up) == stores.LOOKED_UP_AT_ONCE
+            and sum(looked_up) == 1002, [len(wanted), len(want), looked_up])
 
 
 # ==============================================================================
@@ -5136,7 +5450,7 @@ def real_run(rig, c, cleanup):
     c.check("11", "a node of this standard that lists a real node fetches an item from it. A device of the old protocol publishes "
                   "a post at real-1, in one packet to the node's rfed.channel.publish, and the real node files it under an id of "
                   "its own. In the node's next round the real node offers its 2 items; the node wants the 1 whose id it does not "
-                  "hold, is handed it, takes it in, and pushes it to its device",
+                  "remember, is handed it, takes it in, and pushes it to its device",
             took[:1] == [[2, 1, 1, 1]] and same(pushed, [["/channel/delivery", [X, p2]]]) and len(theirs) == 2 and len(r2) == 1
             and r2[0] != post_id(X, p2), [took, [pair[1].hex() for pair in theirs], post_id(X, p2).hex()])
     r2 = r2[0] if r2 else None
@@ -5196,6 +5510,20 @@ def real_run(rig, c, cleanup):
             and sn.quiet(3, 0) and fresh.when("A caller at the old address hands over what it keeps for its devices") == handed
             and handed[-1] - handed[0] < 10.0, [later, requested, counts, len(handed)])
 
+    # ---- 11: nothing is sent with an offer
+    lines = fresh.round_lines(real.old, 0, old=True)
+    did = [worked(said) for said in lines]
+    other = [said for said in lines if worked(said) is None and "no path to it is known" not in said]
+    named = real.log_lines("[REQ] resolved path='/rfed/offer'")
+    c.check("11", "a round with a real old-version node works with the empty list for the data of /rfed/offer. The node sends "
+                  "nothing else with an offer: the `old` run reads the request at a stand-in, which the same code asks. Every "
+                  "round of the node with the real node that reached it has worked in this run, the ones in which the node held "
+                  "one, two and three items for its device's channel among them. And the real node's own log names each "
+                  "/rfed/offer it was sent, each from a caller that showed no identity",
+            not other and [2, 1, 1, 1] in did and [3, 1, 1, 1] in did and did.count([3, 0, 0, 0]) >= 2
+            and len(named) >= len([said for said in did if said]) and all("remote_identity=none" in said for said in named),
+            [tails(other), [said for said in did if said and said[0]], len(named)])
+
     # ---- an observation: the real node's own rfed.link
     try:
         link_address = RNS.Destination.hash(real.identity, "rfed", "link")
@@ -5212,11 +5540,7 @@ def real_run(rig, c, cleanup):
 
     for session in (sp1, sp2, sn):
         session.close()
-    the_end(fresh, c)
-    hows = [node.stop() for node in (real, real2)]
-    c.check("11", "the real nodes stop when the rig tells them to, with exit code 0, and neither wrote a panic",
-            all(how.endswith("terminated (0)") for how in hows)
-            and not [said for node in (real, real2) for said in node.lines if "PANIC" in said or "panicked" in said], hows)
+    fresh.stop()
     c.check("11", "(looked up in the stopped node's store) the node of this standard holds its own post with its stamp, and the "
                   "two posts it took from the real node with no stamp and worth 0, each under the id this standard gives it and "
                   "with the id the old-version node gave kept beside it. Its one peer is the real node it lists; nothing of the "
@@ -5228,6 +5552,38 @@ def real_run(rig, c, cleanup):
             and fresh.rows("SELECT count(*) FROM subscriptions") == [(1,)] and fresh.rows("SELECT count(*) FROM devices") == [(1,)],
             [fresh.rows("SELECT hex(id), stamp IS NULL, worth FROM items"), fresh.rows("SELECT hex(given) FROM given_ids"),
              fresh.rows("SELECT hex(address), old FROM peers")])
+
+    # ---- 10 and 11: what the node has let go of, and a real node that still offers it
+    for table in ("items", "remembered"):
+        fresh.age(30 * DAY + 60, only=table)
+    counts, requested = [len(od1.got), len(od2.got)], {node.name: len(node.log_lines("[sync] requesting")) for node in (real, real2)}
+    mark = len(fresh.lines)
+    fresh.start()
+    lines = fresh.wait_lines(f"A round with old-version node {pretty(real.old)} worked: ", 2, mark, 2 * NEXT_ROUND)
+    session, answer = nd.hello(fresh)
+    session.close()
+    asked = fresh.wait_lines("A caller at the old address asks what the node stores: 0 item(s) are told", 1, mark, NEXT_ROUND)
+    c.check("11", "an item the node has let go of after its 30 days is not taken again from a real old-version node. What the node "
+                  "stores is made 30 days old, and the node is started again: it holds none of its three posts. The real node "
+                  "still offers the three, two of them under ids of old-version nodes' making, and in its next two rounds the "
+                  "node wants none: it remembers its own post's id and the two ids it was given. Its device finds nothing "
+                  "waiting. The real nodes, which ask the node at its old address, are told of no item and request nothing; "
+                  "their devices are sent nothing more",
+            [worked(line) for line in lines] == [[3, 0, 0, 0]] * 2 and same(answer[4], []) and len(asked) >= 1
+            and [len(od1.got), len(od2.got)] == counts
+            and {node.name: len(node.log_lines("[sync] requesting")) for node in (real, real2)} == requested,
+            [tails(lines), answer[4], len(asked)])
+    the_end(fresh, c)
+    hows = [node.stop() for node in (real, real2)]
+    c.check("11", "the real nodes stop when the rig tells them to, with exit code 0, and neither wrote a panic",
+            all(how.endswith("terminated (0)") for how in hows)
+            and not [said for node in (real, real2) for said in node.lines if "PANIC" in said or "panicked" in said], hows)
+    c.check("11", "(looked up in the stopped node's store) the node stores no item; it remembers the ids of the three posts, and "
+                  "the two ids the old-version nodes gave are kept, each beside the id of the post it names",
+            fresh.rows("SELECT COUNT(*) FROM items") == [(0,)]
+            and sorted(fresh.rows("SELECT id FROM remembered")) == sorted([(p1_id,), (post_id(X, p2),), (post_id(X, p3),)])
+            and sorted(fresh.rows("SELECT given, item FROM given_ids")) == sorted([(r2, post_id(X, p2)), (s3, post_id(X, p3))]),
+            [fresh.rows("SELECT COUNT(*) FROM items"), fresh.rows("SELECT COUNT(*) FROM remembered"), fresh.rows("SELECT hex(given) FROM given_ids")])
 
 
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,

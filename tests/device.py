@@ -334,6 +334,7 @@ class Node:
         with db:
             for table, sql in (("devices", "UPDATE devices SET hello = hello - ?"),
                                ("items", "UPDATE items SET arrived = arrived - ?"),
+                               ("remembered", "UPDATE remembered SET arrived = arrived - ?"),
                                ("queue", "UPDATE queue SET arrived = arrived - ?"),
                                ("peers", "UPDATE peers SET heard = heard - ?1, due = due - ?1")):
                 if only in (None, table):

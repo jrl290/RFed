@@ -1,6 +1,6 @@
 """What one round of node peer sync costs at a store of real size (REPORT.md, the points of stage 5).
 
-    python tests/measure.py [--base-port N] [--sizes N ...] [--window S] [--get-mb N]
+    python tests/measure.py [--base-port N] [--sizes N ...] [--window S] [--get-mb N] [--offered N] [--remembered N]
 
 A measurement, to know and not to fix. It is no part of tests/run.py and it
 decides nothing: each number is printed, and written as an observation into
@@ -11,17 +11,18 @@ For each size it makes a store with that many posts of 300 bytes, spread over
 ten channels and put there through the store's own `put`, and measures
 
   1. at the store alone, with no network: what the node reads and writes to
-     answer /node/offer and /rfed/offer, what goes with an offer, and what the
-     asking node does with the answer;
-  2. over Reticulum, a scripted peer and the node itself: one /node/offer with
-     an empty list and with a list of as many ids as the node stores, one
-     /rfed/offer, and the node's own round with the scripted peer before and
-     after a device of its own subscribes;
+     answer /node/offer and /rfed/offer, and what the asking node does with
+     the answer;
+  2. over Reticulum, a scripted peer and the node itself: one /node/offer,
+     one /rfed/offer, and the node's own round with the scripted peer;
   3. over Reticulum, two nodes of this standard in step that hold the same
      items for their devices: how long one of their rounds takes, and what a
      minute of such rounds costs each of the two programs.
 
-Last, one answer of /node/get that fills the limit of one answer (100 MB).
+Then one answer of /node/get that fills the limit of one answer (100 MB).
+Last, at the store alone: what working out what it wants costs a node that is
+offered 100,000 entries and remembers 600,000 ids (section 10), 100,000 of
+items it holds and 500,000 of items it has let go of.
 """
 
 import argparse
@@ -45,8 +46,8 @@ from harness import NETWORK_BOUND, TestFailure
 
 sys.path.insert(0, harness.REPO)
 from rfed import old, peers                 # noqa: E402    the node's own code, for what is measured at the store alone
-from rfed.settings import Settings          # noqa: E402
-from rfed.store import POST, Store          # noqa: E402
+from rfed.settings import DAY, Settings     # noqa: E402
+from rfed.store import LOOKED_UP_AT_ONCE, POST, Store   # noqa: E402
 
 CHANNELS = 10           # the channels the posts are spread over
 BODY = 300              # the bytes of one post
@@ -139,10 +140,6 @@ def alone(c, path, count, hashes):
         return b"".join([peers.array_header(len(offered))]
                         + [b"\x93\xc4\x10" + hash + b"\xc4\x10" + id + peers.UINT[worth] for hash, id, worth in offered])
 
-    def held(named=False):
-        with store:
-            return store.held_for_devices(named)
-
     def named():
         with store:
             return store.offer_named()
@@ -163,13 +160,8 @@ def alone(c, path, count, hashes):
     took, entries = timed(lambda: peers.Round.entries(None, read))
     c.note("measure", f"{name}: the asking node looks whether it is a list of entries", ms(took))
     took, wanted = timed(lambda: peers.Peers.wanted(node, entries))
-    c.note("measure", f"{name}: the asking node works out what it wants of it (it holds them all)", f"{ms(took)}, {len(wanted)} wanted")
-    took, ids = timed(held)
-    c.note("measure", f"{name}: the list of ids that goes with /node/offer, reading the store", f"{ms(took)} for {len(ids)} ids")
-    took, packed = timed(lambda: umsgpack.packb(ids))
-    c.note("measure", f"{name}: the list of ids, as RNS writes it into the request", f"{ms(took)}, {kb(len(packed))}")
-    took, _ = timed(lambda: umsgpack.unpackb(packed))
-    c.note("measure", f"{name}: the list of ids, as RNS reads it at the answering node, which then does not look at it", ms(took))
+    c.note("measure", f"{name}: the asking node works out what it wants of it (it remembers every id: each is looked up in the "
+                      "store)", f"{ms(took)}, {len(wanted)} wanted")
     took, pairs = timed(named)
     c.note("measure", f"{name}: /rfed/offer, reading the store", f"{ms(took)} for {len(pairs)} pairs")
     took, answer = timed(lambda: write_old(pairs))
@@ -178,10 +170,85 @@ def alone(c, path, count, hashes):
     c.note("measure", f"{name}: a node of this standard reads such an answer (RNS does, with its own msgpack)", ms(took))
     took, entries = timed(lambda: old.OldRound.entries(None, read), times=1)
     c.note("measure", f"{name}: and turns the arrays of integers into byte strings", ms(took))
-    took, ids = timed(lambda: old.OldRound.ids(None, held(True)), times=1)
-    took2, packed = timed(lambda: umsgpack.packb(ids), times=1)
-    c.note("measure", f"{name}: the list of ids that goes with /rfed/offer, each id an array of integers",
-           f"{ms(took)} to make, {ms(took2)} for RNS to write, {kb(len(packed))}")
+    store.db.close()
+
+
+def remembering(c, rundir, offered, remembered):
+    """What working out what it wants costs a node that remembers many ids (sections 9.2 and 10), at
+    the store alone. The store holds `offered` posts, put there through its own `put`, and remembers
+    `remembered` ids in all: the ones of those posts, and the rest as of items it let go of 40 days
+    ago, written straight into its table. One device subscribes to every channel."""
+    name = f"{offered} entries offered, {remembered} ids remembered"
+    path = os.path.join(rundir, "store-remembered.db")
+    hashes, ids, took = fill(path, offered)
+    before = os.path.getsize(path)
+    store = Store(path, Settings())
+    gone = [os.urandom(16) for _ in range(remembered - offered)]
+    device, now = os.urandom(16), time.time()
+    began = time.perf_counter()
+    with store:
+        store.db.executemany("INSERT INTO remembered (id, arrived) VALUES (?, ?)", ((id, now - 40 * DAY) for id in gone))
+        store.hello(device, now, True)
+        for hash in hashes:
+            store.subscribe(device, hash, False)
+    wrote = time.perf_counter() - began
+    store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    c.note("measure", f"{name}: the store's file",
+           f"{before / 1e6:.1f} MB with the {offered} posts and their ids; {os.path.getsize(path) / 1e6:.1f} MB with the "
+           f"{len(gone)} further ids ({(os.path.getsize(path) - before) / len(gone):.0f} bytes an id; written in {wrote:.1f} s)")
+
+    # Every time the store's lock is held, as the node's own code takes it: from `with store` to its end.
+    held = []
+    enter, leave = Store.__enter__, Store.__exit__
+
+    def entered(self):
+        found = enter(self)
+        self.since = time.perf_counter()
+        return found
+
+    def left(self, *args):
+        try:
+            return leave(self, *args)
+        finally:
+            held.append(time.perf_counter() - self.since)
+    Store.__enter__, Store.__exit__ = entered, left
+    node = types.SimpleNamespace(store=store, settings=Settings(), links=types.SimpleNamespace(holds_link=lambda device: False),
+                                 propagation=types.SimpleNamespace(asks=lambda: (0, 0)))
+
+    def expire():
+        with store:
+            store.expire(time.time(), lambda device: False)
+    took, _ = timed(expire)
+    c.note("measure", f"{name}: the node forgets what has outlived its time (done before every offer, asked or answered)", ms(took))
+    cases = (("every id is of an item the node holds (two nodes in step)", ids),
+             ("every id is of an item the node has let go of, and a peer still offers", gone[:offered]),
+             ("the node remembers none of the ids", [os.urandom(16) for _ in range(offered)]))
+    for what, some in cases:
+        entries = [(hashes[n % len(hashes)], id, 16) for n, id in enumerate(some)]
+        peers.Peers.wanted(node, entries)       # one call that is not counted
+        took = []
+        for _ in range(5):
+            del held[:]
+            began = time.perf_counter()
+            wanted = peers.Peers.wanted(node, entries)
+            took.append(time.perf_counter() - began)
+        c.note("measure", f"{name}: the node works out what it wants; {what}",
+               f"{ms(statistics.median(took))} (the median of 5), {len(wanted)} wanted; the last call took the store's lock "
+               f"{len(held)} times ({LOOKED_UP_AT_ONCE} ids looked up in one), the longest for {ms(max(held))}, the median "
+               f"{ms(statistics.median(held))}")
+    Store.__enter__, Store.__exit__ = enter, leave
+    with store:
+        began = time.perf_counter()
+        store.db.execute("UPDATE remembered SET arrived = arrived - ? WHERE arrived < ?", (150 * DAY, now - DAY))
+        aged = time.perf_counter() - began
+    began = time.perf_counter()
+    expire()
+    took = time.perf_counter() - began
+    with store:
+        left_over = store._one("SELECT COUNT(*) FROM remembered")
+    c.note("measure", f"{name}: the {len(gone)} ids of the items it let go of are made 190 days old, and the node forgets them in "
+                      "one go, in the transaction of one request",
+           f"{took:.2f} s; {left_over} ids are remembered afterwards (making them old took {aged:.2f} s, and is no part of the node)")
     store.db.close()
 
 
@@ -278,7 +345,7 @@ def errors(nodes):
     return [line.strip()[:200] for node in nodes for line in node.lines if "[Error]" in line or "[Critical]" in line or "Traceback" in line]
 
 
-def asked(rig, c, cleanup, path, count, hashes, ids):
+def asked(rig, c, cleanup, path, count, hashes):
     """2. A node on the store, and a scripted peer it lists: the peer asks, and the node asks the peer."""
     name = f"{count} items, a scripted peer"
     asker = ScriptedNode(rig, f"a scripted peer ({count})")
@@ -298,10 +365,7 @@ def asked(rig, c, cleanup, path, count, hashes, ids):
                 statistics.median(out for _, _, out, _ in found), statistics.median(back for _, _, _, back in found))
 
     took, answer, out, back = median("/node/offer", [])
-    c.note("measure", f"{name}: /node/offer with an empty list, from the request leaving to the answer read",
-           f"{took:.3f} s for {len(answer)} entries; the rig sent {kb(out)} and received {kb(back)}")
-    took, answer, out, back = median("/node/offer", ids)
-    c.note("measure", f"{name}: /node/offer with a list of {len(ids)} ids",
+    c.note("measure", f"{name}: /node/offer with the empty list, from the request leaving to the answer read",
            f"{took:.3f} s for {len(answer)} entries; the rig sent {kb(out)} and received {kb(back)}")
     old_caller = ScriptedNode(rig, f"an old-version caller ({count})", old=True).link(node)
     found = [asks(old_caller, "/rfed/offer", []) for _ in range(3)]
@@ -311,18 +375,14 @@ def asked(rig, c, cleanup, path, count, hashes, ids):
     old_caller.close()
     session.close()
 
-    node.wait_rounds(asker.address, 3, mark, 3 * ROUND_WAIT + 3 * NETWORK_BOUND)
-    before = rounds(node, asker.address, mark)
     subscribes(node, hashes, f"a device at {node.name}")
     mark = after_a_round(node, asker.address)
     node.wait_rounds(asker.address, 3, mark, 3 * ROUND_WAIT + 4 * NETWORK_BOUND)
-    after = rounds(node, asker.address, mark)
-    carried = [len(umsgpack.packb(data)) for _, path, data, _ in asker.requests("/node/offer")]
-    c.note("measure", f"{name}: the node's own round with the scripted peer, which offers nothing, while no device of the node "
-                      "subscribes (an empty list goes with the offer)",
-           f"{statistics.median(before):.3f} s (the median of {len(before)}); the list was {carried[0]} byte(s)")
-    c.note("measure", f"{name}: the same round once a device subscribes to every channel (the list holds {count} ids)",
-           f"{statistics.median(after):.3f} s (the median of {len(after)}); the list was {kb(carried[-1])}")
+    took = rounds(node, asker.address, mark)
+    carried = {len(umsgpack.packb(data)) for _, path, data, _ in asker.requests("/node/offer")}
+    c.note("measure", f"{name}: the node's own round with the scripted peer, which offers nothing, while a device of the node "
+                      f"subscribes to every channel (it holds all {count} items for that device)",
+           f"{statistics.median(took):.3f} s (the median of {len(took)}); the data of its /node/offer was {sorted(carried)} byte(s)")
     c.note("measure", f"{name}: the node's memory at the end", f"{memory_mb(node.proc.pid):.0f} MB")
     wrong = errors([node])
     how = node.stop()
@@ -410,10 +470,12 @@ def body(args):
             hashes, ids, took = fill(path, count)
             c.note("measure", f"{count} items: the store is filled through its own `put`, in one transaction", f"{took:.1f} s")
             alone(c, path, count, hashes)
-            asked(rig, c, cleanup, path, count, hashes, ids)
+            asked(rig, c, cleanup, path, count, hashes)
             in_step(rig, c, cleanup, path, count, hashes, args.window)
         if args.get_mb:
             full_answer(rig, c, cleanup, args.get_mb)
+        if args.remembered:
+            remembering(c, log.rundir, args.offered, args.remembered)
     return run_body
 
 
@@ -424,5 +486,8 @@ if __name__ == "__main__":
     p.add_argument("--window", type=float, default=60.0, help="the seconds two nodes in step are watched (default %(default)s)")
     p.add_argument("--get-mb", type=int, default=105, help="the megabytes stored for the one full answer of /node/get; 0 leaves it out "
                                                            "(default %(default)s)")
+    p.add_argument("--offered", type=int, default=100000, help="the entries offered to a node that remembers many ids (default %(default)s)")
+    p.add_argument("--remembered", type=int, default=600000, help="the ids that node remembers; 0 leaves the measurement out "
+                                                                  "(default %(default)s)")
     code = harness.run("measure", body(p.parse_args()))
     os._exit(code)
