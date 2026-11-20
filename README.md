@@ -1,20 +1,24 @@
-# RFed node in Python (new version, stages 1 and 2)
+# RFed node in Python (new version, stages 1 to 3)
 
 The node of the RFed standard (`RFed-spec-next/RFed.md`), written in Python on
 stock Reticulum (`RNS`) and LXMF. It imports both as they are published and
 changes or copies nothing of either.
 
-This is stages 1 and 2 of five:
+This is stages 1 to 3 of five:
 
 - **Stage 1:** the node's address and announce (section 2), the link and its
   hello (section 3), channels (section 4).
 - **Stage 2:** Distros (section 5) and the LXMF propagation node (section 8).
+- **Stage 3:** wakes (section 6): a device's alias and its relays, when a node
+  wakes a device, and the wake itself, straight to the device or through a
+  push bridge.
 
-Both come with the limits, lifetimes and settings of section 10 that they
-use. Wakes and push bridges (section 6), backup and the VIP tier (sections 7
-and 10), and node peer sync with old-version nodes (sections 9 and 11) are
-the three stages still to come. `REPORT.md` says what is built, what the
-later stages plug into, and where the standard had to be read one way.
+All three come with the limits, lifetimes and settings of section 10 that
+they use. Backup and the VIP tier (sections 7 and 10), and node peer sync
+with old-version nodes (sections 9 and 11) are the two stages still to come.
+A push bridge (section 6.4) is another program and is not here: a node only
+sends it packets. `REPORT.md` says what is built, what the later stages plug
+into, and where the standard had to be read one way.
 
 Our code here is MIT licensed (`LICENSE`). Reticulum and LXMF keep their own
 licenses. The code was written with AI assistance.
@@ -31,6 +35,7 @@ Each part of the standard is in one place, and each rule names its section.
 | `rfed/link.py` | Section 3: the link, the hello, requests, live delivery, pulling, forget me |
 | `rfed/channels.py` | Section 4: subscribing, posting and its stamp, Channel Fanout, pulling |
 | `rfed/distros.py` | Section 5: registering, the Distro's announce, catching a message and the Distro Fanout, pulling, Distro Sync |
+| `rfed/wakes.py` | Section 6: the alias and the relays, when a node wakes a device, and the wake |
 | `rfed/propagation.py` | Section 8: the LXMF propagation node, its two requests on the device's link, and what RFed does when LXMF takes in a message |
 | `rfed/__main__.py` | The program: `python -m rfed` |
 
@@ -62,6 +67,7 @@ left out; these are the defaults:
     deferred_queue_limit = 256
     deferred_pull_batch_limit = 25
     allow_subscription = yes
+    allow_notify_registration = yes
 
 LXMF's own settings stay LXMF's. They go in a section `[propagation]`, each
 under the name LXMF's own daemon (`lxmd`) reads it by, and one that is left
@@ -82,19 +88,19 @@ out is left to LXMF:
     message_storage_limit = 500                     # megabytes
 
 A name the standard does not have stops the node at its start. The settings of
-later stages (`backup`, the sync limits, the node peers, the VIP tier,
-`allow_notify_registration`) are taken, and the node says at its start that it
-does not act on them yet.
+later stages (`backup`, the sync limits, the node peers, the VIP tier) are
+taken, and the node says at its start that it does not act on them yet.
 
 ## The checks
 
 `tests/` holds a scripted device on stock RNS and stock LXMF (`device.py`) and
 the checks that drive the running program through every rule of sections 2,
-3, 4, 5 and 8 (`run.py`). Each check names the section it proves. Three more
-programs stand around the node as strangers would, with nothing of RFed in
-them: a third Reticulum instance with a stock LXMF client (`outsider.py`), a
-stock LXMF propagation node (`peer.py`), and the stock RNS behaviour the node
-leans on, tried by itself (`stock.py`).
+3, 4, 5, 6 and 8 (`run.py`). Each check names the section it proves. Four more
+programs stand around the node as strangers would, with nothing of RFed's code
+in them: a third Reticulum instance with a stock LXMF client (`outsider.py`),
+a stock LXMF propagation node (`peer.py`), a stand-in for a push bridge that
+speaks section 6.4 and sends nothing to Apple or Google (`bridge.py`), and the
+stock RNS behaviour the node leans on, tried by itself (`stock.py`).
 
     python tests/run.py          # every check, about three minutes
     python tests/run.py --only main small
