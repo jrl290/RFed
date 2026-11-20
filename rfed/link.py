@@ -17,6 +17,11 @@ what arrives with `Links.hand` and `Links.push`, and answer a pull with
 `Links.page`. Whatever is not given live reaches `Links.queued`, the one place
 a wake starts from.
 
+Backup (section 7) is here too, since it is a rule about the link's two ends:
+the hello says whether a device's registration is active or silent, and
+`Links.hand`, `Links.hand_lxmf` and `Links.queued` are where a silent one is
+queued nothing, pushed nothing and woken for nothing.
+
 Calls into RNS that its documentation does not describe are marked
 UNDOCUMENTED, each with the reason there is no documented way.
 """
@@ -235,14 +240,11 @@ class Links:
             store.expire(now, self.holds_link)
             if store.is_distro(caller.device):
                 return refuse("is_distro")
-            if not active:
-                # Section 7.1 (stage 4): a silent hello makes the backup
-                # registration. Until backup is built this node is one that
-                # takes none: it announces `backup` false (section 2) and
-                # refuses as such a node does.
-                return refuse("no_backup")
-            # 1 and 3: the registration is active, and everything the device has registered here is renewed.
-            store.hello(caller.device, now)
+            if not active and not self.settings.backup:
+                return refuse("no_backup")      # section 7.1: this node takes no backup registrations
+            # 1 and 3: the registration is active or silent as this hello says, and everything the
+            #    device has registered here is renewed. `was` is what the registration was before.
+            was = store.hello(caller.device, now, active)
             # 2: this link is the device's link from now on, and an earlier one is closed.
             earlier = self.of_device.get(caller.device)
             self.of_device[caller.device] = caller.held
@@ -253,8 +255,16 @@ class Links:
                 # What was in flight on the earlier link counts as not delivered, and the
                 # device is not woken for it: this answer counts what waits.
                 self._gone(store, earlier, no_wake="its new hello counts what waits")
-            # 4: section 7.2 (stage 4): a hello that makes a silent registration active queues
-            #    what arrived in the last `since` seconds. At any other hello `since` is ignored.
+            # 4: a hello that makes a silent registration active queues what arrived here for the
+            #    device in the last `since` seconds (section 7.2). At any other hello `since` is
+            #    ignored: at a device's first hello here, and at one that changes nothing.
+            if active and was is False and since is not None:
+                found = store.queue_since(caller.device, since, now)
+                RNS.log(f"The registration of {RNS.prettyhexrep(caller.device)} was made active: {found} item(s) that arrived "
+                        f"in the last {since} s were queued for it", RNS.LOG_VERBOSE)
+            # A hello that makes an active registration silent needs nothing done here: what is
+            # queued stays until it is pulled or expires, and `hand`, `hand_lxmf` and `queued`
+            # queue and wake nothing more.
             # 5: the answer. No delivery starts: the device pulls what list 4 names.
             answer = [True,
                       store.channels_of(caller.device),    # 1  its channels here, each with its wake flag
@@ -262,7 +272,9 @@ class Links:
                       store.relays_of(caller.device),      # 3  its relays: wake address, and the bridge it goes through
                       store.waiting(caller.device),        # 4  waiting: a channel hash or Distro Address, and how many items are queued
                       held_by_lxmf,                        # 5  LXMF messages held for its Device Address
-                      None]                                # 6  section 10 (stage 4): a VIP's own stamp cost of a post
+                      # 6  a VIP's own stamp cost of a post, 0 when it is asked none; nil for a
+                      #    device of the default tier: the announced cost applies (section 10)
+                      self.settings.vip.stamp_cost if self.settings.is_vip(caller.device) else None]
         if earlier is not None:
             earlier.link.teardown()
         return answer
@@ -278,8 +290,15 @@ class Links:
         item is queued under `hash`, and the return value is None. `digest` is
         the hash a wake names the item by (section 6.3), taken while the item
         was in hand: no wake reads an item again.
+
+        A device whose registration is silent gets nothing (section 7.2): the
+        item is in the store, as for any device, and that is all. Everything
+        that arrives for a device comes through here, whichever way it came
+        in: a post made here, a message caught here, a Distro Sync message,
+        and what node peer sync brings (section 9, stage 5).
         """
-        # Section 7.2 (stage 4): for a device whose registration is silent, nothing is queued or sent.
+        if self._silent(store, device, kind, hash):
+            return None
         held = self.of_device.get(device)
         if held is None:
             store.enqueue(device, kind, hash, item, digest, now)
@@ -298,8 +317,13 @@ class Links:
         (case 2): the return value is that push, to be sent with `push`. For
         any other device the return value is None, and the device is woken
         (case 3). `digest` is LXMF's transient id of the message.
+
+        A device whose registration is silent gets neither (section 7.2):
+        LXMF holds the message for its `/propagation/get`, and the hello's
+        answer counts it.
         """
-        # Section 7.2 (stage 4): for a device whose registration is silent, nothing is sent.
+        if self._silent(store, device, LXMF_MESSAGE, device):
+            return None
         held = self.of_device.get(device)
         if held is None:
             self.queued(store, device, LXMF_MESSAGE, device, digest)
@@ -307,6 +331,15 @@ class Links:
         passing = Passing(device, digest)
         held.passing.add(passing)
         return held, passing
+
+    def _silent(self, store, device, kind, hash):
+        """Whether the device's registration is silent, so that it is queued nothing, pushed nothing
+        and woken for nothing (section 7.1). The log says so for each item."""
+        if not store.is_silent(device):
+            return False
+        RNS.log(f"Nothing for {RNS.prettyhexrep(device)}, whose registration is silent: {WHAT[kind]} under "
+                f"{RNS.prettyhexrep(hash)} is kept, and not queued or sent", RNS.LOG_VERBOSE)
+        return True
 
     def queued(self, store, device, kind, hash, digest, no_wake=None):
         """Something for a device was not given live: the device holds no link here, or did not confirm the push.
@@ -321,12 +354,18 @@ class Links:
                           It is not queued: LXMF's store holds it
 
         `digest` is the hash a wake names the item by. `no_wake` says why the
-        table is not asked, in the two cases where it is not: the device's new
+        table is not asked, in the cases where it is not: the device's new
         hello has replaced the link, and its answer counts what waits (section
         3.2); and the node is stopping, so that the device sees its link close.
+        Nor is it asked for a device whose registration is silent (section
+        7.2). That is a push which was on its way when the device's hello made
+        the registration silent: what was in flight stays queued, as what is
+        queued stays, and the device is not woken for it.
         It is called inside the store's transaction; a wake leaves once the
         transaction is done.
         """
+        if no_wake is None and store.is_silent(device):
+            no_wake = "its registration is silent"
         outcome = self.wake(store, device, kind, hash, digest) if no_wake is None else f"no wake, {no_wake}"
         RNS.log(f"Not given live to {RNS.prettyhexrep(device)}: {WHAT[kind]} under {RNS.prettyhexrep(hash)}; {outcome}",
                 RNS.LOG_VERBOSE)

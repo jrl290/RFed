@@ -9,6 +9,7 @@ old-version node:
     name = rfed
     announce_interval_minutes = 360
     announce_at_start = yes
+    backup = yes
 
     [storage]
     limit_mb = 2000
@@ -21,9 +22,25 @@ old-version node:
     allow_subscription = yes
     allow_notify_registration = yes
 
+    [policy.vip]
+    stamp_cost = 8
+    stamp_flexibility = 2
+    deferred_queue_limit = 1024
+    deferred_pull_batch_limit = 25
+    allow_subscription = yes
+    allow_notify_registration = yes
+
+    [vip]
+    subscribers =
+
 Every setting may be left out; the values above are the defaults. A name the
 standard does not have stops the node at its start, so that a misspelt
 setting is never mistaken for its default.
+
+`[vip] subscribers` lists the Device Addresses of the VIP devices, each as 32
+hex digits, with commas between them. Every other device is in the default
+tier. A setting left out of `[policy.vip]` has the VIP tier's own default,
+whatever `[policy.default]` says.
 
 LXMF's own settings stay LXMF's (section 10). The node hands them to LXMF
 from the section `[propagation]`, under the names LXMF's own daemon (lxmd)
@@ -64,7 +81,7 @@ class SettingsError(Exception):
 
 @dataclass
 class Tier:
-    """The six settings a tier has (section 10)."""
+    """The six settings a tier has (section 10). The defaults here are the default tier's."""
     stamp_cost: int = 16                 # the cost of its posts; 0 asks none
     stamp_flexibility: int = 3           # how far below the cost a stamp may fall
     deferred_queue_limit: int = 256      # its queue
@@ -78,18 +95,23 @@ class Settings:
     name: str = "rfed"                        # the display name in the announce
     announce_interval_minutes: float = 360    # when the link address is announced
     announce_at_start: bool = True
+    backup: bool = True                       # whether the node takes backup registrations (section 7.1)
     limit_mb: float = 2000                    # storage for posts and Distro messages
     default: Tier = field(default_factory=Tier)
+    vip: Tier = field(default_factory=lambda: Tier(stamp_cost=8, stamp_flexibility=2, deferred_queue_limit=1024))
+    subscribers: frozenset = frozenset()      # the Device Addresses of the VIP devices
     lxmf: dict = field(default_factory=dict)      # LXMF's own settings, as the arguments of LXMF.LXMRouter
     lxmf_storage_mb: float = 500                  # LXMF's message store, as lxmd's `message_storage_limit`
     not_yet: list = field(default_factory=list)   # settings found in the file that this build does not act on yet
 
+    def is_vip(self, device):
+        """Whether the device is one of the VIP tier: its Device Address is listed under `[vip] subscribers`."""
+        return device in self.subscribers
+
     def tier(self, device):
-        """The tier of a device, by its Device Address."""
-        # Section 10 (stage 4): the VIP tier, for the Device Addresses listed
-        # under `[vip] subscribers`. Until then every device is in the
-        # default tier.
-        return self.default
+        """The tier of a device, by its Device Address: the VIP tier for a listed device, the
+        default tier for every other."""
+        return self.vip if device in self.subscribers else self.default
 
     @property
     def limit_bytes(self):
@@ -107,7 +129,8 @@ class Settings:
             except configparser.Error as e:
                 raise SettingsError(f"{path}: {e}")
         for section in parser.sections():
-            target = {"node": settings, "storage": settings, "policy.default": settings.default}.get(section)
+            target = {"node": settings, "storage": settings, "vip": settings,
+                      "policy.default": settings.default, "policy.vip": settings.vip}.get(section)
             for key, text in parser[section].items():
                 if (section, key) in OF_A_LATER_STAGE:
                     settings.not_yet.append((section, key, OF_A_LATER_STAGE[(section, key)]))
@@ -175,6 +198,11 @@ def addresses(text):
     return found
 
 
+def address_set(text):
+    """a list of addresses, each 32 hex digits, with commas between them"""
+    return frozenset(addresses(text))
+
+
 # LXMF's own settings (section 8): the name lxmd reads each by, the argument of
 # LXMF.LXMRouter it becomes, and how it is read. `message_storage_limit` is
 # megabytes, and is set with LXMRouter.set_message_storage_limit.
@@ -193,31 +221,33 @@ LXMF_SETTINGS = {
     "message_storage_limit": (None, positive),
 }
 
+# The six settings of a tier, and how each is read.
+OF_A_TIER = {
+    "stamp_cost": count,
+    "stamp_flexibility": count,
+    "deferred_queue_limit": at_least_one,
+    "deferred_pull_batch_limit": at_least_one,
+    "allow_subscription": yes_no,
+    "allow_notify_registration": yes_no,
+}
+
 # The settings this build reads, and how each is read.
 READ = {
     ("node", "name"): as_written,
     ("node", "announce_interval_minutes"): positive,
     ("node", "announce_at_start"): yes_no,
+    ("node", "backup"): yes_no,
     ("storage", "limit_mb"): positive,
-    ("policy.default", "stamp_cost"): count,
-    ("policy.default", "stamp_flexibility"): count,
-    ("policy.default", "deferred_queue_limit"): at_least_one,
-    ("policy.default", "deferred_pull_batch_limit"): at_least_one,
-    ("policy.default", "allow_subscription"): yes_no,
-    ("policy.default", "allow_notify_registration"): yes_no,
+    ("vip", "subscribers"): address_set,
+    **{(tier, key): how for tier in ("policy.default", "policy.vip") for key, how in OF_A_TIER.items()},
     **{("propagation", key): how for key, (_, how) in LXMF_SETTINGS.items()},
 }
 
-# The other settings of section 10. They belong to parts of the standard that
-# are not built yet; the node says so at its start and does not act on them.
+# The other settings of section 10. They belong to a part of the standard that
+# is not built yet; the node says so at its start and does not act on them.
 OF_A_LATER_STAGE = {
-    ("node", "backup"): "section 7, stage 4",
     ("storage", "channel_transfer_limit_mb"): "section 9, stage 5",
     ("storage", "channel_sync_limit_mb"): "section 9, stage 5",
     ("peering", "static_peers"): "section 9, stage 5",
     ("peering", "from_static_only"): "section 9, stage 5",
-    ("vip", "subscribers"): "section 10, stage 4",
-    **{("policy.vip", key): "section 10, stage 4" for key in (
-        "stamp_cost", "stamp_flexibility", "deferred_queue_limit", "deferred_pull_batch_limit",
-        "allow_subscription", "allow_notify_registration")},
 }

@@ -15,6 +15,11 @@ post's id is made, and `stamp_value` and `stamp_passes` the one place where
 its stamp is weighed. Node peer sync (section 9.3, stage 5) makes the same id
 and checks the same stamp again with them, at the default tier's cost. What
 the node stores for a post is the `items` table of store.py.
+
+A device's tier (section 10) decides the cost and the flexibility its post is
+weighed at, and whether it may subscribe. The post of a VIP is stored with the
+stamp it came with and fanned out as any post: nothing kept with it says whose
+it was.
 """
 
 import time
@@ -119,7 +124,7 @@ class Channels:
             if store.holds(item):
                 return OK       # a post the node already holds is answered [true] and is not fanned out again
             try:
-                store.put(item, POST, channel, post, stamp, now)
+                store.put(item, POST, channel, post, stamp, hash, now)
             except Full as full:
                 RNS.log(f"A post was refused: {full}", RNS.LOG_WARNING)
                 return refuse("failed")

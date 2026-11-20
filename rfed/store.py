@@ -2,7 +2,8 @@
 
 Seven tables:
 
-    devices        the devices registered here, each with the time of its last hello
+    devices        the devices registered here, each with the time of its last hello, and
+                   whether its registration is active or silent
     subscriptions  which device subscribes to which channel, and its wake flag
     registrations  which device is registered under which Distro
     announces      the one announce the node keeps for a Distro
@@ -44,12 +45,13 @@ MESSAGE = 1         # a message for a Distro (section 5.3)
 SYNC = 2            # a Distro Sync message: a message for a Distro that came with the mark (section 5.5)
 LXMF_MESSAGE = 3    # an LXMF message for a Device Address (section 8). Never in this store or its queue: LXMF holds it
 
-VERSION = 3         # of the tables below. A file with another version was made by another build, and is not opened
+VERSION = 4         # of the tables below. A file with another version was made by another build, and is not opened
 
 SCHEMA = f"""
 CREATE TABLE devices (
     address  BLOB PRIMARY KEY,      -- the Device Address
     hello    REAL NOT NULL,         -- when the device last said hello here (section 10: what its registrations live from)
+    active   INTEGER NOT NULL,      -- its registration here: 1 active, 0 silent. The last hello decides (section 7.1)
     channels INTEGER NOT NULL DEFAULT 0,    -- how many channels it subscribes to here; counted by the triggers below
     distros  INTEGER NOT NULL DEFAULT 0,    -- how many Distros it is registered under here; likewise
     relays   INTEGER NOT NULL DEFAULT 0     -- how many relays it has here; likewise
@@ -103,15 +105,19 @@ CREATE TRIGGER relay_ended AFTER DELETE ON relays BEGIN UPDATE devices SET relay
 -- What the node stores for a post (section 4.2) and for a Distro message
 -- (sections 5.3 and 5.5). Node peer sync (section 9, stage 5) offers and
 -- hands over what is here, and checks a stamp again against what is here.
+-- The body comes last, so that a statement which does not ask for it reads none of it.
 CREATE TABLE items (
     id      BLOB PRIMARY KEY,       -- the item's id: channels.post_id, distros.message_id
     kind    INTEGER NOT NULL,       -- {POST} a post, {MESSAGE} a Distro message, {SYNC} a Distro Sync message: it carries the mark
     hash    BLOB NOT NULL,          -- the channel, or the Distro Address
-    body    BLOB NOT NULL,          -- the post or the message as it was handed in, without the mark and without the stamp
+    digest  BLOB NOT NULL,          -- the 32-byte hash a wake names the item by (section 6.3); a post's stamp is weighed against it
+    arrived REAL NOT NULL,          -- when it arrived here (section 7.2: "what arrived here in the last `since` seconds")
     stamp   BLOB,                   -- its stamp, as it was handed in; NULL for a post that came with none
-    arrived REAL NOT NULL           -- when it arrived here
+    body    BLOB NOT NULL           -- the post or the message as it was handed in, without the mark and without the stamp
 );
 CREATE INDEX items_by_age ON items (arrived);
+-- What arrived for one channel or one Distro, newest first: what a hello with `since` asks (section 7.2).
+CREATE INDEX items_by_hash ON items (hash, arrived);
 
 CREATE TABLE queue (
     seq     INTEGER PRIMARY KEY AUTOINCREMENT,   -- the order of arrival: a pull hands over the lowest first
@@ -223,14 +229,24 @@ class Store:
     # registered here. One whose link closed while its request was on its way
     # in is registered no longer, and leaves nothing behind.
 
-    def hello(self, device, now):
-        """Record a hello. It is the one thing that renews a device's registrations here, and it renews all of them."""
-        self.db.execute("INSERT INTO devices (address, hello) VALUES (?, ?) "
-                        "ON CONFLICT (address) DO UPDATE SET hello = excluded.hello", (device, now))
+    def hello(self, device, now, active):
+        """Record a hello. It is the one thing that renews a device's registrations here, and it
+        renews all of them. And it decides whether the device's registration here is active or
+        silent (section 7.1). Returns what the registration was before: True active, False
+        silent, None when the device was not registered here."""
+        was = self._one("SELECT active FROM devices WHERE address = ?", (device,))
+        self.db.execute("INSERT INTO devices (address, hello, active) VALUES (?, ?, ?) "
+                        "ON CONFLICT (address) DO UPDATE SET hello = excluded.hello, active = excluded.active",
+                        (device, now, int(active)))
+        return None if was is None else bool(was)
 
     def knows(self, device):
         """Whether the device is registered here."""
         return self._one("SELECT 1 FROM devices WHERE address = ?", (device,)) is not None
+
+    def is_silent(self, device):
+        """Whether the device is registered here and its registration is silent (section 7.1)."""
+        return self._one("SELECT 1 FROM devices WHERE address = ? AND active = 0", (device,)) is not None
 
     def unregister_if_idle(self, device):
         """A device that holds no link here stays registered only while it has anything registered (section 7.1)."""
@@ -334,15 +350,16 @@ class Store:
     def holds(self, item):
         return self._one("SELECT 1 FROM items WHERE id = ?", (item,)) is not None
 
-    def put(self, item, kind, hash, body, stamp, now):
-        """Store an item with its stamp. When the store is full the oldest items are dropped to make room."""
+    def put(self, item, kind, hash, body, stamp, digest, now):
+        """Store an item with its stamp, and with `digest`, the hash a wake names it by. When the
+        store is full the oldest items are dropped to make room."""
         limit = self.settings.limit_bytes
         if len(body) > limit:
             raise Full(f"an item of {len(body)} bytes cannot fit a store of {limit} bytes")
         while self._one("SELECT bytes FROM stored") + len(body) > limit:
             self._drop("id = ?", (self._one("SELECT id FROM items ORDER BY arrived, rowid LIMIT 1"),))
-        self.db.execute("INSERT INTO items (id, kind, hash, body, stamp, arrived) VALUES (?, ?, ?, ?, ?, ?)",
-                        (item, kind, hash, body, stamp, now))
+        self.db.execute("INSERT INTO items (id, kind, hash, body, stamp, digest, arrived) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (item, kind, hash, body, stamp, digest, now))
 
     def _drop(self, which, args=()):
         """The store lets go of items. A queue entry that still waits for one takes the bytes with it:
@@ -363,6 +380,43 @@ class Store:
         if live is None:
             self._keep_within_limits(device)
         return seq
+
+    def queue_since(self, device, since, now):
+        """The device's registration has just been made active (section 7.2): queue what arrived
+        here for it in the last `since` seconds.
+
+        That is every item the store holds with an arrival time in that span
+        which is a post of a channel the device subscribes to here, or a
+        message of a Distro it is registered under here, Distro Sync messages
+        among them. The entries join the queue in the order the items
+        arrived. An item that is already in the device's queue is not queued
+        a second time. The queue's limits apply (section 10): of more items
+        than the device's queue may hold, the newest are queued. Nothing is
+        pushed and no one is woken: the hello's answer lists what waits.
+        Returns how many entries were made.
+
+        Each of the device's channels and Distros is asked by itself, for no
+        more items than the device's queue may hold. So the work is bounded
+        by what is for the device, whatever else the store holds, and no
+        item's body is read.
+        """
+        limit = self.settings.tier(device).deferred_queue_limit
+        newest = []
+        for kinds, mine in ((f"kind = {POST}", "SELECT channel FROM subscriptions WHERE device = ?"),
+                            (f"kind != {POST}", "SELECT distro FROM registrations WHERE device = ?")):
+            for (hash,) in self.db.execute(mine, (device,)).fetchall():
+                queued = {item for (item,) in self.db.execute("SELECT item FROM queue WHERE device = ? AND hash = ?", (device, hash))}
+                found = self.db.execute(
+                    f"SELECT arrived, rowid, kind, hash, id, digest FROM items WHERE hash = ? AND arrived >= ? AND {kinds} "
+                    f"ORDER BY arrived DESC, rowid DESC LIMIT ?", (hash, now - since, limit + len(queued))).fetchall()
+                newest += [row for row in found if row[4] not in queued]
+        newest = sorted(newest)[-limit:]        # the newest of them all, in the order they arrived
+        for arrived, rowid, kind, hash, item, digest in newest:
+            self.db.execute("INSERT INTO queue (device, kind, hash, item, digest, arrived) VALUES (?, ?, ?, ?, ?, ?)",
+                            (device, kind, hash, item, digest, now))
+        if newest:
+            self._keep_within_limits(device)
+        return len(newest)
 
     def delivered(self, seq):
         """The device answered the push [true]: that is the proof of delivery (section 3.4).
@@ -389,11 +443,12 @@ class Store:
         return entries
 
     def _keep_within_limits(self, device):
-        """An entry has joined `device`'s queue (section 10, "Limits")."""
-        # When a device's queue is full its oldest entry is dropped.
+        """Entries have joined `device`'s queue (section 10, "Limits")."""
+        # When a device's queue is full its oldest entry is dropped: all that waits for it but
+        # the newest entries its tier allows.
         limit = self.settings.tier(device).deferred_queue_limit
-        while self._one(f"SELECT COUNT(*) FROM queue WHERE device = ? AND {WAITING}", (device,)) > limit:
-            self._drop_oldest_of(device)
+        self.db.execute(f"DELETE FROM queue WHERE seq IN (SELECT seq FROM queue WHERE device = ? AND {WAITING} "
+                        f"ORDER BY seq DESC LIMIT -1 OFFSET ?)", (device, limit))
         # When the whole queue is full, the oldest entry of the device that holds the most is dropped.
         while self.waiting_in_all() > QUEUE_LIMIT:
             self._drop_oldest_of(self._one(

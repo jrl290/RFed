@@ -71,10 +71,12 @@ class Node:
         identity.to_file(path)
         return identity
 
-    # Section 7 (stage 4): until backup is built, this node takes no backup
-    # registrations, whatever its settings say. It announces so, and refuses
-    # a silent hello with no_backup (link.py).
-    takes_backup = False
+    @property
+    def takes_backup(self):
+        """Whether the node takes backup registrations (section 7.1): what `[node] backup` says.
+        Its announce says the same, and a node that takes none refuses a silent hello with
+        no_backup (link.py)."""
+        return self.settings.backup
 
     def announce_data(self):
         """[ bin name, uint | nil cost, uint version, bool backup ]

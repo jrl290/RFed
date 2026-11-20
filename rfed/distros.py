@@ -205,7 +205,7 @@ class Distros:
                 return None
             if store.holds(item):
                 return False
-            store.put(item, MESSAGE, distro, message, stamp, now)   # raises Full: the message is not taken
+            store.put(item, MESSAGE, distro, message, stamp, hash, now)     # raises Full: the message is not taken
             pushes = self.fanout(store, distro, MESSAGE, item, hash, now)
         self.links.push(pushes, "/lxmf/delivery", message)
         return True
@@ -274,7 +274,7 @@ class Distros:
             if store.holds(item):
                 return OK       # a message the node already holds is answered [true] and handed on to no one again
             try:
-                store.put(item, SYNC, distro, message, stamp, now)
+                store.put(item, SYNC, distro, message, stamp, hash, now)
             except Full as full:
                 RNS.log(f"A Distro Sync message was refused: {full}", RNS.LOG_WARNING)
                 return refuse("failed")
