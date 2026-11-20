@@ -27,6 +27,7 @@ from .link import Links
 from .propagation import Propagation
 from .settings import VERSION, Settings
 from .store import Store
+from .wakes import Wakes
 
 
 class Node:
@@ -50,7 +51,8 @@ class Node:
         self.channels = Channels(self.links, self.store, self.settings)
         self.propagation = Propagation(self.identity, folder, self.links, self.store, self.settings)
         self.distros = Distros(self.links, self.store, self.settings, self.propagation)
-        # Section 6 (stage 3): wakes. Section 9 (stage 5): node peer sync.
+        self.wakes = Wakes(self.identity, self.links, self.store, self.settings)
+        # Section 9 (stage 5): node peer sync.
         # LXMF takes messages in once RFed is ready for what it takes in
         # (section 8), and devices are answered once LXMF can be asked.
         self.propagation.start()

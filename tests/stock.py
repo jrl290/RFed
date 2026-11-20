@@ -11,10 +11,17 @@ the part of rfed/link.py that has to be looked at again.
 The near end (this process) plays a device. The far end (a child process)
 plays a node: it holds a destination, answers requests, and sends requests
 back on the link the device opened.
+
+The last part tries what the node's wakes lean on (section 6.3): how Reticulum
+encrypts a packet to a single destination, what it does with a packet it has
+no path for, and how a path and a key are asked of the network. There the near
+end hosts the wake addresses and a push bridge's address, and the far end
+sends what a node would send. A check that fails there names rfed/wakes.py.
 """
 
 import argparse
 import os
+import queue
 import sys
 import threading
 import time
@@ -119,9 +126,49 @@ def far_main(args):
         destination.announce(app_data=b"far")
         return True
 
+    # ---- what a node does for a wake (section 6.3)
+    class Heard:
+        aspect_filter = None
+        receive_path_responses = True       # an announce that answers a path request is told too
+
+        def received_announce(self, destination_hash, announced_identity, app_data):
+            events.emit("heard", address=destination_hash)
+    RNS.Transport.register_announce_handler(Heard())
+
+    def holder_of(key):
+        identity = RNS.Identity(create_keys=False)
+        identity.load_public_key(bytes.fromhex(key))
+        return identity
+
+    def path(address):
+        address = bytes.fromhex(address)
+        return {"path": RNS.Transport.has_path(address), "key": RNS.Identity.recall(address) is not None}
+
+    def ask_path(address):
+        RNS.Transport.request_path(bytes.fromhex(address))
+        return True
+
+    def packet(aspects, data, key=None, address=None):
+        # To a key the far end was given (an alias), or to an address whose key Reticulum recalls (a bridge).
+        identity = holder_of(key) if key else RNS.Identity.recall(bytes.fromhex(address))
+        to = RNS.Destination(identity, RNS.Destination.OUT, RNS.Destination.SINGLE, *aspects)
+        sent = RNS.Packet(to, bytes.fromhex(data), create_receipt=False).send()
+        return {"sent": sent is not False, "returned": repr(sent), "to": to.hash}
+
+    def seal(key, data, aspects=None):
+        # With aspects: as Reticulum encrypts a packet to that destination. Without: to the key alone.
+        if aspects:
+            to = RNS.Destination(holder_of(key), RNS.Destination.OUT, RNS.Destination.SINGLE, *aspects)
+            return to.encrypt(bytes.fromhex(data))
+        return holder_of(key).encrypt(bytes.fromhex(data))
+
+    def limits():
+        return {"encrypted_mdu": RNS.Packet.ENCRYPTED_MDU, "mtu": RNS.Reticulum.MTU}
+
     events.emit("ready", destination=destination.hash)
     harness.serve_commands(events, {"push": push, "teardown": teardown, "take_order": take_order,
-                                    "open_gate": open_gate, "announce": announce})
+                                    "open_gate": open_gate, "announce": announce, "path": path,
+                                    "ask_path": ask_path, "packet": packet, "seal": seal, "limits": limits})
     os._exit(0)
 
 
@@ -307,6 +354,107 @@ def body(args):
         far.request("teardown", link=near.link.link_id.hex())
         told = near.closed.wait(NETWORK_BOUND)
         checks.check("3.2", "a link the far end closes is reported closed at the device", told, f"{time.time() - started:.3f} s")
+
+        # ---- 6.3: what the node's wakes lean on
+        from RNS.vendor import umsgpack
+        IN, SINGLE = RNS.Destination.IN, RNS.Destination.SINGLE
+
+        def host(name, aspect, ratchets=False, announce=True):
+            """An address of the near end's own, with what arrives at it."""
+            holder = RNS.Identity()
+            at = RNS.Destination(holder, IN, SINGLE, "rfed", aspect)
+            if ratchets:
+                at.enable_ratchets(os.path.join(log.rundir, "near", f"{name}.ratchets"))
+                at.enforce_ratchets()       # a packet encrypted to the alias's own key is not opened
+            arrived = queue.Queue()
+            at.set_packet_callback(lambda data, packet: arrived.put(data))
+            if announce:
+                at.announce()
+                far.wait_event("heard", address=at.hash.hex())
+            return holder, at, arrived
+
+        def arrives(arrived, within=NETWORK_BOUND):
+            try:
+                return arrived.get(timeout=within)
+            except queue.Empty:
+                return None
+
+        key = lambda holder: holder.get_public_key().hex()
+        post_wake = umsgpack.packb([os.urandom(16), os.urandom(32), os.urandom(16)])    # the largest wake: a post's
+        other_wake = umsgpack.packb([os.urandom(16), os.urandom(32), None])
+        limits = far.request("limits")
+
+        # Straight to a wake address that was announced without a ratchet.
+        plain, plain_at, plain_got = host("plain", "notify")
+        sent = far.request("packet", key=key(plain), aspects=["rfed", "notify"], data=post_wake.hex())
+        checks.check("6.3", "a packet to an announced wake address arrives, and Reticulum has decrypted it with the alias",
+                     sent["sent"] and sent["returned"] == "None" and bytes.fromhex(sent["to"]) == plain_at.hash
+                     and arrives(plain_got) == post_wake, sent)
+
+        # Straight to one that was announced with a ratchet, and takes nothing else.
+        ratcheted, ratcheted_at, ratcheted_got = host("ratcheted", "notify", ratchets=True)
+        sent = far.request("packet", key=key(ratcheted), aspects=["rfed", "notify"], data=other_wake.hex())
+        checks.check("6.3", "to a wake address announced with a ratchet (and set to take nothing else), the packet arrives: "
+                            "Reticulum encrypted it to the ratchet of the announce",
+                     sent["sent"] and arrives(ratcheted_got) == other_wake, sent)
+
+        # What goes through a bridge: encrypted to the alias's key alone.
+        never = RNS.Identity()              # an alias that hosts nothing and has never announced
+        for name, holder in (("never announced", never), ("announced without a ratchet", plain),
+                             ("announced with a ratchet", ratcheted)):
+            token = bytes.fromhex(far.request("seal", key=key(holder), data=post_wake.hex()))
+            checks.check("6.3", f"a wake encrypted to the alias's key alone is opened with the alias alone (alias {name})",
+                         holder.decrypt(token) == post_wake, f"{len(token)} bytes")
+        token = bytes.fromhex(far.request("seal", key=key(ratcheted), data=post_wake.hex()))
+        checks.check("6.3", "a wake address that takes ratchets only does not open one encrypted to the alias's key",
+                     ratcheted_at.decrypt(token) is None, "")
+        as_packet = bytes.fromhex(far.request("seal", key=key(ratcheted), data=post_wake.hex(), aspects=["rfed", "notify"]))
+        checks.check("6.3", "encrypted as a packet to that wake address would be, it is opened by the address's ratchet "
+                            "and not by the alias alone",
+                     ratcheted.decrypt(as_packet) is None and ratcheted_at.decrypt(as_packet) == post_wake, "")
+        as_packet = bytes.fromhex(far.request("seal", key=key(never), data=post_wake.hex(), aspects=["rfed", "notify"]))
+        checks.check("6.3", "for an alias that never announced, encrypting as a packet and encrypting to the key are the same thing",
+                     never.decrypt(as_packet) == post_wake, "")
+        post_token = len(bytes.fromhex(far.request("seal", key=key(never), data=post_wake.hex())))
+        other_token = len(bytes.fromhex(far.request("seal", key=key(never), data=other_wake.hex())))
+        checks.note("6.3", "sizes of a wake",
+                    f"packed {len(other_wake)} bytes (a post's: {len(post_wake)}); encrypted {other_token} bytes "
+                    f"(a post's: {post_token}); Reticulum carries {limits['encrypted_mdu']} bytes of data in one "
+                    f"encrypted packet")
+
+        # No path: what Reticulum does by itself, and how the network is asked.
+        hidden, hidden_at, hidden_got = host("hidden", "notify", announce=False)
+        state = far.request("path", address=hidden_at.hash.hex())
+        checks.equal("6.3", "an address that was never announced: Reticulum has no path to it and no key for it",
+                     state, {"path": False, "key": False})
+        sent = far.request("packet", key=key(hidden), aspects=["rfed", "notify"], data=other_wake.hex())
+        came = arrives(hidden_got, 1.0)
+        checks.note("6.3", "a packet handed to Reticulum for an address it has no path to",
+                    ("is sent all the same, out of every interface: it arrived at the address's host. "
+                     if came == other_wake else "did not arrive. ") +
+                    f"So the node looks for the path first and hands Reticulum nothing ({sent})")
+        started = time.time()
+        far.request("ask_path", address=hidden_at.hash.hex())
+        far.wait_event("heard", address=hidden_at.hash.hex())
+        took = time.time() - started
+        state = far.request("path", address=hidden_at.hash.hex())
+        checks.check("6.3", "asked of the network, the path comes from the address's host, and the key with it",
+                     state == {"path": True, "key": True}, f"{state} after {took:.3f} s")
+        far.request("packet", key=key(hidden), aspects=["rfed", "notify"], data=post_wake.hex())
+        checks.check("6.3", "the next packet to it arrives", arrives(hidden_got) == post_wake, "")
+
+        # A bridge: its key is known only from its announce.
+        bridge, bridge_at, bridge_got = host("bridge", "push", announce=False)
+        state = far.request("path", address=bridge_at.hash.hex())
+        checks.equal("6.3", "a bridge whose announce was not heard: no path and no key", state, {"path": False, "key": False})
+        far.request("ask_path", address=bridge_at.hash.hex())
+        far.wait_event("heard", address=bridge_at.hash.hex())
+        through = umsgpack.packb([plain_at.hash, os.urandom(16), os.urandom(post_token)])
+        sent = far.request("packet", address=bridge_at.hash.hex(), aspects=["rfed", "push"], data=through.hex())
+        checks.check("6.3", f"the largest wake through a bridge (a post's) is {len(through)} bytes of data and goes as one "
+                            f"packet, which may carry {limits['encrypted_mdu']}",
+                     sent["sent"] and bytes.fromhex(sent["to"]) == bridge_at.hash and arrives(bridge_got) == through
+                     and len(through) <= limits["encrypted_mdu"], sent)
     return run_body
 
 

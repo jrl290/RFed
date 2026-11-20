@@ -17,6 +17,10 @@ for a Distro message is the `items` table of store.py: the message without
 the mark and without the stamp, the stamp, whether it carries the mark (its
 kind), and when it arrived.
 
+A wake names a Distro message by `message_hash`, LXMF's transient id of it
+(section 6.3). It is taken when the message arrives and kept with each queue
+entry, so no wake reads a message again.
+
 At a node a hash is a channel or a Distro Address, never both. The refusals
 `is_distro` of sections 3.2, 4.1 and 4.2 ask `Store.is_distro`.
 """
@@ -27,7 +31,7 @@ import traceback
 import RNS
 from LXMF import LXStamper
 
-from .link import OK, is_hash, refuse
+from .link import OK, identity_of, is_hash, refuse
 from .store import MESSAGE, SYNC, Full
 
 MARK = b"rfed.distro.sync"      # the 16 bytes in front of a Distro Sync message (section 5.5)
@@ -40,18 +44,17 @@ STAMP = 32                      # LXMF's propagation stamp
 LXMF_DELIVERY = RNS.Identity.full_hash(RNS.Destination.expand_name(None, "lxmf", "delivery").encode("utf-8"))[:NAME_HASH]
 
 
-def message_id(message, marked=False):
+def message_hash(message):
+    """SHA-256 of the message without its stamp and without the mark: LXMF's transient id of it."""
+    return RNS.Identity.full_hash(message)
+
+
+def message_id(message, hash, marked=False):
     """A Distro message's id: the first 16 bytes of SHA-256 of the message without its stamp
-    (section 5.3). For a Distro Sync message it is taken over the mark and the message together
-    (section 5.5), so the same message with the mark is another message with another id.
-    Either way it is the same at every node."""
-    return RNS.Identity.full_hash((MARK if marked else b"") + message)[:16]
-
-
-def identity_of(public_key):
-    """The identity a 64-byte public key belongs to; None when the bytes are no key."""
-    identity = RNS.Identity(create_keys=False)
-    return identity if identity.load_public_key(public_key) else None
+    (section 5.3), which is `hash`, its `message_hash`. For a Distro Sync message it is taken
+    over the mark and the message together (section 5.5), so the same message with the mark is
+    another message with another id. Either way it is the same at every node."""
+    return RNS.Identity.full_hash(MARK + message)[:16] if marked else hash[:16]
 
 
 def address_of(identity):
@@ -185,8 +188,9 @@ class Distros:
 
     # ---- 5.3 Catching a message, and the Distro Fanout ------------------------
 
-    def catch(self, message, stamp):
+    def catch(self, message, stamp, hash):
         """LXMF has taken in `message` and checked its propagation stamp, and hands the two over apart.
+        `hash` is the message's `message_hash`.
 
         Returns None when the message's destination, its first 16 bytes, is
         not a Distro Address registered here: the message is LXMF's. Otherwise
@@ -194,7 +198,7 @@ class Distros:
         peers. Returns True when the message is new here, and False for one
         the node already holds, which is not fanned out again.
         """
-        distro, item, now = message[:16], message_id(message), time.time()
+        distro, item, now = message[:16], message_id(message, hash), time.time()
         with self.store as store:
             store.expire(now, self.links.holds_link)
             if not store.is_distro(distro):
@@ -202,11 +206,11 @@ class Distros:
             if store.holds(item):
                 return False
             store.put(item, MESSAGE, distro, message, stamp, now)   # raises Full: the message is not taken
-            pushes = self.fanout(store, distro, MESSAGE, item, now)
+            pushes = self.fanout(store, distro, MESSAGE, item, hash, now)
         self.links.push(pushes, "/lxmf/delivery", message)
         return True
 
-    def fanout(self, store, distro, kind, item, now, but=None):
+    def fanout(self, store, distro, kind, item, hash, now, but=None):
         """Distro Fanout. For each device registered under the Distro at this node (but for `but`):
 
             if the device holds its link here:
@@ -216,14 +220,14 @@ class Distros:
                 wake it      (section 6: Links.queued. For a Distro Sync message, only at the bounds of section 5.5)
 
         Call it inside the transaction that stored the message, as Channel
-        Fanout is called. Returns the pushes to send with `Links.push`. A
-        message that arrives from another node is fanned out the same way
-        (section 9.3, stage 5).
+        Fanout is called. `hash` is the message's `message_hash`. Returns the
+        pushes to send with `Links.push`. A message that arrives from another
+        node is fanned out the same way (section 9.3, stage 5).
         """
         pushes = []
         for device in store.registered(distro):
             if device != but:
-                push = self.links.hand(store, device, kind, distro, item, now)
+                push = self.links.hand(store, device, kind, distro, item, hash, now)
                 if push is not None:
                     pushes.append(push)
         return pushes
@@ -251,7 +255,10 @@ class Distros:
         if not (type(data) is bytes and data.startswith(MARK) and len(data) >= len(MARK) + 16 + STAMP):
             return refuse("invalid")
         message, stamp = data[len(MARK):-STAMP], data[-STAMP:]
-        distro, item = message[:16], message_id(message, marked=True)
+        # Two hashes, by what each is defined over: the id over the mark and the
+        # message, and the hash a wake names over the message alone (section 6.3).
+        hash = message_hash(message)
+        distro, item = message[:16], message_id(message, hash, marked=True)
         cost, limit = self.propagation.asks()       # as for a message a device uploads (section 8)
         if len(message) + STAMP > limit:
             return refuse("too_large")
@@ -272,6 +279,6 @@ class Distros:
                 RNS.log(f"A Distro Sync message was refused: {full}", RNS.LOG_WARNING)
                 return refuse("failed")
             # To the Distro's other devices here, not back to the caller, and without the mark.
-            pushes = self.fanout(store, distro, SYNC, item, now, but=caller.device)
+            pushes = self.fanout(store, distro, SYNC, item, hash, now, but=caller.device)
         self.links.push(pushes, "/lxmf/delivery", message)
         return OK

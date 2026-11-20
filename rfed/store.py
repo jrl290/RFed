@@ -1,11 +1,12 @@
 """What a node keeps: one SQLite file, and every statement that touches it.
 
-Six tables:
+Seven tables:
 
     devices        the devices registered here, each with the time of its last hello
     subscriptions  which device subscribes to which channel, and its wake flag
     registrations  which device is registered under which Distro
     announces      the one announce the node keeps for a Distro
+    relays         the ways to reach a device with a wake
     items          the store: every post and Distro message the node holds, with its stamp
     queue          what waits for a device, one entry for each device and item
 
@@ -25,13 +26,16 @@ Use it as
 
 One `with` block is one transaction, and the lock it holds is the node's one
 lock: everything the node knows, here and in memory, changes only inside such
-a block. Nothing inside it waits for the network.
+a block. Nothing inside it waits for the network. What has to follow a change
+out into the network is noted with `after`, and is done once the transaction
+is on disk.
 """
 
 import sqlite3
 import threading
 
-from .settings import QUEUE_ENTRY_LIFE, QUEUE_LIMIT, REGISTRATION_LIFE, STORED_ITEM_LIFE, SUBSCRIPTION_LIFE
+from .settings import (QUEUE_ENTRY_LIFE, QUEUE_LIMIT, REGISTRATION_LIFE, RELAY_LIFE, RELAYS, STORED_ITEM_LIFE,
+                       SUBSCRIPTION_LIFE)
 
 # What an item is. Each kind has its own row in the table of section 6.1,
 # which says when a device is woken for it.
@@ -40,18 +44,20 @@ MESSAGE = 1         # a message for a Distro (section 5.3)
 SYNC = 2            # a Distro Sync message: a message for a Distro that came with the mark (section 5.5)
 LXMF_MESSAGE = 3    # an LXMF message for a Device Address (section 8). Never in this store or its queue: LXMF holds it
 
-VERSION = 2         # of the tables below. A file with another version was made by another build, and is not opened
+VERSION = 3         # of the tables below. A file with another version was made by another build, and is not opened
 
 SCHEMA = f"""
 CREATE TABLE devices (
     address  BLOB PRIMARY KEY,      -- the Device Address
     hello    REAL NOT NULL,         -- when the device last said hello here (section 10: what its registrations live from)
     channels INTEGER NOT NULL DEFAULT 0,    -- how many channels it subscribes to here; counted by the triggers below
-    distros  INTEGER NOT NULL DEFAULT 0     -- how many Distros it is registered under here; likewise
+    distros  INTEGER NOT NULL DEFAULT 0,    -- how many Distros it is registered under here; likewise
+    relays   INTEGER NOT NULL DEFAULT 0     -- how many relays it has here; likewise
 );
 -- Expiry looks only at the devices that have something of the kind to lose.
 CREATE INDEX subscribed_by_hello ON devices (hello) WHERE channels > 0;
 CREATE INDEX registered_by_hello ON devices (hello) WHERE distros > 0;
+CREATE INDEX relayed_by_hello ON devices (hello) WHERE relays > 0;
 
 CREATE TABLE subscriptions (
     device  BLOB NOT NULL,
@@ -83,6 +89,17 @@ CREATE TRIGGER registration_ended AFTER DELETE ON registrations BEGIN
     DELETE FROM announces WHERE distro = old.distro AND NOT EXISTS (SELECT 1 FROM registrations WHERE distro = old.distro);
 END;
 
+-- The ways to reach a device with a wake (section 6.2).
+CREATE TABLE relays (
+    device  BLOB NOT NULL,
+    address BLOB NOT NULL,          -- the wake address: `rfed.notify` under the alias
+    alias   BLOB NOT NULL,          -- the alias's public key, which a wake is encrypted to
+    bridge  BLOB NOT NULL,          -- the push bridge the wake goes through; empty when it goes straight to the wake address
+    PRIMARY KEY (device, address, bridge)
+);
+CREATE TRIGGER relay_made  AFTER INSERT ON relays BEGIN UPDATE devices SET relays = relays + 1 WHERE address = new.device; END;
+CREATE TRIGGER relay_ended AFTER DELETE ON relays BEGIN UPDATE devices SET relays = relays - 1 WHERE address = old.device; END;
+
 -- What the node stores for a post (section 4.2) and for a Distro message
 -- (sections 5.3 and 5.5). Node peer sync (section 9, stage 5) offers and
 -- hands over what is here, and checks a stamp again against what is here.
@@ -102,6 +119,7 @@ CREATE TABLE queue (
     kind    INTEGER NOT NULL,       -- as the item's
     hash    BLOB NOT NULL,          -- what it is queued under: the channel, or the Distro Address
     item    BLOB NOT NULL,          -- the id of the item in the store
+    digest  BLOB NOT NULL,          -- the 32-byte hash a wake names the item by (section 6.3)
     arrived REAL NOT NULL,
     body    BLOB,                   -- the item's bytes, once the store no longer holds them; NULL until then
     live    BLOB,                   -- the link a push of it is in flight on (section 3.4). Not queued yet while set
@@ -148,7 +166,7 @@ class Store:
             # with nothing registered was registered no longer than its link
             # (section 7.1).
             self.db.execute("UPDATE queue SET live = NULL, page = NULL")
-            self.db.execute("DELETE FROM devices WHERE channels = 0 AND distros = 0")
+            self.db.execute("DELETE FROM devices WHERE channels = 0 AND distros = 0 AND relays = 0")
 
     def __enter__(self):
         self.lock.acquire()
@@ -157,13 +175,22 @@ class Store:
         except BaseException:
             self.lock.release()
             raise
+        self.then = []
         return self
 
     def __exit__(self, failed, error, trace):
+        then, self.then = self.then, None
         try:
             self.db.execute("ROLLBACK" if failed else "COMMIT")
         finally:
             self.lock.release()
+        if not failed:
+            for act in then:
+                act()
+
+    def after(self, act):
+        """Do `act()` once this transaction is on disk and the lock is free. A transaction that fails does none."""
+        self.then.append(act)
 
     def _one(self, sql, args=()):
         row = self.db.execute(sql, args).fetchone()
@@ -175,25 +202,24 @@ class Store:
 
     def expire(self, now, holds_link):
         """Forget what has outlived its time. `holds_link(device)` says whether a device holds its link here."""
-        # A channel subscription: 30 days after the device's last hello at the node.
-        for (device,) in self.db.execute("SELECT address FROM devices WHERE channels > 0 AND hello <= ?",
-                                         (now - SUBSCRIPTION_LIFE,)).fetchall():
-            self.db.execute("DELETE FROM subscriptions WHERE device = ?", (device,))
-            if not holds_link(device):
-                self.unregister_if_idle(device)
-        # A Distro registration: one year after it. The Distro's announce goes with the last one (`registration_ended`).
-        for (device,) in self.db.execute("SELECT address FROM devices WHERE distros > 0 AND hello <= ?",
-                                         (now - REGISTRATION_LIFE,)).fetchall():
-            self.db.execute("DELETE FROM registrations WHERE device = ?", (device,))
-            if not holds_link(device):
-                self.unregister_if_idle(device)
+        # A channel subscription: 30 days after the device's last hello at the node. A Distro
+        # registration and a relay: one year after it. A Distro's announce goes with its last
+        # registration (`registration_ended`).
+        for has, table, life in (("channels", "subscriptions", SUBSCRIPTION_LIFE),
+                                 ("distros", "registrations", REGISTRATION_LIFE),
+                                 ("relays", "relays", RELAY_LIFE)):
+            for (device,) in self.db.execute(f"SELECT address FROM devices WHERE {has} > 0 AND hello <= ?",
+                                             (now - life,)).fetchall():
+                self.db.execute(f"DELETE FROM {table} WHERE device = ?", (device,))
+                if not holds_link(device):
+                    self.unregister_if_idle(device)
         # A queue entry: 7 days.
         self.db.execute(f"DELETE FROM queue WHERE {WAITING} AND arrived <= ?", (now - QUEUE_ENTRY_LIFE,))
         # A stored post or Distro message: 30 days.
         self._drop("arrived <= ?", (now - STORED_ITEM_LIFE,))
 
-    # ---- Devices and their registrations (sections 3.2, 3.6, 4.1, 5.1, 7.1) --
-    # A subscription or a registration is made only for a device that is
+    # ---- Devices and their registrations (sections 3.2, 3.6, 4.1, 5.1, 6.2, 7.1) --
+    # A subscription, a registration or a relay is made only for a device that is
     # registered here. One whose link closed while its request was on its way
     # in is registered no longer, and leaves nothing behind.
 
@@ -208,13 +234,13 @@ class Store:
 
     def unregister_if_idle(self, device):
         """A device that holds no link here stays registered only while it has anything registered (section 7.1)."""
-        self.db.execute("DELETE FROM devices WHERE address = ? AND channels = 0 AND distros = 0", (device,))
+        self.db.execute("DELETE FROM devices WHERE address = ? AND channels = 0 AND distros = 0 AND relays = 0", (device,))
 
     def forget(self, device):
         """End everything the device has registered here (section 3.6). What is queued for it stays."""
         self.db.execute("DELETE FROM subscriptions WHERE device = ?", (device,))
         self.db.execute("DELETE FROM registrations WHERE device = ?", (device,))
-        # Section 6.2 (stage 3): its relays end here too.
+        self.db.execute("DELETE FROM relays WHERE device = ?", (device,))
 
     def subscribe(self, device, channel, wake):
         self.db.execute("INSERT INTO subscriptions (device, channel, wake) "
@@ -223,6 +249,10 @@ class Store:
 
     def unsubscribe(self, device, channel):
         self.db.execute("DELETE FROM subscriptions WHERE device = ? AND channel = ?", (device, channel))
+
+    def wake_flag(self, device, channel):
+        """Whether the device subscribes to the channel here with "wake me for a post I could not be given live"."""
+        return bool(self._one("SELECT wake FROM subscriptions WHERE device = ? AND channel = ?", (device, channel)))
 
     def channels_of(self, device):
         """The device's channels here, each with its wake flag: list 1 of the hello's answer."""
@@ -271,6 +301,34 @@ class Store:
         return [(distro, announce, bool(ratchet)) for distro, announce, ratchet in
                 self.db.execute("SELECT distro, announce, ratchet FROM announces ORDER BY distro")]
 
+    # ---- Relays (section 6.2) -------------------------------------------------
+    # A relay is known by its wake address and its bridge. `bridge` is None for
+    # one that goes straight to the wake address.
+
+    def relay(self, device, address, alias, bridge):
+        """Keep a relay for the device. Returns False when the device has as many as it may
+        (section 10) and this is none of them."""
+        if self._one("SELECT 1 FROM relays WHERE device = ? AND address = ? AND bridge = ?", (device, address, bridge or b"")):
+            return True
+        if (self._one("SELECT relays FROM devices WHERE address = ?", (device,)) or 0) >= RELAYS:
+            return False
+        self.db.execute("INSERT INTO relays (device, address, alias, bridge) "
+                        "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM devices WHERE address = ?)",
+                        (device, address, alias, bridge or b"", device))
+        return True
+
+    def unrelay(self, device, address, bridge):
+        self.db.execute("DELETE FROM relays WHERE device = ? AND address = ? AND bridge = ?", (device, address, bridge or b""))
+
+    def relays(self, device):
+        """The device's relays, each as (wake address, the alias's public key, bridge)."""
+        return [(address, alias, bridge or None) for address, alias, bridge in self.db.execute(
+            "SELECT address, alias, bridge FROM relays WHERE device = ? ORDER BY address, bridge", (device,))]
+
+    def relays_of(self, device):
+        """The device's relays, each as [wake address, bridge]: list 3 of the hello's answer."""
+        return [[address, bridge] for address, _, bridge in self.relays(device)]
+
     # ---- The store (sections 4.2, 5.3, 5.5 and 10) ---------------------------
 
     def holds(self, item):
@@ -294,13 +352,14 @@ class Store:
         self.db.execute(f"DELETE FROM items WHERE {which}", args)
 
     # ---- The queue (sections 3.4, 3.5 and 10) -------------------------------
-    # An entry is told to its caller as (device, kind, hash, item).
+    # An entry is told to its caller as (device, kind, hash, digest): all that
+    # decides whether the device is woken for it, and all its wake says.
 
-    def enqueue(self, device, kind, hash, item, now, live=None):
+    def enqueue(self, device, kind, hash, item, digest, now, live=None):
         """Note an item for a device: queued, or with `live` the link a push of it is about to go out on.
-        Returns the entry's number."""
-        seq = self.db.execute("INSERT INTO queue (device, kind, hash, item, arrived, live) VALUES (?, ?, ?, ?, ?, ?)",
-                              (device, kind, hash, item, now, live)).lastrowid
+        `digest` is the hash a wake names the item by. Returns the entry's number."""
+        seq = self.db.execute("INSERT INTO queue (device, kind, hash, item, digest, arrived, live) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                              (device, kind, hash, item, digest, now, live)).lastrowid
         if live is None:
             self._keep_within_limits(device)
         return seq
@@ -313,7 +372,7 @@ class Store:
     def unconfirmed(self, seq):
         """The push was not confirmed: the entry joins the queue (section 3.4).
         Returns the entry, or None when it was settled before."""
-        entry = self.db.execute("SELECT device, kind, hash, item FROM queue WHERE seq = ? AND live IS NOT NULL", (seq,)).fetchone()
+        entry = self.db.execute("SELECT device, kind, hash, digest FROM queue WHERE seq = ? AND live IS NOT NULL", (seq,)).fetchone()
         if entry:
             self.db.execute("UPDATE queue SET live = NULL WHERE seq = ?", (seq,))
             self._keep_within_limits(entry[0])
@@ -323,7 +382,7 @@ class Store:
         """A link is no longer a device's link: no push on it will be confirmed and no page on it proven.
         Returns the entries that joined the queue by it."""
         self.db.execute("UPDATE queue SET page = NULL WHERE page = ?", (link,))
-        entries = self.db.execute("SELECT device, kind, hash, item FROM queue WHERE live = ? ORDER BY seq", (link,)).fetchall()
+        entries = self.db.execute("SELECT device, kind, hash, digest FROM queue WHERE live = ? ORDER BY seq", (link,)).fetchall()
         self.db.execute("UPDATE queue SET live = NULL WHERE live = ?", (link,))
         for device in {entry[0] for entry in entries}:
             self._keep_within_limits(device)
@@ -336,7 +395,7 @@ class Store:
         while self._one(f"SELECT COUNT(*) FROM queue WHERE device = ? AND {WAITING}", (device,)) > limit:
             self._drop_oldest_of(device)
         # When the whole queue is full, the oldest entry of the device that holds the most is dropped.
-        while self._one(f"SELECT COUNT(*) FROM queue WHERE {WAITING}") > QUEUE_LIMIT:
+        while self.waiting_in_all() > QUEUE_LIMIT:
             self._drop_oldest_of(self._one(
                 f"SELECT device FROM queue WHERE {WAITING} GROUP BY device ORDER BY COUNT(*) DESC, MIN(seq) LIMIT 1"))
 
@@ -348,6 +407,14 @@ class Store:
         The hash is a channel's, or a Distro Address."""
         return [[hash, count] for hash, count in self.db.execute(
             f"SELECT hash, COUNT(*) FROM queue WHERE device = ? AND {WAITING} GROUP BY hash ORDER BY MIN(seq)", (device,))]
+
+    def waiting_of_distro(self, device, distro):
+        """How many messages of the Distro wait for the device."""
+        return self._one(f"SELECT COUNT(*) FROM queue WHERE device = ? AND hash = ? AND kind != {POST} AND {WAITING}", (device, distro))
+
+    def waiting_in_all(self):
+        """How many entries the whole queue holds: what QUEUE_LIMIT limits."""
+        return self._one(f"SELECT COUNT(*) FROM queue WHERE {WAITING}")
 
     def take_page(self, device, channel, link, most_items, most_bytes):
         """The next page of what is queued for the device, oldest first (section 3.5): its posts of

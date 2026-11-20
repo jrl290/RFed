@@ -73,7 +73,7 @@ class Propagation:
         self.store = store
         self.intake = threading.Lock()      # held while LXMF's list of stored messages is changed or read from here
         # Section 5.3: distros.py puts its `catch` here. Until then no address is a Distro Address.
-        self.catch = lambda message, stamp: None
+        self.catch = lambda message, stamp, hash: None
         # LXMF keeps everything of its own under `folder`/lxmf. Its settings
         # are those of the node's `[propagation]` section, each under the name
         # lxmd reads it by; one that is left out is left to LXMF (settings.py).
@@ -191,7 +191,11 @@ class Propagation:
 
         Returns what LXMF's own method returns: whether the message was new.
         """
-        taken = self.catch(message, stamp)                  # 1
+        # LXMF's transient id of the message: the hash of it without its stamp. RFed
+        # takes it once, here. A Distro message's id is made from it (section 5.3),
+        # and a wake names the message by it (section 6.3).
+        hash = RNS.Identity.full_hash(message)
+        taken = self.catch(message, stamp, hash)            # 1
         if taken is not None:
             return taken
         # One message can come in on two links at once. The lock lets LXMF
@@ -201,19 +205,18 @@ class Propagation:
             new = keep()                                    # 2
         if new is True:
             try:
-                self._stored(message)
+                self._stored(message, hash)
             except Exception:
                 # LXMF holds the message, and the device fetches it there. Only the push or the wake is lost.
                 RNS.log(f"A message LXMF stored could not be pushed or woken for:\n{traceback.format_exc()}", RNS.LOG_ERROR)
         return new
 
-    def _stored(self, message):
-        """LXMF has stored a message it did not hold before (cases 2 and 3)."""
+    def _stored(self, message, hash):
+        """LXMF has stored a message it did not hold before (cases 2 and 3). `hash` is its transient id."""
         device = message[:16]                               # an LXMF message starts with its destination
-        transient_id = RNS.Identity.full_hash(message)      # LXMF's id of it: the hash a wake names (section 6.3)
         with self.store as store:
             store.expire(time.time(), self.links.holds_link)
             # Any other destination is no device of this node: nobody to push to, and no relay to wake.
-            push = self.links.hand_lxmf(store, device, transient_id) if store.knows(device) else None
+            push = self.links.hand_lxmf(store, device, hash) if store.knows(device) else None
         if push is not None:
             self.links.push([push], "/lxmf/delivery", message)

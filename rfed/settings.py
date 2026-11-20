@@ -19,6 +19,7 @@ old-version node:
     deferred_queue_limit = 256
     deferred_pull_batch_limit = 25
     allow_subscription = yes
+    allow_notify_registration = yes
 
 Every setting may be left out; the values above are the defaults. A name the
 standard does not have stops the node at its start, so that a misspelt
@@ -39,6 +40,7 @@ DAY = 24 * 3600.0
 # ---- Section 10, "Expiry" ---------------------------------------------------
 SUBSCRIPTION_LIFE = 30 * DAY    # a channel subscription, after the device's last hello at the node
 REGISTRATION_LIFE = 365 * DAY   # a Distro registration, after the device's last hello at the node
+RELAY_LIFE = 365 * DAY          # a relay, after the device's last hello at the node
 STORED_ITEM_LIFE = 30 * DAY     # a stored post or Distro message
 QUEUE_ENTRY_LIFE = 7 * DAY
 
@@ -46,6 +48,11 @@ QUEUE_ENTRY_LIFE = 7 * DAY
 QUEUE_LIMIT = 4096              # entries in the whole queue, all devices together
 PAGE_BYTES = 1_048_511          # a pull page: one Resource segment, less 64 bytes for what goes around the items
 POST_BYTES = 1_000_000          # the largest post
+RELAYS = 4                      # relays for one device
+# Distro Sync wakes a device only at 64 messages of the Distro waiting for it,
+# or with the whole queue three-quarters full (section 5.5).
+SYNC_WAKE_WAITING = 64
+SYNC_WAKE_QUEUE = QUEUE_LIMIT * 3 // 4
 
 # ---- Section 2 --------------------------------------------------------------
 VERSION = 3                     # the version a node of this standard announces
@@ -63,7 +70,7 @@ class Tier:
     deferred_queue_limit: int = 256      # its queue
     deferred_pull_batch_limit: int = 25  # the items in one of its pull pages
     allow_subscription: bool = True      # whether it may subscribe to channels
-    allow_notify_registration: bool = True   # section 6.2 (stage 3): whether it may register relays
+    allow_notify_registration: bool = True   # whether it may register relays
 
 
 @dataclass
@@ -197,6 +204,7 @@ READ = {
     ("policy.default", "deferred_queue_limit"): at_least_one,
     ("policy.default", "deferred_pull_batch_limit"): at_least_one,
     ("policy.default", "allow_subscription"): yes_no,
+    ("policy.default", "allow_notify_registration"): yes_no,
     **{("propagation", key): how for key, (_, how) in LXMF_SETTINGS.items()},
 }
 
@@ -209,7 +217,6 @@ OF_A_LATER_STAGE = {
     ("peering", "static_peers"): "section 9, stage 5",
     ("peering", "from_static_only"): "section 9, stage 5",
     ("vip", "subscribers"): "section 10, stage 4",
-    ("policy.default", "allow_notify_registration"): "section 6.2, stage 3",
     **{("policy.vip", key): "section 10, stage 4" for key in (
         "stamp_cost", "stamp_flexibility", "deferred_queue_limit", "deferred_pull_batch_limit",
         "allow_subscription", "allow_notify_registration")},

@@ -8,11 +8,13 @@ under that hash and hands them to the devices subscribed to it.
     4.3  Channel Fanout
     4.4  /channel/pull
 
-`post_id` is the one place where a post's id is made, and `stamp_value` and
-`stamp_passes` the one place where its stamp is weighed. Node peer sync
-(section 9.3, stage 5) makes the same id and checks the same stamp again with
-them, at the default tier's cost. What the node stores for a post is the
-`items` table of store.py.
+A post is hashed once, when it arrives (`post_hash`). Its stamp is weighed
+against that hash, its id is the hash's first 16 bytes, and a wake names the
+post by the whole of it (section 6.3). `post_id` is the one place where a
+post's id is made, and `stamp_value` and `stamp_passes` the one place where
+its stamp is weighed. Node peer sync (section 9.3, stage 5) makes the same id
+and checks the same stamp again with them, at the default tier's cost. What
+the node stores for a post is the `items` table of store.py.
 """
 
 import time
@@ -28,12 +30,17 @@ STAMP_BYTES = 32        # an LXMF stamp
 STAMP_ROUNDS = 16       # expand_rounds of a post's workblock
 
 
-def post_id(channel, post):
+def post_hash(channel, post):
+    """SHA-256(channel | post): what a post's stamp, its id and its wake are all made from."""
+    return RNS.Identity.full_hash(channel + post)
+
+
+def post_id(hash):
     """A post's id: the first 16 bytes of SHA-256(channel | post), so it is the same at every node."""
-    return RNS.Identity.full_hash(channel + post)[:16]
+    return hash[:16]
 
 
-def stamp_value(channel, post, stamp):
+def stamp_value(hash, stamp):
     """What a post's stamp is worth, weighed with LXMF's own stamper; 0 when there is none.
 
         material  = channel (16 bytes) followed by post
@@ -43,16 +50,16 @@ def stamp_value(channel, post, stamp):
     if stamp is None:
         return 0
     # UNDOCUMENTED, in that LXMF describes no stamper calls at all. The standard names these two.
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(channel + post), expand_rounds=STAMP_ROUNDS)
+    workblock = LXStamper.stamp_workblock(hash, expand_rounds=STAMP_ROUNDS)
     return LXStamper.stamp_value(workblock, stamp)
 
 
-def stamp_passes(channel, post, stamp, tier):
+def stamp_passes(hash, stamp, tier):
     """valid when  value >= cost - flexibility,  the cost and the flexibility being those of `tier`.
 
     A missing stamp is worth 0, so it passes only where the tier asks no more.
     """
-    return stamp_value(channel, post, stamp) >= tier.stamp_cost - tier.stamp_flexibility
+    return stamp_value(hash, stamp) >= tier.stamp_cost - tier.stamp_flexibility
 
 
 class Channels:
@@ -101,9 +108,10 @@ class Channels:
         channel, post, stamp = data
         if len(post) > POST_BYTES:
             return refuse("too_large")
-        if not stamp_passes(channel, post, stamp, self.settings.tier(caller.device)):
+        hash = post_hash(channel, post)
+        if not stamp_passes(hash, stamp, self.settings.tier(caller.device)):
             return refuse("stamp_invalid")
-        item, now = post_id(channel, post), time.time()
+        item, now = post_id(hash), time.time()
         with self.store as store:
             store.expire(now, self.links.holds_link)
             if store.is_distro(channel):
@@ -115,13 +123,13 @@ class Channels:
             except Full as full:
                 RNS.log(f"A post was refused: {full}", RNS.LOG_WARNING)
                 return refuse("failed")
-            pushes = self.fanout(store, channel, item, now)
+            pushes = self.fanout(store, channel, item, hash, now)
         self.links.push(pushes, "/channel/delivery", [channel, post])
         return OK
 
     # ---- 4.3 Channel Fanout --------------------------------------------------
 
-    def fanout(self, store, channel, item, now):
+    def fanout(self, store, channel, item, hash, now):
         """For each device subscribed to the channel at this node, the poster's own device included:
 
             if the device holds its link here:
@@ -132,13 +140,13 @@ class Channels:
 
         Call it inside the transaction that stored the post: then a post that
         is stored is also noted for each of its subscribers, whatever happens
-        to the node next. Returns the pushes to send with `Links.push`. A post
-        that arrives from another node is fanned out the same way (section
-        9.3, stage 5).
+        to the node next. `hash` is the post's `post_hash`. Returns the pushes
+        to send with `Links.push`. A post that arrives from another node is
+        fanned out the same way (section 9.3, stage 5).
         """
         pushes = []
         for device in store.subscribers(channel):
-            push = self.links.hand(store, device, POST, channel, item, now)
+            push = self.links.hand(store, device, POST, channel, item, hash, now)
             if push is not None:
                 pushes.append(push)
         return pushes
