@@ -1,10 +1,10 @@
-# RFed node in Python (new version, stages 1 to 4)
+# RFed node in Python (new version)
 
 The node of the RFed standard (`RFed-spec-next/RFed.md`), written in Python on
 stock Reticulum (`RNS`) and LXMF. It imports both as they are published and
 changes or copies nothing of either.
 
-This is stages 1 to 4 of five:
+It was built in five stages, and all five are here:
 
 - **Stage 1:** the node's address and announce (section 2), the link and its
   hello (section 3), channels (section 4).
@@ -17,14 +17,20 @@ This is stages 1 to 4 of five:
   everything and queues, pushes and wakes nothing; the hello that makes it
   active queues what arrived in the last `since` seconds. A VIP device has
   its own cost, queue and allowances.
+- **Stage 5:** node peer sync (section 9) and old-version nodes (section 11).
+  A node runs a round with each of its peers every 10 seconds: it asks what
+  the peer stores, and fetches what its own devices are here for and it does
+  not hold. Its peers are the nodes its settings list and the nodes whose
+  announce it has heard. For old-version nodes it also holds the address
+  `rfed.node`, answers their two sync requests there, and syncs with the
+  ones its settings list.
 
-All four come with the limits, lifetimes and settings of section 10. Node
-peer sync with old-version nodes (sections 9 and 11) is the stage still to
-come. Until it is built a node holds only what was handed to it, so a backup
-node has other nodes' posts and Distro messages only then.
-A push bridge (section 6.4) is another program and is not here: a node only
-sends it packets. `REPORT.md` says what is built, what the later stages plug
-into, and where the standard had to be read one way.
+All five come with the limits, lifetimes and settings of section 10. That is
+everything the standard asks of a node. A push bridge (section 6.4) is
+another program and is not here: a node only sends it packets. The apps are
+not here either. `REPORT.md` says what is built, how it was checked, what is
+left for a bridge and for the apps, and where the standard had to be read
+one way.
 
 Our code here is MIT licensed (`LICENSE`). Reticulum and LXMF keep their own
 licenses. The code was written with AI assistance.
@@ -43,6 +49,8 @@ Each part of the standard is in one place, and each rule names its section.
 | `rfed/distros.py` | Section 5: registering, the Distro's announce, catching a message and the Distro Fanout, pulling, Distro Sync |
 | `rfed/wakes.py` | Section 6: the alias and the relays, when a node wakes a device, and the wake |
 | `rfed/propagation.py` | Section 8: the LXMF propagation node, its two requests on the device's link, and what RFed does when LXMF takes in a message |
+| `rfed/peers.py` | Section 9: the peers, the rounds and their waits, the two requests and their limits, and taking items in |
+| `rfed/old.py` | Section 11: the address `rfed.node`, the two old requests in both directions, and the ids old-version nodes give |
 | `rfed/__main__.py` | The program: `python -m rfed` |
 
 ## Running a node
@@ -67,6 +75,12 @@ left out; these are the defaults:
 
     [storage]
     limit_mb = 2000
+    channel_transfer_limit_mb = 100
+    channel_sync_limit_mb = 1000
+
+    [peering]
+    static_peers =
+    from_static_only = no
 
     [policy.default]
     stamp_cost = 16
@@ -93,6 +107,17 @@ VIP tier's own default above, whatever `[policy.default]` says. With
 `backup = no` the node announces that it takes no backup registrations and
 refuses a silent hello.
 
+`[peering] static_peers` lists the node's peers, each as an address of 32 hex
+digits, with commas between them: the `rfed.link` address of a node of this
+standard, or the `rfed.node` address of an old-version node. The node finds
+out which it is from the identity behind the address. A node of this
+standard is listed by its link address: listed by its `rfed.node` address it
+is synced with as an old-version node, and every stamp is lost on the way.
+With `from_static_only = yes` only the listed nodes are peers; without it,
+every node of this standard whose announce is heard is one too. One answer
+to a peer carries up to `channel_transfer_limit_mb`, and all answers of an
+hour together `channel_sync_limit_mb` (megabytes of 1,000,000 bytes).
+
 LXMF's own settings stay LXMF's. They go in a section `[propagation]`, each
 under the name LXMF's own daemon (`lxmd`) reads it by, and one that is left
 out is left to LXMF:
@@ -112,25 +137,30 @@ out is left to LXMF:
     message_storage_limit = 500                     # megabytes
 
 A name the standard does not have stops the node at its start, and so does a
-value that cannot be read. The settings of node peer sync (`[storage]
-channel_transfer_limit_mb` and `channel_sync_limit_mb`, `[peering]
-static_peers` and `from_static_only`) are taken, and the node says at its
-start that it does not act on them yet.
+value that cannot be read. The `static_peers` and `from_static_only` under
+`[propagation]` are LXMF's own, for its own sync; the two under `[peering]`
+are RFed's.
 
 ## The checks
 
 `tests/` holds a scripted device on stock RNS and stock LXMF (`device.py`) and
 the checks that drive the running program through every rule of sections 2
-to 8 and section 10 (`run.py`). Each check names the section it proves. Four more
+to 11 (`run.py`). Each check names the section it proves. Four more
 programs stand around the node as strangers would, with nothing of RFed's code
 in them: a third Reticulum instance with a stock LXMF client (`outsider.py`),
 a stock LXMF propagation node (`peer.py`), a stand-in for a push bridge that
 speaks section 6.4 and sends nothing to Apple or Google (`bridge.py`), and the
-stock RNS behaviour the node leans on, tried by itself (`stock.py`).
+stock RNS behaviour the node leans on, tried by itself (`stock.py`). For node
+peer sync the scripted device's file also holds a scripted peer, and the
+nodes of a run are joined to each other. For section 11 one run starts the
+real old-version node, the program RFed-rust builds, with its own data folder
+under the run's folder and interfaces on 127.0.0.1 alone; where it is not
+built, that run's first check fails and the rest of the run is left out.
 
-    python tests/run.py          # every check, about four minutes
+    python tests/run.py          # every check, about twelve minutes
     python tests/run.py --only main small
     python tests/stock.py        # the stock RNS behaviour the node leans on
+    python tests/measure.py      # not a check: what a round of node peer sync costs at 1,000 to 100,000 stored items
 
 All of them start Reticulum instances that reach only 127.0.0.1, and stop
 every one of them when they end. In this workspace they are run on the M5,
