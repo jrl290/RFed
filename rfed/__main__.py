@@ -8,6 +8,7 @@ import sys
 from . import __version__
 from .node import Node
 from .settings import SettingsError
+from .store import StoreError
 
 
 def main():
@@ -23,7 +24,7 @@ def main():
 
     try:
         node = Node(os.path.expanduser(args.config), args.rnsconfig, verbosity=args.verbose - args.quiet)
-    except SettingsError as error:
+    except (SettingsError, StoreError) as error:
         sys.exit(f"rfed: {error}")
 
     # Reticulum set its own handlers when it started; these replace them, so

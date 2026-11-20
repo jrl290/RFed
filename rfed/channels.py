@@ -22,7 +22,7 @@ from LXMF import LXStamper
 
 from .link import OK, is_hash, refuse
 from .settings import POST_BYTES
-from .store import Full
+from .store import POST, Full
 
 STAMP_BYTES = 32        # an LXMF stamp
 STAMP_ROUNDS = 16       # expand_rounds of a post's workblock
@@ -111,7 +111,7 @@ class Channels:
             if store.holds(item):
                 return OK       # a post the node already holds is answered [true] and is not fanned out again
             try:
-                store.put(item, channel, post, stamp, now)
+                store.put(item, POST, channel, post, stamp, now)
             except Full as full:
                 RNS.log(f"A post was refused: {full}", RNS.LOG_WARNING)
                 return refuse("failed")
@@ -128,7 +128,7 @@ class Channels:
                 push /channel/delivery; done when it answers [true]
             otherwise, or when the push is not confirmed:
                 queue the post for the device under the channel
-                if its subscription has the wake flag: wake it      (section 6, stage 3: Links.queued)
+                if its subscription has the wake flag: wake it      (section 6: Links.queued)
 
         Call it inside the transaction that stored the post: then a post that
         is stored is also noted for each of its subscribers, whatever happens
@@ -138,7 +138,7 @@ class Channels:
         """
         pushes = []
         for device in store.subscribers(channel):
-            push = self.links.hand(store, device, channel, item, now)
+            push = self.links.hand(store, device, POST, channel, item, now)
             if push is not None:
                 pushes.append(push)
         return pushes

@@ -2,11 +2,13 @@
 
 Read the modules in this order:
 
-    settings.py   section 10: the settings, the tiers, the fixed limits and lifetimes
-    store.py      what a node keeps, and every statement that touches it
-    node.py       section 2: the node, its address and its announce
-    link.py       section 3: the link, the hello, requests, live delivery, pulling, forget me
-    channels.py   section 4: channels
+    settings.py     section 10: the settings, the tiers, the fixed limits and lifetimes
+    store.py        what a node keeps, and every statement that touches it
+    node.py         section 2: the node, its addresses and its announce
+    link.py         section 3: the link, the hello, requests, live delivery, pulling, forget me
+    channels.py     section 4: channels
+    propagation.py  section 8: the LXMF propagation node, and what RFed does with what it takes in
+    distros.py      section 5: Distros
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

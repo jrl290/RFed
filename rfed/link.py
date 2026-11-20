@@ -11,10 +11,11 @@ is connected, travels on one Reticulum link from the device to the node's
     3.5  a pulled page, and what proves it
     3.6  forget me
 
-The parts of the standard that ride on the link (channels now; Distros, wakes
-and LXMF propagation later) register their requests with `Links.serve`, hand
-over what arrives with `Links.hand` and `Links.push`, and answer a pull with
-`Links.page`.
+The parts of the standard that ride on the link (channels, Distros and LXMF
+propagation now; wakes later) register their requests with `Links.serve`,
+hand over what arrives with `Links.hand` and `Links.push`, and answer a pull
+with `Links.page`. Whatever is not given live reaches `Links.queued`, the one
+place where a device is woken.
 
 Calls into RNS that its documentation does not describe are marked
 UNDOCUMENTED, each with the reason there is no documented way.
@@ -29,6 +30,7 @@ import RNS
 from RNS.vendor import umsgpack
 
 from .settings import PAGE_BYTES
+from .store import LXMF_MESSAGE, MESSAGE, POST, SYNC
 
 OK = [True]
 
@@ -40,6 +42,9 @@ DEVICE_REQUESTS = (
     "/notify/register", "/notify/unregister",
     "/propagation/upload", "/propagation/get",
 )
+
+# What the log calls each kind of item.
+WHAT = {POST: "a post", MESSAGE: "a Distro message", SYNC: "a Distro Sync message", LXMF_MESSAGE: "an LXMF message"}
 
 
 def refuse(reason):
@@ -70,28 +75,61 @@ class Held:
         self.id = link_id(link)
         self.device = None          # the caller's Device Address, once Reticulum has proven who the caller is
         self.hello = False          # whether a hello has been answered true on this link
+        self.passing = set()        # the LXMF messages in flight on it as pushes (`Passing`); changes inside `with store`
+
+
+class Passing:
+    """An LXMF message on its way to a device as a push (section 8, case 2).
+
+    A post or a Distro message in flight has its queue entry (`Links.hand`).
+    An LXMF message has none, since it waits in LXMF's store and not in the
+    queue, so what is in flight is noted here, on the link it travels on.
+    """
+
+    def __init__(self, device, item):
+        self.entry = (device, LXMF_MESSAGE, device, item)
 
 
 @dataclass
 class Caller:
     """Who sent a request, as the link tells it. No payload names the caller (section 3.1)."""
     held: Held
-    device: bytes
+    device: bytes       # the caller's Device Address
+    identity: object    # the identity Reticulum has proven on the link: an RNS.Identity
     request: bytes      # the request's id, which a pulled page is answered under
+    at: float           # when Reticulum took the request in
 
 
 class Links:
-    def __init__(self, destination, store, settings):
-        self.destination = destination
+    def __init__(self, store, settings):
         self.store = store
         self.settings = settings
         # These two change only inside `with self.store`.
         self.links = {}         # link id -> Held: every link open to this node
         self.of_device = {}     # Device Address -> Held: the device's link at this node (section 3.2, step 2)
-        self.served = set()     # the request paths that have a handler; filled at the node's start
-        destination.set_link_established_callback(self._opened)
+        self.served = {}        # request path -> what answers it; filled at the node's start, by `serve`
+        # Section 8: how many messages LXMF holds for a caller, or None when LXMF
+        # cannot say. propagation.py puts LXMF's own count here.
+        self.lxmf_holds = lambda identity: 0
         self.serve("/hello", self._hello, before_hello=True)
         self.serve("/forget", self._forget, before_hello=True)
+
+    def open(self, destination):
+        """Take links on the node's address, and answer the requests that come on them.
+
+        Call it when every part of the node has registered its requests and
+        is ready to act on them: from here on devices are answered. A request
+        of the standard that no part of this build serves yet (section 6:
+        stage 3) is still a device request: it meets the two refusals of
+        section 3.1 like any other, and is then refused with `failed`. It is
+        never left without an answer.
+        """
+        for path in DEVICE_REQUESTS:
+            if path not in self.served:
+                self.serve(path, lambda caller, data: refuse("failed"))
+        destination.set_link_established_callback(self._opened)
+        for path, respond in self.served.items():
+            destination.register_request_handler(path, respond, allow=RNS.Destination.ALLOW_ALL)
 
     # ---- 3.1 Opening it ------------------------------------------------------
 
@@ -116,9 +154,15 @@ class Links:
     def _gone(self, store, held):
         """A link stops being a device's link: what was in flight on it was not delivered."""
         held.hello = False
-        for entry in store.link_gone(held.id):
+        entries = store.link_gone(held.id) + [passing.entry for passing in held.passing]
+        held.passing.clear()
+        for entry in entries:
             self.queued(store, *entry)
-            RNS.log(f"A push to {RNS.prettyhexrep(entry[0])} was not confirmed (its link is gone); the item is queued", RNS.LOG_VERBOSE)
+            RNS.log(f"A push to {RNS.prettyhexrep(entry[0])} was not confirmed (its link is gone); {self._waits(entry)}", RNS.LOG_VERBOSE)
+
+    @staticmethod
+    def _waits(entry):
+        return "the message waits in LXMF's store" if entry[1] == LXMF_MESSAGE else "the item is queued"
 
     def holds_link(self, device):
         return device in self.of_device
@@ -133,7 +177,7 @@ class Links:
     # ---- 3.3 Requests --------------------------------------------------------
 
     def serve(self, path, handler, before_hello=False):
-        """Answer the device request `path` with handler(caller, data).
+        """Answer the device request `path` with handler(caller, data), once the link is open (`open`).
 
         The handler returns the answer, or None when it has sent the answer
         itself (a page, section 3.5). Before it is called the caller is
@@ -155,26 +199,13 @@ class Links:
                     held.device = RNS.Destination.hash(remote_identity, "lxmf", "delivery")
                 if not (held.hello or before_hello):
                     return refuse("no_hello")
-                return handler(Caller(held, held.device, request_id), data)
+                return handler(Caller(held, held.device, remote_identity, request_id, requested_at), data)
             except Exception:
                 # Never silent: the caller is told, and the log says why.
                 RNS.log(f"{path} failed:\n{traceback.format_exc()}", RNS.LOG_ERROR)
                 return refuse("failed")
 
-        self.served.add(path)
-        self.destination.register_request_handler(path, respond, allow=RNS.Destination.ALLOW_ALL)
-
-    def refuse_the_rest(self):
-        """Call it when every part of the node has registered its requests.
-
-        A request of the standard that no part of this build serves yet
-        (sections 5, 6 and 8: stages 2 and 3) is still a device request: it
-        meets the two refusals of section 3.1 like any other, and is then
-        refused with `failed`. It is never left without an answer.
-        """
-        for path in DEVICE_REQUESTS:
-            if path not in self.served:
-                self.serve(path, lambda caller, data: refuse("failed"))
+        self.served[path] = respond
 
     # ---- 3.2 The hello -------------------------------------------------------
 
@@ -183,6 +214,13 @@ class Links:
                 and (data[1] is None or is_count(data[1]))):
             return refuse("invalid")
         active, since = data
+        # Position 5 of the answer is LXMF's to say. It is asked before the
+        # node's lock is taken, and a hello that cannot be answered truly is
+        # refused before it has changed anything.
+        held_by_lxmf = self.lxmf_holds(caller.identity)
+        if held_by_lxmf is None:
+            RNS.log(f"A hello of {RNS.prettyhexrep(caller.device)} was refused: LXMF could not say what it holds for the device", RNS.LOG_ERROR)
+            return refuse("failed")
         now = time.time()
         with self.store as store:
             store.expire(now, self.holds_link)
@@ -209,10 +247,10 @@ class Links:
             # 5: the answer. No delivery starts: the device pulls what list 4 names.
             answer = [True,
                       store.channels_of(caller.device),    # 1  its channels here, each with its wake flag
-                      [],                                  # 2  section 5 (stage 2): its Distro Addresses here
+                      store.distros_of(caller.device),     # 2  its Distro Addresses here, each with "the node holds this Distro's announce"
                       [],                                  # 3  section 6.2 (stage 3): its relays
-                      store.waiting(caller.device),        # 4  waiting: a channel hash, and how many items are queued
-                      0,                                   # 5  section 8 (stage 2): LXMF messages held for its Device Address
+                      store.waiting(caller.device),        # 4  waiting: a channel hash or Distro Address, and how many items are queued
+                      held_by_lxmf,                        # 5  LXMF messages held for its Device Address
                       None]                                # 6  section 10 (stage 4): a VIP's own stamp cost of a post
         if earlier is not None:
             earlier.link.teardown()
@@ -220,8 +258,8 @@ class Links:
 
     # ---- 3.4 Live delivery and its proof --------------------------------------
 
-    def hand(self, store, device, hash, item, now):
-        """Something has arrived for a device registered here.
+    def hand(self, store, device, kind, hash, item, now):
+        """A post or a Distro message has arrived for a device registered here.
 
         Call it inside the transaction that stored the item. A device that
         holds its link gets a push: the return value is that push, to be sent
@@ -231,41 +269,76 @@ class Links:
         # Section 7.2 (stage 4): for a device whose registration is silent, nothing is queued or sent.
         held = self.of_device.get(device)
         if held is None:
-            store.enqueue(device, hash, item, now)
-            self.queued(store, device, hash, item)
+            store.enqueue(device, kind, hash, item, now)
+            self.queued(store, device, kind, hash, item)
             return None
         # The entry is written before the push leaves and names the link it
         # goes out on. So an item in flight is never only in memory: if the
         # node stops now, it is found queued at the next start.
-        return held, store.enqueue(device, hash, item, now, live=held.id)
+        return held, store.enqueue(device, kind, hash, item, now, live=held.id)
 
-    def queued(self, store, device, hash, item):
-        """An item has joined a device's queue: the device holds no link here, or did not confirm the push."""
-        # Section 6.1 (stage 3): this is the one place where the node wakes
-        # the device, by the rule of what was queued. For a post: only if the
-        # subscription (device, hash) has the wake flag. It is called inside
-        # the store's transaction, so the wake is noted here and leaves once
-        # the transaction is done, as a push does.
+    def hand_lxmf(self, store, device, item):
+        """LXMF has stored a message for the Device Address of a device registered here (section 8).
+
+        The message is never queued: it stays in LXMF's store, where the
+        device fetches it. A device that holds its link gets a push besides
+        (case 2): the return value is that push, to be sent with `push`. For
+        any other device the return value is None, and the device is woken
+        (case 3).
+        """
+        # Section 7.2 (stage 4): for a device whose registration is silent, nothing is sent.
+        held = self.of_device.get(device)
+        if held is None:
+            self.queued(store, device, LXMF_MESSAGE, device, item)
+            return None
+        passing = Passing(device, item)
+        held.passing.add(passing)
+        return held, passing
+
+    def queued(self, store, device, kind, hash, item):
+        """Something for a device was not given live: the device holds no link here, or did not confirm the push.
+
+        Every "wake it" of the standard comes here and nowhere else, with what
+        the table of section 6.1 decides by:
+
+            POST          a post, queued under the channel `hash`:
+                          wake only if the subscription (device, hash) has the wake flag
+            MESSAGE       a message for the Distro `hash`, queued: wake
+            SYNC          a Distro Sync message of the Distro `hash`, queued:
+                          wake only if the device now has 64 or more messages of this Distro
+                          waiting, or the queue holds three-quarters or more of QUEUE_LIMIT
+            LXMF_MESSAGE  an LXMF message for the Device Address (`hash` is that address again).
+                          It is not queued: LXMF's store holds it. Wake
+
+        `item` is the item's id in the store, or for an LXMF message LXMF's
+        transient id. It is called inside the store's transaction, so the wake
+        is noted here and leaves once the transaction is done, as a push does.
+        """
+        # Section 6 (stage 3): no wake is sent yet. Until then the log says what came here.
+        RNS.log(f"Not given live to {RNS.prettyhexrep(device)}: {WHAT[kind]} under {RNS.prettyhexrep(hash)}", RNS.LOG_VERBOSE)
 
     def push(self, pushes, path, data):
-        """Send the pushes that `hand` returned, each as the request `path` on the device's link."""
+        """Send the pushes that `hand` and `hand_lxmf` returned, each as the request `path` on the device's link."""
         if pushes:
             threading.Thread(target=self._push, args=(pushes, path, data), daemon=True).start()
 
     def _push(self, pushes, path, data):
-        for held, seq in pushes:
+        # `ticket` is what the push is known by until it is settled: the number
+        # of its queue entry, or its `Passing`.
+        for held, ticket in pushes:
             watch = Moving(self, held, "a push")
+            unconfirmed = lambda why, held=held, ticket=ticket: self._unconfirmed(held, ticket, why)
             try:
                 # No timeout is given: Reticulum's own request timeout decides (section 3.4).
                 receipt = held.link.request(
                     path, data,
-                    response_callback=lambda receipt, seq=seq, watch=watch: self._answered(seq, receipt, watch),
-                    failed_callback=lambda receipt, seq=seq: self._unconfirmed(seq, "the request failed"))
+                    response_callback=lambda receipt, held=held, ticket=ticket, watch=watch: self._answered(held, ticket, receipt, watch),
+                    failed_callback=lambda receipt, unconfirmed=unconfirmed: unconfirmed("the request failed"))
             except Exception:
                 RNS.log(f"A push could not be sent:\n{traceback.format_exc()}", RNS.LOG_ERROR)
                 receipt = False
             if receipt is False:
-                self._unconfirmed(seq, "the request could not leave")
+                unconfirmed("the request could not leave")
             elif receipt.packet_receipt is not None:
                 # UNDOCUMENTED attribute `RequestReceipt.packet_receipt`. RNS 1.5.2 never
                 # calls `failed_callback` for a request that left in one packet and is
@@ -275,7 +348,7 @@ class Links:
                 # callback is documented. That is the one event that says "no answer
                 # within Reticulum's own request timeout".
                 receipt.packet_receipt.set_timeout_callback(
-                    lambda packet_receipt, seq=seq: self._unconfirmed(seq, "no answer within Reticulum's request timeout"))
+                    lambda packet_receipt, unconfirmed=unconfirmed: unconfirmed("no answer within Reticulum's request timeout"))
             else:
                 # The push was too large for a packet and travels as a Resource.
                 # UNDOCUMENTED attribute `RequestReceipt.resource` and method
@@ -283,29 +356,37 @@ class Links:
                 # request on its way out, and the 5-second rule needs one.
                 receipt.resource.progress_callback(lambda resource, watch=watch: watch.moved())
 
-    def _answered(self, seq, receipt, watch):
+    def _answered(self, held, ticket, receipt, watch):
         """The device's [true] is the proof of delivery. Anything else means the item was not delivered."""
         watch.moved()
         answer = receipt.get_response()
         if type(answer) is list and len(answer) == 1 and answer[0] is True:
             with self.store as store:
-                store.delivered(seq)
+                if type(ticket) is Passing:
+                    held.passing.discard(ticket)
+                else:
+                    store.delivered(ticket)
         else:
-            self._unconfirmed(seq, f"the device answered {answer!r}")
+            self._unconfirmed(held, ticket, f"the device answered {answer!r}")
 
-    def _unconfirmed(self, seq, why):
+    def _unconfirmed(self, held, ticket, why):
         """The node goes on as if the device held no link. The push is never sent a second time."""
         with self.store as store:
-            entry = store.unconfirmed(seq)
+            if type(ticket) is Passing:
+                entry = ticket.entry if ticket in held.passing else None
+                held.passing.discard(ticket)
+            else:
+                entry = store.unconfirmed(ticket)
             if entry is not None:
                 self.queued(store, *entry)
         if entry is not None:
-            RNS.log(f"A push to {RNS.prettyhexrep(entry[0])} was not confirmed ({why}); the item is queued", RNS.LOG_VERBOSE)
+            RNS.log(f"A push to {RNS.prettyhexrep(entry[0])} was not confirmed ({why}); {self._waits(entry)}", RNS.LOG_VERBOSE)
 
     # ---- 3.5 Pulling what is queued -------------------------------------------
 
-    def page(self, caller, hash):
-        """Answer a pull: the oldest of what is queued for the caller under `hash`.
+    def page(self, caller, channel):
+        """Answer a pull: the oldest of the caller's queued posts of `channel`, or with `channel`
+        None the oldest of its queued Distro messages (section 5.4).
 
         A page that holds anything is sent as a Reticulum Resource whatever
         its size, and its items leave the queue when the Resource is proven.
@@ -315,7 +396,7 @@ class Links:
         held = caller.held
         with self.store as store:
             store.expire(time.time(), self.holds_link)
-            entries, items, more = store.take_page(caller.device, hash, held.id,
+            entries, items, more = store.take_page(caller.device, channel, held.id,
                                                    self.settings.tier(caller.device).deferred_pull_batch_limit, PAGE_BYTES)
         answer = [True, items, more]
         if not items:

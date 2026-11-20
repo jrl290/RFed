@@ -23,6 +23,11 @@ old-version node:
 Every setting may be left out; the values above are the defaults. A name the
 standard does not have stops the node at its start, so that a misspelt
 setting is never mistaken for its default.
+
+LXMF's own settings stay LXMF's (section 10). The node hands them to LXMF
+from the section `[propagation]`, under the names LXMF's own daemon (lxmd)
+reads them by; `LXMF_SETTINGS` below lists them. One that is left out is left
+to LXMF.
 """
 
 import configparser
@@ -32,8 +37,9 @@ from dataclasses import dataclass, field
 DAY = 24 * 3600.0
 
 # ---- Section 10, "Expiry" ---------------------------------------------------
-SUBSCRIPTION_LIFE = 30 * DAY    # after the device's last hello at the node
-STORED_ITEM_LIFE = 30 * DAY     # a stored post
+SUBSCRIPTION_LIFE = 30 * DAY    # a channel subscription, after the device's last hello at the node
+REGISTRATION_LIFE = 365 * DAY   # a Distro registration, after the device's last hello at the node
+STORED_ITEM_LIFE = 30 * DAY     # a stored post or Distro message
 QUEUE_ENTRY_LIFE = 7 * DAY
 
 # ---- Section 10, "Limits" ---------------------------------------------------
@@ -65,8 +71,10 @@ class Settings:
     name: str = "rfed"                        # the display name in the announce
     announce_interval_minutes: float = 360    # when the link address is announced
     announce_at_start: bool = True
-    limit_mb: float = 2000                    # storage for posts
+    limit_mb: float = 2000                    # storage for posts and Distro messages
     default: Tier = field(default_factory=Tier)
+    lxmf: dict = field(default_factory=dict)      # LXMF's own settings, as the arguments of LXMF.LXMRouter
+    lxmf_storage_mb: float = 500                  # LXMF's message store, as lxmd's `message_storage_limit`
     not_yet: list = field(default_factory=list)   # settings found in the file that this build does not act on yet
 
     def tier(self, device):
@@ -98,13 +106,20 @@ class Settings:
                     settings.not_yet.append((section, key, OF_A_LATER_STAGE[(section, key)]))
                     continue
                 kind = READ.get((section, key))
+                if kind is None and section == "propagation":
+                    raise SettingsError(f"{path}: [{section}] {key} is not one of LXMF's settings this node hands on")
                 if kind is None:
                     raise SettingsError(f"{path}: [{section}] {key} is not a setting of the standard")
                 try:
                     value = kind(text)
                 except ValueError:
                     raise SettingsError(f"{path}: [{section}] {key} = {text!r}: {kind.__doc__} is needed")
-                setattr(target, key, value)
+                if section != "propagation":
+                    setattr(target, key, value)
+                elif key == "message_storage_limit":
+                    settings.lxmf_storage_mb = value
+                else:
+                    settings.lxmf[LXMF_SETTINGS[key][0]] = value
         return settings
 
 
@@ -145,6 +160,32 @@ def positive(text):
     return value
 
 
+def addresses(text):
+    """a list of addresses, each 32 hex digits, with commas between them"""
+    found = [bytes.fromhex(part.strip()) for part in text.split(",") if part.strip()]
+    if any(len(address) != 16 for address in found):
+        raise ValueError(text)
+    return found
+
+
+# LXMF's own settings (section 8): the name lxmd reads each by, the argument of
+# LXMF.LXMRouter it becomes, and how it is read. `message_storage_limit` is
+# megabytes, and is set with LXMRouter.set_message_storage_limit.
+LXMF_SETTINGS = {
+    "propagation_message_max_accepted_size": ("propagation_limit", positive),      # kilobytes: the largest message
+    "propagation_sync_max_accepted_size": ("sync_limit", positive),               # kilobytes: the largest sync from a peer
+    "propagation_stamp_cost_target": ("propagation_cost", count),
+    "propagation_stamp_cost_flexibility": ("propagation_cost_flexibility", count),
+    "peering_cost": ("peering_cost", count),
+    "remote_peering_cost_max": ("max_peering_cost", count),
+    "autopeer": ("autopeer", yes_no),
+    "autopeer_maxdepth": ("autopeer_maxdepth", count),
+    "max_peers": ("max_peers", count),
+    "static_peers": ("static_peers", addresses),
+    "from_static_only": ("from_static_only", yes_no),
+    "message_storage_limit": (None, positive),
+}
+
 # The settings this build reads, and how each is read.
 READ = {
     ("node", "name"): as_written,
@@ -156,6 +197,7 @@ READ = {
     ("policy.default", "deferred_queue_limit"): at_least_one,
     ("policy.default", "deferred_pull_batch_limit"): at_least_one,
     ("policy.default", "allow_subscription"): yes_no,
+    **{("propagation", key): how for key, (_, how) in LXMF_SETTINGS.items()},
 }
 
 # The other settings of section 10. They belong to parts of the standard that
