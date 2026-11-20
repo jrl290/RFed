@@ -5266,7 +5266,8 @@ def allowance_run(rig, c, cleanup):
             tails([line] + never) + [[entry[1], len(entry[2])] for entry in asked])
 
     # ---- 9.2 and 11: the hour's limit, for all nodes together
-    old_caller = ScriptedNode(rig, "a caller at the old address", old=True).link(small)
+    old_node = ScriptedNode(rig, "a caller at the old address", old=True)
+    old_caller = old_node.link(small)
     tiny_id = post_id(B, tiny[0])
     before = ONE_HOUR - used
     answer = old_caller.ask("/rfed/get", [list(tiny_id)])
@@ -5329,6 +5330,30 @@ def allowance_run(rig, c, cleanup):
                    "the device at the node beside it has it",
             how.endswith("terminated (0)") and sorted(count for _, count in kept) == [1, 1] and worked_again
             and same(pushed, [["/channel/delivery", [A, a1[0]]]]) and same(offered, [entry_of(A, a1)]), [how, kept, len(pushed)])
+
+    # ---- 11: one answer at the old address carries no more than one hand-over may
+    posts = {"b5": b5, "b6": b6, "tiny": tiny, "huge": huge}
+    ids = {name: post_id(B, post[0]) for name, post in posts.items()}
+    size = {name: len(old_record(B, ids[name], post[0])) for name, post in posts.items()}
+    turns = [(("b5", "b6", "tiny"), ("b5", "tiny")), (("b6",), ("b6",)), (("huge",), ()), (("huge", "tiny"), ("tiny",))]
+    old_caller = old_node.link(small)
+    mark = len(small.lines)
+    answers = [old_caller.ask("/rfed/get", [list(ids[name]) for name in asked]) for asked, _ in turns]
+    said = small.wait_lines("left out of the hand-over", 3, mark)
+    old_caller.close()
+    c.check("11", "one answer at the old address carries no more than one hand-over may, and an item that does not fit is left out "
+                  f"while the ones after it are still looked at. A caller there asks /rfed/get for posts of {size['b5']}, "
+                  f"{size['b6']} and {size['tiny']} bytes as /rfed/get lays them out, at a node whose hand-overs carry "
+                  f"{ONE_HAND_OVER}: it is handed the first and the third, and the second when it asks for it again. A post of "
+                  f"{size['huge']} bytes, larger than one answer may carry, is never handed over: asked for alone, the answer is "
+                  "the empty list; asked for with another, the other comes. The hour had room for each of them: the node says "
+                  f"three times that 1 item is left out of an answer that may carry {ONE_HAND_OVER} bytes",
+            all(is_integers(answer) and same(old_records(bytes(answer)), [[B, ids[name], posts[name][0]] for name in handed])
+                for answer, (_, handed) in zip(answers, turns))
+            and size["b5"] + size["b6"] > ONE_HAND_OVER >= size["b5"] + size["tiny"] and size["huge"] > ONE_HAND_OVER
+            and len(said) == 3 and all("1 item(s) that were asked for are left out of the hand-over, which may carry "
+                                       f"{ONE_HAND_OVER} bytes: one carries up to {ONE_HAND_OVER}" in line for line in said),
+            [[harness.brief(answer) for answer in answers], size, tails(said)])
 
     # ---- 9.2: what the hour did not allow goes once that hour is over
     nine = [post_of(A, f"post {number} of the short hour", 800) for number in range(1, 10)]
