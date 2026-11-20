@@ -5,7 +5,7 @@
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices on
-stock RNS (tests/device.py). Eight runs, each with a node of its own:
+stock RNS (tests/device.py). Nine runs, each with a node of its own:
 
     defaults   no settings file: the defaults of section 10, and LXMF's own
     main       most of sections 2, 3 and 4, and the lifetimes of section 10
@@ -16,9 +16,12 @@ stock RNS (tests/device.py). Eight runs, each with a node of its own:
     distros    sections 5 and 8: Distros and the LXMF propagation node, with a
                third Reticulum instance that listens and a stock LXMF client
     limits     the limits of section 10 as they meet Distro messages
+    peers      section 8 between nodes: a stock LXMF propagation node beside
+               the node, and LXMF's own sync between the two (about 100 s:
+               LXMF's own schedule)
 
 Run it on a machine where nothing else uses the ports (the base port and the
-one after it). It starts Reticulum instances that reach only 127.0.0.1, and
+two after it). It starts Reticulum instances that reach only 127.0.0.1, and
 stops every one of them at its end.
 """
 
@@ -33,8 +36,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import RNS
 
 import harness
-from device import (MARK, QUIET, Device, Distro, Node, Outsider, Rig, Session, channel, lxmf_app_data, pn_stamp, pn_stamp_value, stamp,
-                    stamp_value, synced, transient_id, unpack, upload)
+from device import (MARK, QUIET, Device, Distro, Node, Outsider, Peer, Rig, Session, channel, lxmf_app_data, pn_stamp, pn_stamp_value,
+                    stamp, stamp_value, synced, transient_id, unpack, upload)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
 
 HOUR = 3600
@@ -1781,8 +1784,112 @@ def limits(rig, c, cleanup):
     the_end(node, c, session)
 
 
+# ==============================================================================
+# peers: section 8 between nodes. The node's LXMF beside a stock LXMF propagation node
+# ==============================================================================
+
+PEERS = """
+[node]
+announce_interval_minutes = 0.05
+
+[policy.default]
+stamp_cost = 0
+
+[propagation]
+propagation_stamp_cost_target = 13
+"""
+
+
+def peers_run(rig, c, cleanup):
+    node = Node(rig, "peers", PEERS, outside=True)
+    cleanup(node.stop)
+    node.start()
+    peer = Peer(rig, node, "lxmf-node")                             # a stock LXMF propagation node, joined to the node
+    cleanup(peer.stop)
+    client = Outsider(rig, node, "lxmf-client", port=peer.port)     # a stock LXMF client, joined to that stock node alone
+    cleanup(client.stop)
+    need = 10       # the least a propagation stamp may be worth at either node: LXMF's cost 13 less its default flexibility 3
+
+    family = Distro(rig, "family")
+    there, away = Device("there"), Device("away")
+    live = register(there, node, family, stay=True)     # holds its link
+    register(away, node, family)                        # holds none
+
+    # ---- the two find each other, as any two LXMF propagation nodes do
+    c.check("8", "to other LXMF propagation nodes the node's LXMF is one of them: a stock one that hears the node's lxmf.propagation "
+                 "announce makes the node its peer, and the node's LXMF makes that one its peer (LXMF's own autopeering, both ways)",
+            peer.peered(propagation_address(node)) and logs(node, f"Peered with {pretty(peer.address)}", bound=Peer.LXMF_BOUND))
+
+    # ---- a stock LXMF client hands the stock node four messages, and a device hands this node two on its link
+    client.ask("use_node", address=peer.address.hex())
+    mark = len(node.lines)
+    texts = ["for the Distro, by way of another LXMF node", "for a device that holds its link, by way of another LXMF node",
+             "for a device that holds no link, by way of another LXMF node", "for an address this node has no device for"]
+    numbers = [client.send(to, text, key=key) for text, (to, key) in zip(texts, (
+        (family.address, family.key), (there.address, there.identity.get_public_key()),
+        (away.address, away.identity.get_public_key()), (client.address, client.key)))]
+    stranger = RNS.Identity(create_keys=False)
+    stranger.load_public_key(client.key)
+    outward = there.message_to(stranger, "for the stock client, handed in on a device's link")
+    inward = there.message_to(family.identity, "for the Distro, handed in on a device's link")
+    for message in (outward, inward):
+        answer = live.ask("/propagation/upload", upload(message, pn_stamp(message, at_least=need)))
+        if not same(answer, [True]):
+            raise TestFailure(f"/propagation/upload was answered {harness.brief(answer)}")
+    live.wait_pushes(1)                                             # the device's own message for the Distro, fanned out at once
+    sent = [client.wait_sent(number) for number in numbers]        # LXMF's ids of the four, as the stock node took them
+
+    # ---- what LXMF's sync brings from the peer, RFed acts on as on any message LXMF takes in
+    c.check("8", "LXMF at the stock node hands all four on to its peer, this node, by its own sync (an offer, then the messages "
+                 "with their stamps, on LXMF's own schedule)", peer.handed(propagation_address(node), 4))
+    pushes = live.wait_pushes(3)
+    came = {transient_id(message): message for path, message in pushes if path == "/lxmf/delivery"}
+    c.check("8", "case 1, from a peer: a message for a Distro Address that a stock LXMF client handed to another LXMF propagation node "
+                 "comes to the node by LXMF's own sync between the two. The node takes it and hands it to the device registered under "
+                 "the Distro that holds its link: /lxmf/delivery, the message as the client made it",
+            sent[0] in came and family.read(came[sent[0]])[1] == texts[0], pushes)
+    c.check("8", "case 2, from a peer: a message for the Device Address of a device that holds its link is pushed to it",
+            sent[1] in came and there.read(came[sent[1]]) == texts[1], pushes)
+    c.check("8", "case 3, from a peer: for a device registered here that holds no link, the node comes to where it wakes the device "
+                 "(section 6: stage 3), with the message known as an LXMF message for its Device Address",
+            logs(node, not_given_live(away, "an LXMF message", away.address), mark))
+    session, answer = away.hello(node)
+    c.equal("3.2", "that device's next hello: list 4 counts both messages for the Distro, the device's and the peer's, and position 5 "
+                   "the LXMF message LXMF holds for its Device Address", answer[4:6], [[[family.address, 2]], 1])
+    c.equal("5.4", "/distro/pull hands over both, oldest first", session.pull(), ([True, [inward, came.get(sent[0])], False], True))
+    c.equal("8", "and /propagation/get the other, as LXMF's /get does",
+            [session.ask("/propagation/get", [None, None]), away.read(session.ask("/propagation/get", [[sent[2]], None])[0])],
+            [[sent[2]], texts[2]])
+    session.close()
+
+    # ---- and what a device hands this node, LXMF carries to its peers: all but what RFed took
+    c.check("8", "a message that a device uploads on its link (/propagation/upload) for an address this node has no device for is "
+                 "LXMF's like any other: LXMF syncs it to its peer, the stock LXMF node",
+            peer.holds(transient_id(outward), within=Peer.LXMF_BOUND))
+    fetched = client.fetch()
+    client.received("for the stock client, handed in on a device's link")      # fails unless LXMF delivered it to the client
+    c.equal("8", "where the stock client it is for fetches it with LXMF's own /get, together with the message it sent itself",
+            [fetched, client.received(texts[3])], [2, True])
+    c.check("5.3", "LXMF does not keep a message RFed took, so LXMF hands it to no peer: the stock node holds the device's message "
+                   "for the stock client, and not its message for the Distro (handed in on the same link, a moment later)",
+            not peer.holds(transient_id(inward)))
+    c.equal("node", "the stock LXMF node and the stock LXMF client stop when they are told to", [client.stop()[-6:], peer.stop()[-6:]],
+            ["exited", "exited"])
+    the_end(node, c, live)
+
+    # ---- in the stopped node's stores
+    row = node.rows("SELECT kind, hash, body, stamp FROM items WHERE id = ?", (sent[0][:16],))
+    c.check("5.3", "the Distro message that came from the peer is stored as any other, with the stamp LXMF's sync handed over with "
+                   "it: the stock client's own, worth 13 or more",
+            len(row) == 1 and row[0][:3] == (1, family.address, came.get(sent[0])) and pn_stamp_value(row[0][2], row[0][3]) >= 13, row)
+    kept = [node.lxmf_keeps(id) for id in (sent[0], transient_id(inward), sent[1], sent[2], sent[3], transient_id(outward))]
+    c.equal("8", "LXMF's own store holds neither message for the Distro, and holds the other four: the two for this node's devices, "
+                 "the one for an address it has no device for, and the device's message for the stock client",
+            kept, [False, False, True, True, True, True])
+
+
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
-        "distros": distros_run, "limits": limits}
+        "distros": distros_run, "limits": limits, "peers": peers_run}
 
 
 def body(args):
@@ -1821,7 +1928,8 @@ def body(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Stages 1 and 2 of the RFed node, checked against RFed.md.")
     p.add_argument("--base-port", type=int, default=47160,
-                   help="the 127.0.0.1 port the rig listens on; a node's own outside interface takes the next one (default %(default)s)")
+                   help="the 127.0.0.1 port the rig listens on; a node's own outside interface takes the next one, and a stock "
+                        "LXMF node the one after (default %(default)s)")
     p.add_argument("--only", nargs="+", choices=list(RUNS), metavar="RUN", help="run only these: " + ", ".join(RUNS))
     code = harness.run("rfed", body(p.parse_args()))
     os._exit(code)

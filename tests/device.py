@@ -13,7 +13,8 @@ stock LXMF (`LXMF.LXMessage`), and a Distro's announce by stock RNS.
 
 An `Outsider` is a third Reticulum instance, in a process of its own
 (tests/outsider.py), joined to the node alone. It hears what the node sends
-into the network, and it runs a stock LXMF client.
+into the network, and it runs a stock LXMF client. A `Peer` is a stock LXMF
+propagation node, in a process of its own too (tests/peer.py).
 
 Time is moved by ageing: with the node stopped, `Node.age` moves every time in
 its store into the past. So the lifetimes of RFed.md section 10 are checked on
@@ -47,7 +48,7 @@ class Rig:
         self.port = port
         self.node_loglevel = node_loglevel
         self.answers = []                   # (path, answer): every answer a device was given
-        harness.check_ports_free([port, port + 1])
+        harness.check_ports_free([port, port + 1, port + 2])
         configdir = os.path.join(log.rundir, "devices", "rns")
         # Its own log shows warnings and errors only; they go to this program's output.
         harness.write_rns_config(configdir, servers=[("devices", port)], loglevel=2)
@@ -400,11 +401,12 @@ class Session:
                 raise TestFailure(f"{self.device.name}: the pull still says `more` after 500 pages")
         return pages
 
-    def wait_pushes(self, count, bulk=False):
+    def wait_pushes(self, count, bulk=False, bound=NETWORK_BOUND):
         """The pushes received on this link, once there are `count` of them. They must be there
-        within 5 s; a push that moves a lot of data (`bulk`) must keep moving instead."""
+        within 5 s; a push that moves a lot of data (`bulk`) must keep moving instead. Another `bound`
+        is given only where the wait is for LXMF's own schedule, not for the network."""
         with self.pushed:
-            while not self.pushed.wait_for(lambda: len(self.pushes) >= count, 1.0 if bulk else NETWORK_BOUND):
+            while not self.pushed.wait_for(lambda: len(self.pushes) >= count, 1.0 if bulk else bound):
                 if not bulk or self.link.no_data_for() > NETWORK_BOUND:
                     raise TestFailure(f"{self.device.name}: {len(self.pushes)} pushes arrived, {count} were expected")
             return list(self.pushes)
@@ -501,14 +503,15 @@ def transient_id(message):
 
 class Outsider:
     """A third Reticulum instance, in a process of its own, joined to the node and to nothing else.
-    It hears what the node sends into the network, and holds a stock LXMF client (tests/outsider.py)."""
+    It hears what the node sends into the network, and holds a stock LXMF client (tests/outsider.py).
+    With `port`, it is joined to whatever listens there instead (a `Peer`)."""
 
     STOCK_BOUND = 90.0      # LXMF's client works in rounds of 4 seconds and makes its stamps itself: not a network wait
 
-    def __init__(self, rig, node, name):
+    def __init__(self, rig, node, name, port=None):
         self.name = name
         self.child = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "outsider.py"), "--name", name,
-                                             "--rundir", rig.log.rundir, "--port", str(node.outside)], name)
+                                             "--rundir", rig.log.rundir, "--port", str(port or node.outside)], name)
         ready = self.child.wait_event("ready", START_BOUND)
         self.address = bytes.fromhex(ready["address"])      # the client's own lxmf.delivery address
         self.key = bytes.fromhex(ready["key"])
@@ -550,3 +553,33 @@ class Outsider:
     def received(self, content):
         """Whether LXMF delivered a message with this content to the stock client, and whether its signature was valid."""
         return self.child.wait_event("received", NETWORK_BOUND, content=content)["verified"]
+
+
+class Peer:
+    """A stock LXMF propagation node, in a process of its own (tests/peer.py), joined to the node. It and
+    the node's LXMF find each other by their announces and sync by themselves. A stock LXMF client joins it at `port`."""
+
+    LXMF_BOUND = 150.0      # LXMF announces a node 20 seconds late, syncs with a peer in rounds of 24 seconds,
+                            # and makes its peering key first: not a network wait
+
+    def __init__(self, rig, node, name):
+        self.name = name
+        self.port = rig.port + 2
+        self.child = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "peer.py"), "--name", name,
+                                             "--rundir", rig.log.rundir, "--port", str(node.outside), "--listen", str(self.port)], name)
+        self.address = bytes.fromhex(self.child.wait_event("ready", START_BOUND)["address"])     # its lxmf.propagation address
+
+    def stop(self):
+        return f"{self.name} {self.child.stop()}"
+
+    def peered(self, address):
+        """Whether LXMF there makes the propagation node at `address` its peer, as it does on hearing its announce."""
+        return self.child.request("peered", self.LXMF_BOUND + NETWORK_BOUND, address=address.hex(), within=self.LXMF_BOUND)
+
+    def handed(self, address, count):
+        """Whether LXMF there comes to have handed its peer at `address` `count` messages in all, by its own sync."""
+        return self.child.request("handed", self.LXMF_BOUND + NETWORK_BOUND, address=address.hex(), count=count, within=self.LXMF_BOUND)
+
+    def holds(self, transient_id, within=0.0):
+        """Whether LXMF's store there holds the message; with `within`, whether it comes to hold it in that time."""
+        return self.child.request("holds", within + NETWORK_BOUND, transient_id=transient_id.hex(), within=within)
