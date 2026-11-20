@@ -443,7 +443,7 @@ def the_announce(rig, node, c, first):
             again == address and again_data == app_data and 2.5 <= again_at - at <= 4.0, f"{again_at - at:.2f} s after the first")
     told = node.log_lines("Node peer sync:")
     c.check("10", "the settings of node peer sync are read: the node says at its start that no peer is listed, and its two limits",
-            len(told) == 1 and "0 peer(s) listed. One answer carries up to 100 MB, all answers of an hour 1000 MB" in told[0], told)
+            len(told) == 1 and "0 peer(s) listed. One hand-over carries up to 100 MB, all hand-overs of an hour 1000 MB" in told[0], told)
 
 
 def the_link(node, c):
@@ -5060,22 +5060,43 @@ def costs_run(rig, c, cleanup):
     marks = at_rest(nodes)
     took = {node.name: sum(taken_from(node, peer.hash) for peer in nodes if peer is not node) for node in nodes}
     sent = {f"{asks.name[6:]} to {asked.name[6:]}": gave_in_all(asks, asked.hash)[1:] for asks, asked in pairs}
-    c.check("9.2", "what a node wants: only a worth of its own cost less its flexibility, or more. By the nodes' own logs: mid offered "
-                   "its six items to each of the other two once; the node that asks most wanted 2 and took those in, the node that "
-                   "asks none wanted all 6. In all, the node that asks most took in 2 items, the middle one none, and the one that "
-                   "asks none 7",
-            took == {"costs-dear": 2, "costs-mid": 0, "costs-free": 7} and sent["mid to dear"] == [6, 2, 2]
-            and sent["mid to free"] == [6, 6, 6], [took, sent])
+    # In a triangle two peers may offer a node the same item in the same moment. The node then asks
+    # both for it, having it from neither yet, and stores it from whichever hands it over first.
+    # So what a node took in is exact, and what it asked each peer for is not: the sums are.
+    wants = {"dear": sent["mid to dear"][1] + sent["free to dear"][1], "free": sent["mid to free"][1] + sent["dear to free"][1]}
+    c.check("9.2", "what a node wants: only a worth of its own cost less its flexibility, or more. By the nodes' own logs: mid, "
+                   "which asks 8 of a post another node hands it, wanted nothing of what the other two offered it. dear, which "
+                   "asks most, took in 2 items, the post worth 13 and the message worth 8, and asked for nothing else of mid's "
+                   "six, from mid or from free. free, which asks none, took in 7: mid's six and the VIP's post. Each node was "
+                   "handed what it asked for, and mid offered neither of the other two more than its six items. (An item that "
+                   "two peers offer a node in the same moment is asked for from both and stored from whichever hands it over "
+                   f"first: dear asked for {wants['dear']} entries in all for its 2 items, free for {wants['free']} for its 7.)",
+            took == {"costs-dear": 2, "costs-mid": 0, "costs-free": 7}
+            and all(wanted == handed for _, wanted, handed in sent.values())
+            and sent["dear to mid"][1] == 0 and sent["free to mid"][1] == 0
+            and 2 <= wants["dear"] <= 4 and sent["mid to dear"][1] <= 2 and sent["free to dear"][1] <= 2
+            and 7 <= wants["free"] <= 9 and sent["mid to free"][1] <= 6 and 1 <= sent["dear to free"][1] <= 3
+            and 4 <= sent["mid to dear"][0] <= 6 and 4 <= sent["mid to free"][0] <= 6, [took, sent])
     crossed = sent["dear to free"][0] - 1 + sent["free to dear"][0] - 5
-    c.check("9.1", "three nodes in a triangle: each device has each item once (above), and no node offers an item back to the peer "
-                   "that handed it over. mid, which handed its six items to the other two, was offered none of them: only the "
-                   "VIP's post from dear (1 item) and, from free, free's own post and that VIP's post (2 items), of which it "
-                   "wanted none. free offered dear its own post and the four of mid's items dear had not taken; dear offered free "
-                   "its VIP's post. The two items dear and free each took from mid in the same moment were offered between those "
-                   f"two {crossed} time(s) for the 2 of them: an item the other node has offered first is not offered to it, and "
+    # dear and free are each handed two of mid's items by mid and offered them by the other in the
+    # same moment, and each stores an item from whichever hand-over arrives first. One taken from
+    # the other node first is still to offer to mid until mid's own hand-over of it arrives
+    # (section 9.1, and so at an LXMF node): only that may come back to mid in an offer.
+    first = {"dear": taken_from(dear, free.hash), "free": taken_from(free, dear.hash) - 1}
+    back = {"dear": sent["dear to mid"][0] - 1, "free": sent["free to mid"][0] - 2}
+    c.check("9.1", "three nodes in a triangle: each device has each item once (above), and no node offers a peer what that peer "
+                   "has handed it. mid offered its six items to the other two. It was offered the VIP's post by dear and, by "
+                   "free, free's own post and that VIP's post, and wanted none of them. Of its own six, "
+                   f"{back['dear'] + back['free']} came back to it in an offer: that happens only to an item which dear or free "
+                   "took from the other a moment before mid's own hand-over of it arrived, and which is still to offer to mid "
+                   "until then. free offered dear its own post and the four of mid's items dear does not take; dear offered free "
+                   "its VIP's post. The two of mid's items that both dear and free take were offered between those two "
+                   f"{crossed} time(s) for the 2 of them: an item the other node has offered first is not offered to it, and "
                    "where the two offers cross on the way each node offers it once",
-            sent["dear to mid"] == [1, 0, 0] and sent["free to mid"] == [2, 0, 0] and 2 <= crossed <= 4
-            and offers_from(mid, dear.hash)[1:] == [1, 0] and offers_from(mid, free.hash)[1:] == [2, 0], [sent, crossed])
+            sent["dear to mid"][1:] == [0, 0] and sent["free to mid"][1:] == [0, 0] and 2 <= crossed <= 4
+            and all(0 <= back[name] <= first[name] for name in back)
+            and offers_from(mid, dear.hash)[1:] == [sent["dear to mid"][0], 0]
+            and offers_from(mid, free.hash)[1:] == [sent["free to mid"][0], 0], [sent, crossed, first, back])
     idle, begun = none_begins(pairs, marks, IDLE)
     c.check("9.1", "then nothing moves any more: in 12 seconds none of the three begins a round with another, though the two that ask "
                    "a cost hold fewer items than the third. An item is offered to a peer once",
