@@ -55,7 +55,7 @@ from .channels import STAMP_BYTES, least_worth, post_hash, post_id, stamp_value
 from .distros import MARK, message_hash, message_id
 from .link import Moving, is_count, is_hash, refuse
 from .settings import ROUND_WAIT, VERSION
-from .store import MESSAGE, POST, SYNC, Full
+from .store import LOOKED_UP_AT_ONCE, MESSAGE, POST, SYNC, Full
 
 HOUR = 3600.0       # what the limit for all answers together is counted over (section 9.2)
 
@@ -328,7 +328,8 @@ class Peers:
         """The ids the node wants of what a peer offers, in the order they were offered (section 9.2).
 
         `entries` are (hash, id, value). The node wants an entry when it
-        holds no item with that id, and
+        does not remember that id (section 10: no item with it has arrived
+        here in the last 180 days), and
 
             hash is a Distro Address one of its devices is registered under, and
                 value >= the cost LXMF asks here for a propagation stamp, less LXMF's flexibility
@@ -338,19 +339,28 @@ class Peers:
         A silent registration counts like an active one (section 7.2). An
         old-version node tells no value (section 11): there `value` is None,
         and the hash and the id decide alone. An id an old-version node gave
-        to an item the node holds counts as held, whoever offers it.
+        to an item counts as remembered with that item's own id, whoever
+        offers it.
+
+        The ids the node remembers are never loaded for a round. Of what is
+        offered, the ids that could be wanted are looked up in the store, a
+        few hundred in one transaction, so the lock is never held for long
+        and nothing is read but what a peer offers.
         """
         with self.store as store:
             store.expire(time.time(), self.links.holds_link)
             channels, distros = store.of_devices()
-            held = set(store.held_for_devices())
-            held.update(store.given_ids())
         least = {True: self.propagation.asks()[0], False: least_worth(self.settings.default)}
+        # What the node's devices are here for and what is worth enough: each id once, in the
+        # order it was offered. An id that is offered twice is asked for once.
+        might = list(dict.fromkeys(id for hash, id, value in entries
+                                   if (hash in distros or hash in channels) and (value is None or value >= least[hash in distros])))
         wanted = []
-        for hash, id, value in entries:
-            if (hash in distros or hash in channels) and id not in held and (value is None or value >= least[hash in distros]):
-                held.add(id)        # an id that is offered twice is asked for once
-                wanted.append(id)
+        for at in range(0, len(might), LOOKED_UP_AT_ONCE):
+            some = might[at:at + LOOKED_UP_AT_ONCE]
+            with self.store as store:
+                remembered = store.remembered_of(some)
+            wanted += [id for id in some if id not in remembered]
         return wanted
 
     # ---- 9.3 Taking items in ----------------------------------------------------
@@ -380,8 +390,9 @@ class Peers:
 
         Returns (why, new): `why` says why the item does not pass, and is None
         for one that does; `new` says whether it was stored. An item that
-        passes and that the node holds already is not stored a second time.
-        Raises Full when the node's whole storage is smaller than the item.
+        passes and whose id the node has come to remember meanwhile is not
+        stored a second time. Raises Full when the node's whole storage is
+        smaller than the item.
         """
         if len(stamp) not in (0, STAMP_BYTES):
             return f"its stamp has {len(stamp)} bytes: a stamp has {STAMP_BYTES}, or there is none", False
@@ -424,16 +435,20 @@ class Peers:
         It is the same fan-out, in the same transaction, as for an item a
         device hands in, so everything of sections 3.4, 6 and 7 holds for it:
         pushed to a device that holds its link, queued and woken for
-        otherwise, and only kept for a silent registration. `given` is the id
-        an old-version node knows the item by (section 11). Returns whether
-        the item was new here.
+        otherwise, and only kept for a silent registration. An item whose id
+        the node remembers (section 10) is not stored and not fanned out
+        again, also when the store has let the item itself go. `given` is the
+        id an old-version node knows the item by (section 11): it is
+        remembered beside the item's own, whether the item was new here or
+        not, so the node does not ask for it under that id again. Returns
+        whether the item was new here.
         """
         now = time.time()
         with self.store as store:
             store.expire(now, self.links.holds_link)
             if store.is_distro(hash) != is_distro:
                 return False        # a device registered or left meanwhile: the next round looks at the item afresh
-            new = not store.holds(id)
+            new = not store.remembers(id)
             if new:
                 store.put(id, kind, hash, body, stamp, worth, digest, now)
                 pushes = (self.distros.fanout(store, hash, kind, id, digest, now) if is_distro
@@ -476,8 +491,9 @@ class Peers:
 
             [ [bin(16) hash, bin(16) id, uint value], ... ]
 
-        `data` is the list of ids the asking node holds. It is not read: no
-        node reads that list (section 9.2).
+        `data` is not read. A node of this standard sends the empty list
+        with its offer; today's nodes send the ids of what they hold, and no
+        node reads them (section 9.2).
         """
         def make(held):
             with self.store as store:
@@ -574,7 +590,8 @@ class Peers:
 
 class Round:
     """One round with one peer (section 9.1): open a link to the peer's `rfed.link`, identify with
-    the node's own identity, send /node/offer, send /node/get if anything is wanted, close the link."""
+    the node's own identity, send /node/offer, send /node/get if anything is wanted, close the link.
+    Nothing is sent with the offer: its data is the empty list (section 9.2)."""
 
     aspects = ("rfed", "link")
     offer_path, get_path = "/node/offer", "/node/get"
@@ -622,10 +639,7 @@ class Round:
     def _up(self, link):
         self.link = link
         self.identify(link)
-        with self.peers.store as store:
-            store.expire(time.time(), self.peers.links.holds_link)
-            held = self.held(store)
-        self.ask(self.offer_path, held, self._offered)
+        self.ask(self.offer_path, [], self._offered)
 
     def _down(self, link):
         """Reticulum reports the link closed. In a round that is not over, that is how it ends."""
@@ -636,10 +650,6 @@ class Round:
 
     def identify(self, link):
         link.identify(self.peers.identity)
-
-    def held(self, store):
-        """What goes with the offer: the ids of what the node holds for its own devices' channels and Distros."""
-        return store.held_for_devices()
 
     def ask(self, path, data, then):
         """Send a request on the round's link, and go on with then(answer) when it is answered."""

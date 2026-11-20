@@ -1,6 +1,6 @@
 """What a node keeps: one SQLite file, and every statement that touches it.
 
-Nine tables:
+Ten tables:
 
     devices        the devices registered here, each with the time of its last hello, and
                    whether its registration is active or silent
@@ -10,9 +10,12 @@ Nine tables:
     relays         the ways to reach a device with a wake
     items          the store: every post and Distro message the node holds, with its stamp
                    and what the stamp is worth
+    remembered     the id of every item the node has stored, for 180 days after the item
+                   arrived: the store may have let the item itself go long before
     queue          what waits for a device, one entry for each device and item
     peers          the nodes this node syncs with, each with the wait before its next round
-    given_ids      the ids old-version nodes gave to items this node took from them
+    given_ids      the ids old-version nodes gave to items this node took from them, each
+                   remembered as long as its item's own id
 
 A queue entry points at its item in the store, so a post that waits for a
 hundred devices is kept once. The store and the queue have lifetimes and
@@ -39,7 +42,7 @@ import sqlite3
 import threading
 
 from .settings import (LONGEST_WAIT, PEER_LIFE, QUEUE_ENTRY_LIFE, QUEUE_LIMIT, REGISTRATION_LIFE, RELAY_LIFE, RELAYS,
-                       ROUND_WAIT, STORED_ITEM_LIFE, SUBSCRIPTION_LIFE)
+                       REMEMBERED_ID_LIFE, ROUND_WAIT, STORED_ITEM_LIFE, SUBSCRIPTION_LIFE)
 
 # What an item is. Each kind has its own row in the table of section 6.1,
 # which says when a device is woken for it.
@@ -48,7 +51,7 @@ MESSAGE = 1         # a message for a Distro (section 5.3)
 SYNC = 2            # a Distro Sync message: a message for a Distro that came with the mark (section 5.5)
 LXMF_MESSAGE = 3    # an LXMF message for a Device Address (section 8). Never in this store or its queue: LXMF holds it
 
-VERSION = 5         # of the tables below. A file with another version was made by another build, and is not opened
+VERSION = 6         # of the tables below. A file with another version was made by another build, and is not opened
 
 SCHEMA = f"""
 CREATE TABLE devices (
@@ -123,15 +126,27 @@ CREATE INDEX items_by_age ON items (arrived);
 -- What arrived for one channel or one Distro, newest first: what a hello with `since` asks (section 7.2).
 CREATE INDEX items_by_hash ON items (hash, arrived);
 
+-- The id of every item the node has stored (section 10, "Expiry"). The node remembers it for
+-- 180 days after the item arrived, also once the store has let the item itself go: at its 30
+-- days, for the storage limit, or any other way. An item whose id is here is not taken in
+-- again, whichever way it comes. It is written once, when the item is stored, and nothing
+-- renews it.
+CREATE TABLE remembered (
+    id      BLOB PRIMARY KEY,
+    arrived REAL NOT NULL           -- when the item arrived here
+) WITHOUT ROWID;
+CREATE INDEX remembered_by_age ON remembered (arrived);
+
 -- The id an old-version node gave to an item this node took from it (section 11). The item is
 -- stored under the id this standard gives it; this node does not ask for the given id again,
--- and names the item by it at `rfed.node`.
+-- and names the item by it at `rfed.node`. A given id is remembered with its item's own id,
+-- and forgotten with it.
 CREATE TABLE given_ids (
     given BLOB PRIMARY KEY,
-    item  BLOB NOT NULL             -- the item's id in the store
+    item  BLOB NOT NULL             -- the item's own id, which `remembered` holds
 );
 CREATE INDEX given_ids_of_item ON given_ids (item);
-CREATE TRIGGER given_ids_dropped AFTER DELETE ON items BEGIN DELETE FROM given_ids WHERE item = old.id; END;
+CREATE TRIGGER given_ids_forgotten AFTER DELETE ON remembered BEGIN DELETE FROM given_ids WHERE item = old.id; END;
 
 -- The node's peers (sections 9.1 and 11): the nodes its settings list, and the nodes of this
 -- standard whose announce it has heard.
@@ -170,6 +185,10 @@ CREATE TRIGGER item_dropped AFTER DELETE ON items BEGIN UPDATE stored SET bytes 
 
 # A queue entry that waits: no push of it is in flight.
 WAITING = "live IS NULL"
+
+# How many ids `Store.remembered_of` looks up in one statement. Each id is named twice there,
+# and SQLite takes 999 values in one statement wherever it runs.
+LOOKED_UP_AT_ONCE = 400
 
 # The id an old-version node knows an item by (section 11): the id an old-version node gave it,
 # for an item taken from one, and the item's own id for every other.
@@ -253,6 +272,9 @@ class Store:
         self.db.execute(f"DELETE FROM queue WHERE {WAITING} AND arrived <= ?", (now - QUEUE_ENTRY_LIFE,))
         # A stored post or Distro message: 30 days.
         self._drop("arrived <= ?", (now - STORED_ITEM_LIFE,))
+        # The id of a post or Distro message the node has stored: 180 days after the item arrived.
+        # The ids old-version nodes gave it go with it (`given_ids_forgotten`).
+        self.db.execute("DELETE FROM remembered WHERE arrived <= ?", (now - REMEMBERED_ID_LIFE,))
 
     # ---- Devices and their registrations (sections 3.2, 3.6, 4.1, 5.1, 6.2, 7.1) --
     # A subscription, a registration or a relay is made only for a device that is
@@ -377,12 +399,16 @@ class Store:
 
     # ---- The store (sections 4.2, 5.3, 5.5 and 10) ---------------------------
 
-    def holds(self, item):
-        return self._one("SELECT 1 FROM items WHERE id = ?", (item,)) is not None
+    def remembers(self, item):
+        """Whether the node remembers the id (section 10): an item with it has arrived here in the
+        last 180 days. Such an item is not stored and not fanned out again, whichever way it
+        comes. Ask it, and `put` the item, inside one transaction."""
+        return self._one("SELECT 1 FROM remembered WHERE id = ?", (item,)) is not None
 
     def put(self, item, kind, hash, body, stamp, worth, digest, now):
         """Store an item with its stamp, with what the stamp is worth, and with `digest`, the hash a
-        wake names it by. When the store is full the oldest items are dropped to make room."""
+        wake names it by, and remember its id from now. When the store is full the oldest items
+        are dropped to make room; their ids stay remembered."""
         limit = self.settings.limit_bytes
         if len(body) > limit:
             raise Full(f"an item of {len(body)} bytes cannot fit a store of {limit} bytes")
@@ -390,6 +416,7 @@ class Store:
             self._drop("id = ?", (self._one("SELECT id FROM items ORDER BY arrived, rowid LIMIT 1"),))
         self.db.execute("INSERT INTO items (id, kind, hash, body, stamp, worth, digest, arrived) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (item, kind, hash, body, stamp, worth, digest, now))
+        self.db.execute("INSERT INTO remembered (id, arrived) VALUES (?, ?)", (item, now))
 
     def _drop(self, which, args=()):
         """The store lets go of items. A queue entry that still waits for one takes the bytes with it:
@@ -416,27 +443,23 @@ class Store:
         return ({channel for (channel,) in self.db.execute("SELECT DISTINCT channel FROM subscriptions")},
                 {distro for (distro,) in self.db.execute("SELECT DISTINCT distro FROM registrations")})
 
-    def held_for_devices(self, named=False):
-        """The ids of what the node holds for its own devices' channels and Distros: what it sends
-        with /node/offer. With `named`, each as an old-version node knows it."""
-        return [id for (id,) in self.db.execute(
-            f"SELECT {NAMED if named else 'id'} FROM items "
-            f"WHERE hash IN (SELECT channel FROM subscriptions UNION SELECT distro FROM registrations)")]
-
-    def given_ids(self):
-        """Every id an old-version node gave to an item the node holds."""
-        return [given for (given,) in self.db.execute("SELECT given FROM given_ids")]
-
-    def knows_item(self, id):
-        """Whether the node holds an item with that id: under it, or as the id an old-version node gave."""
-        return self._one("SELECT 1 FROM items WHERE id = ? UNION ALL SELECT 1 FROM given_ids WHERE given = ?", (id, id)) is not None
+    def remembered_of(self, ids):
+        """Which of `ids` the node remembers, either way (sections 9.2 and 11): as the id of an item
+        that arrived here in the last 180 days, or as an id an old-version node gave to such an
+        item. The ids are looked up, each by the key of its table: nothing is read but what is
+        asked for, however many ids the node remembers. Hand it no more than LOOKED_UP_AT_ONCE."""
+        marks = ", ".join("?" * len(ids))
+        return {id for (id,) in self.db.execute(f"SELECT id FROM remembered WHERE id IN ({marks}) "
+                                                f"UNION ALL SELECT given FROM given_ids WHERE given IN ({marks})", (*ids, *ids))}
 
     def give_id(self, given, item):
-        """Keep the id an old-version node gave to an item the node holds (section 11)."""
+        """Remember the id an old-version node gave to an item whose own id the node remembers
+        (section 11), for as long as it remembers that one. The store need not hold the item
+        any longer."""
         self.db.execute("INSERT OR IGNORE INTO given_ids (given, item) VALUES (?, ?)", (given, item))
 
     def named(self, id):
-        """The id in the store of the item an old-version node asks for by `id`."""
+        """The item's own id, for the id an old-version node asks for it by."""
         return self._one("SELECT item FROM given_ids WHERE given = ?", (id,)) or id
 
     def size(self, id):

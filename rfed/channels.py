@@ -16,6 +16,8 @@ weighed. Node peer sync (section 9.3, peers.py) makes the same id and weighs
 the same stamp again with them, at the default tier's cost. What the node
 stores for a post is the `items` table of store.py: the post, its stamp, and
 what the stamp is worth, which is what the node tells its peers (section 9.2).
+The node remembers a post's id for 180 days after the post arrived (section
+10), and takes no post in again while it does.
 
 A device's tier (section 10) decides the cost and the flexibility its post is
 weighed at, and whether it may subscribe. The post of a VIP is stored with the
@@ -123,8 +125,10 @@ class Channels:
             store.expire(now, self.links.holds_link)
             if store.is_distro(channel):
                 return refuse("is_distro")
-            if store.holds(item):
-                return OK       # a post the node already holds is answered [true] and is not fanned out again
+            if store.remembers(item):
+                # A post whose id the node remembers is answered [true] and is not stored or fanned
+                # out again. Of a post it still holds, the node keeps the stamp it stored first.
+                return OK
             try:
                 store.put(item, POST, channel, post, stamp, worth, hash, now)
             except Full as full:

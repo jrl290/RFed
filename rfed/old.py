@@ -26,7 +26,10 @@ the plain message.
 An old-version node gives a post a random id. The node stores every item
 under the id this standard gives it, and keeps the id an old-version node gave
 beside it (the `given_ids` table of store.py): it does not ask for that id
-again, and at `rfed.node` it names the item by it.
+again, and at `rfed.node` it names the item by it. A given id is remembered
+as long as the item's own, 180 days after the item arrived (section 10), so
+that an item the node has let go of does not come back from an old-version
+node either.
 
 Everything else of node peer sync is peers.py, and is the same for both kinds
 of node: the peers and their waits, one round at a time, the two limits, and
@@ -160,7 +163,8 @@ class Old:
 
     def _offer(self, path, data, request_id, link, remote_identity, requested_at):
         """/rfed/offer: one pair [hash, id] for every item the node stores, each of the two as an
-        array of integers. `data`, the caller's own ids, is not read, as no old-version node reads it."""
+        array of integers. `data` is not read, as no old-version node reads it: an old-version node
+        sends the ids of what it holds there, and a node of this standard the empty list."""
         def make(held):
             with self.store as store:
                 store.expire(time.time(), self.device_links.holds_link)
@@ -206,9 +210,9 @@ class Old:
 
 
 class OldRound(Round):
-    """A round with an old-version node: open a link to its `rfed.node`, send /rfed/offer, send
-    /rfed/get if anything is wanted, close the link. No identity is shown: an old-version node
-    asks for none."""
+    """A round with an old-version node: open a link to its `rfed.node`, send /rfed/offer with the
+    empty list, send /rfed/get if anything is wanted, close the link. No identity is shown: an
+    old-version node asks for none."""
 
     aspects = ("rfed", "node")
     offer_path, get_path = "/rfed/offer", "/rfed/get"
@@ -219,11 +223,6 @@ class OldRound(Round):
 
     def identify(self, link):
         pass
-
-    def held(self, store):
-        """What goes with the offer: the ids of what the node holds for its devices, each as an
-        old-version node knows it."""
-        return self.ids(store.held_for_devices(named=True))
 
     def ids(self, ids):
         return [list(id) for id in ids]
@@ -261,7 +260,9 @@ class OldRound(Round):
         """Store what the old-version node handed over, and fan it out, as today's node does: the
         Distro Fanout for a hash that is a Distro Address registered here, the Channel Fanout
         otherwise. Nothing is checked, since nothing can be. Each item is stored under the id this
-        standard gives it, with no stamp, and the id it came under is kept beside it."""
+        standard gives it, with no stamp, and the id it came under is remembered beside it. An
+        item whose own id the node remembers is not stored or fanned out again (section 10); the
+        id it came under is remembered all the same."""
         distros, _ = self.peers.terms({hash for hash, _, _ in items})
         new = 0
         for hash, given, item in items:

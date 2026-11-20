@@ -21,7 +21,7 @@ old-version node:
     from_static_only = no
 
     [policy.default]
-    stamp_cost = 16
+    stamp_cost = 0
     stamp_flexibility = 3
     deferred_queue_limit = 256
     deferred_pull_batch_limit = 25
@@ -29,7 +29,7 @@ old-version node:
     allow_notify_registration = yes
 
     [policy.vip]
-    stamp_cost = 8
+    stamp_cost = 0
     stamp_flexibility = 2
     deferred_queue_limit = 1024
     deferred_pull_batch_limit = 25
@@ -47,6 +47,10 @@ setting is never mistaken for its default.
 hex digits, with commas between them. Every other device is in the default
 tier. A setting left out of `[policy.vip]` has the VIP tier's own default,
 whatever `[policy.default]` says.
+
+`stamp_cost = 0` asks no stamp, and it is the default of both tiers: no post
+needs a stamp until the node's operator sets a cost. One who sets a cost for
+the default tier alone asks the VIP devices none.
 
 `[peering] static_peers` lists the node's peers in the same form (section
 9.1): the `rfed.link` address of a node of this standard, or the `rfed.node`
@@ -72,6 +76,7 @@ SUBSCRIPTION_LIFE = 30 * DAY    # a channel subscription, after the device's las
 REGISTRATION_LIFE = 365 * DAY   # a Distro registration, after the device's last hello at the node
 RELAY_LIFE = 365 * DAY          # a relay, after the device's last hello at the node
 STORED_ITEM_LIFE = 30 * DAY     # a stored post or Distro message
+REMEMBERED_ID_LIFE = 180 * DAY  # the id of a post or Distro message the node has stored, after the item arrived
 QUEUE_ENTRY_LIFE = 7 * DAY
 
 # ---- Section 10, "Limits" ---------------------------------------------------
@@ -101,7 +106,7 @@ class SettingsError(Exception):
 @dataclass
 class Tier:
     """The six settings a tier has (section 10). The defaults here are the default tier's."""
-    stamp_cost: int = 16                 # the cost of its posts; 0 asks none
+    stamp_cost: int = 0                  # the cost of its posts; 0 asks none, and none is asked until the operator sets one
     stamp_flexibility: int = 3           # how far below the cost a stamp may fall
     deferred_queue_limit: int = 256      # its queue
     deferred_pull_batch_limit: int = 25  # the items in one of its pull pages
@@ -121,7 +126,7 @@ class Settings:
     static_peers: frozenset = frozenset()     # the listed peers, by address (sections 9.1 and 11)
     from_static_only: bool = False            # whether only the listed ones are peers
     default: Tier = field(default_factory=Tier)
-    vip: Tier = field(default_factory=lambda: Tier(stamp_cost=8, stamp_flexibility=2, deferred_queue_limit=1024))
+    vip: Tier = field(default_factory=lambda: Tier(stamp_flexibility=2, deferred_queue_limit=1024))
     subscribers: frozenset = frozenset()      # the Device Addresses of the VIP devices
     lxmf: dict = field(default_factory=dict)      # LXMF's own settings, as the arguments of LXMF.LXMRouter
     lxmf_storage_mb: float = 500                  # LXMF's message store, as lxmd's `message_storage_limit`

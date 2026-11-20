@@ -15,7 +15,9 @@ under the Distro.
 sync (section 9.3, peers.py) makes the same id with it. What the node stores
 for a Distro message is the `items` table of store.py: the message without
 the mark and without the stamp, the stamp and what it is worth, whether the
-message carries the mark (its kind), and when it arrived.
+message carries the mark (its kind), and when it arrived. The node remembers
+a message's id for 180 days after the message arrived (section 10), and takes
+no message in again while it does.
 
 A wake names a Distro message by `message_hash`, LXMF's transient id of it
 (section 6.3). It is taken when the message arrives and kept with each queue
@@ -196,14 +198,16 @@ class Distros:
         not a Distro Address registered here: the message is LXMF's. Otherwise
         RFed takes it: LXMF does not keep it and does not offer it to LXMF
         peers. Returns True when the message is new here, and False for one
-        the node already holds, which is not fanned out again.
+        whose id the node remembers (section 10), which is not stored or
+        fanned out again: what LXMF's own sync hands over once more, and a
+        message the node has let go of since.
         """
         distro, item, now = message[:16], message_id(message, hash), time.time()
         with self.store as store:
             store.expire(now, self.links.holds_link)
             if not store.is_distro(distro):
                 return None
-            if store.holds(item):
+            if store.remembers(item):
                 return False
             store.put(item, MESSAGE, distro, message, stamp, worth, hash, now)      # raises Full: the message is not taken
             pushes = self.fanout(store, distro, MESSAGE, item, hash, now)
@@ -272,8 +276,8 @@ class Distros:
                 return refuse("not_registered")
             if worth is None:
                 return refuse("stamp_invalid")
-            if store.holds(item):
-                return OK       # a message the node already holds is answered [true] and handed on to no one again
+            if store.remembers(item):
+                return OK       # a message whose id the node remembers is answered [true], and is not stored or handed on again
             try:
                 store.put(item, SYNC, distro, message, stamp, worth, hash, now)
             except Full as full:
