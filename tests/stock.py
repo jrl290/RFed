@@ -1,0 +1,324 @@
+"""What the node leans on in stock RNS, tried on stock RNS.
+
+The node's rules for live delivery and for pulled pages (RFed.md sections 3.1,
+3.4 and 3.5) rest on how Reticulum's link requests behave. This program tries
+each of those behaviours between two stock Reticulum instances, with no RFed
+code in between. Run it after any RNS update: a check that fails here names
+the part of rfed/link.py that has to be looked at again.
+
+    python tests/stock.py [--base-port N]
+
+The near end (this process) plays a device. The far end (a child process)
+plays a node: it holds a destination, answers requests, and sends requests
+back on the link the device opened.
+"""
+
+import argparse
+import os
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
+from harness import NETWORK_BOUND, START_BOUND, TestFailure
+
+APP, ASPECT = "rfedtest", "far"
+
+
+# --------------------------------------------------------------------------
+# The far end: a child process that plays the node
+# --------------------------------------------------------------------------
+
+def far_main(args):
+    import RNS
+    from RNS.vendor import umsgpack
+
+    events = harness.Events("far")       # from here on, whatever prints (Reticulum's log too) goes to stderr, a file
+    RNS.Reticulum(configdir=os.path.join(args.rundir, "far", "rns"))
+    identity = RNS.Identity()
+    destination = RNS.Destination(identity, RNS.Destination.IN, RNS.Destination.SINGLE, APP, ASPECT)
+    links = {}
+    order = []
+    gates = {}
+
+    def established(link):
+        links[link.link_id] = link      # `link_id`: an attribute RNS does not document, and the one name a handler is given a link by
+        link.set_link_closed_callback(lambda l: events.emit("link_closed", link=l.link_id))
+        link.set_remote_identified_callback(lambda l, i: events.emit("identified", link=l.link_id, identity=i.hash))
+        events.emit("link_established", link=link.link_id)
+    destination.set_link_established_callback(established)
+
+    def who(path, data, request_id, link_id, remote_identity, requested_at):
+        return [True, remote_identity.hash if remote_identity else None]
+
+    def echo(path, data, request_id, link_id, remote_identity, requested_at):
+        return [True, data]
+
+    def silent(path, data, request_id, link_id, remote_identity, requested_at):
+        events.emit("silent_seen", link=link_id)
+        return None
+
+    def in_order(path, data, request_id, link_id, remote_identity, requested_at):
+        order.append(data)
+        return [True]
+
+    def page(path, data, request_id, link_id, remote_identity, requested_at):
+        # The node's own way of answering a pull (section 3.5): the answer goes
+        # as a Resource whatever its size, and its conclusion is reported.
+        if data and data.get("gate"):
+            gate = gates.setdefault(data["gate"], threading.Event())
+            events.emit("page_waiting", gate=data["gate"])
+            gate.wait()
+        started = time.time()
+
+        def concluded(resource):
+            events.emit("page_concluded", status=resource.status, complete=resource.status == RNS.Resource.COMPLETE,
+                        seconds=time.time() - started, tag=(data or {}).get("tag"))
+        packed = umsgpack.packb([request_id, [True, (data or {}).get("items", []), False]])
+        RNS.Resource(packed, links[link_id], callback=concluded, request_id=request_id, is_response=True, auto_compress=False)
+        return None
+
+    for path, generator in (("/who", who), ("/echo", echo), ("/silent", silent), ("/order", in_order), ("/page", page)):
+        destination.register_request_handler(path, generator, allow=RNS.Destination.ALLOW_ALL)
+
+    def push(link, path, data, tag, hook=False):
+        started = time.time()
+
+        def answered(receipt):
+            events.emit("push_answered", tag=tag, response=receipt.get_response(), seconds=time.time() - started)
+
+        def failed(receipt):
+            events.emit("push_failed", tag=tag, seconds=time.time() - started)
+        try:
+            receipt = links[bytes.fromhex(link)].request(path, bytes.fromhex(data) if isinstance(data, str) else data,
+                                                         response_callback=answered, failed_callback=failed)
+            if hook and receipt is not False and receipt.packet_receipt is not None:
+                # What rfed/link.py does, for a request that left in one packet.
+                receipt.packet_receipt.set_timeout_callback(
+                    lambda packet_receipt: events.emit("push_timed_out", tag=tag, seconds=time.time() - started))
+            return {"sent": receipt is not False, "kind": type(receipt).__name__,
+                    "one_packet": receipt is not False and receipt.packet_receipt is not None}
+        except Exception as e:
+            return {"sent": False, "raised": f"{type(e).__name__}: {e}"}
+
+    def teardown(link):
+        links[bytes.fromhex(link)].teardown()
+        return True
+
+    def take_order():
+        taken = list(order)
+        order.clear()
+        return taken
+
+    def open_gate(gate):
+        gates.setdefault(gate, threading.Event()).set()
+        return True
+
+    def announce():
+        destination.announce(app_data=b"far")
+        return True
+
+    events.emit("ready", destination=destination.hash)
+    harness.serve_commands(events, {"push": push, "teardown": teardown, "take_order": take_order,
+                                    "open_gate": open_gate, "announce": announce})
+    os._exit(0)
+
+
+# --------------------------------------------------------------------------
+# The near end: this process plays a device and holds the checks
+# --------------------------------------------------------------------------
+
+class Near:
+    """One link from a device to the far end, with blocking helpers for the checks."""
+
+    def __init__(self, RNS, far_hash, identity=None, handlers=None):
+        self.RNS = RNS
+        far_identity = RNS.Identity.recall(far_hash)
+        self.destination = RNS.Destination(far_identity, RNS.Destination.OUT, RNS.Destination.SINGLE, APP, ASPECT)
+        for path, generator in (handlers or {}).items():
+            self.destination.register_request_handler(path, generator, allow=RNS.Destination.ALLOW_ALL)
+        self.up = threading.Event()
+        self.closed = threading.Event()
+        self.link = RNS.Link(self.destination, established_callback=lambda l: self.up.set(),
+                             closed_callback=lambda l: self.closed.set())
+        if not self.up.wait(NETWORK_BOUND):
+            raise TestFailure("the link to the far end did not come up within 5 s")
+        if identity:
+            self.link.identify(identity)
+
+    def send(self, path, data=None):
+        """Send a request; return (done event, result dict)."""
+        done, result = threading.Event(), {"sent_at": time.time()}
+
+        def answered(receipt):
+            result.update(answer=receipt.get_response(), seconds=time.time() - result["sent_at"])
+            done.set()
+
+        def failed(receipt):
+            result.update(failed=True, seconds=time.time() - result["sent_at"])
+            done.set()
+        self.link.request(path, data, response_callback=answered, failed_callback=failed)
+        return done, result
+
+    def ask(self, path, data=None, bound=NETWORK_BOUND):
+        done, result = self.send(path, data)
+        if not done.wait(bound):
+            raise TestFailure(f"no answer to {path} within {bound} s")
+        return result
+
+
+def body(args):
+    def run_body(log, checks, cleanup):
+        import RNS
+        port = args.base_port
+        harness.check_ports_free([port])
+        # The near end's own log shows warnings and errors only; they go to this program's output.
+        harness.write_rns_config(os.path.join(log.rundir, "near", "rns"), servers=[("near", port)], loglevel=2)
+        harness.write_rns_config(os.path.join(log.rundir, "far", "rns"), clients=[("to_near", port)], loglevel=args.loglevel)
+        RNS.Reticulum(configdir=os.path.join(log.rundir, "near", "rns"))
+
+        heard = threading.Event()
+
+        class Heard:
+            aspect_filter = f"{APP}.{ASPECT}"
+
+            def received_announce(self, destination_hash, announced_identity, app_data):
+                heard.set()
+        RNS.Transport.register_announce_handler(Heard())
+
+        far = harness.Child(log, [sys.executable, os.path.abspath(__file__), "--role", "far", "--rundir", log.rundir], "far")
+        cleanup(far.stop)
+        far_hash = bytes.fromhex(far.wait_event("ready", START_BOUND)["destination"])
+        # The far end's TCP client connected while its Reticulum started, so one
+        # announce is enough.
+        far.request("announce")
+        if not heard.wait(NETWORK_BOUND):
+            raise TestFailure("the far end's announce was not heard within 5 s")
+        log.note(f"far end {far_hash.hex()} heard; RNS {RNS.__version__}")
+
+        me = RNS.Identity()
+
+        # ---- 3.1: the identify is taken in before a request sent right after it
+        seen = []
+        for _ in range(30):
+            near = Near(RNS, far_hash, identity=me)
+            seen.append(near.ask("/who")["answer"])
+            near.link.teardown()
+        checks.check("3.1", "a request sent right after the identify finds the caller known, 30 links out of 30",
+                     all(a == [True, me.hash] for a in seen), f"{sum(a == [True, me.hash] for a in seen)} of 30")
+
+        near = Near(RNS, far_hash)
+        checks.equal("3.1", "a request on a link with no identify finds no caller", near.ask("/who")["answer"], [True, None])
+        near.link.teardown()
+
+        # ---- 3.1 rule 4: are a link's requests handled in the order they arrive?
+        near = Near(RNS, far_hash, identity=me)
+        link_id = near.link.link_id
+        far.wait_event("identified", link=link_id.hex())
+        rounds, late = 20, 0
+        for _ in range(rounds):
+            pending = [near.send("/order", n) for n in range(25)]
+            for done, _ in pending:
+                if not done.wait(NETWORK_BOUND):
+                    raise TestFailure("an /order request was not answered within 5 s")
+            if far.request("take_order") != list(range(25)):
+                late += 1
+        checks.note("3.1", "25 requests sent back to back on one link",
+                    f"handled out of their order in {late} of {rounds} rounds: RNS starts a thread for each request")
+
+        # ---- 3.5: an answer sent as a Resource whatever its size, and its proof
+        result = near.ask("/page", {"items": [b"a", b"bc"], "tag": "small"})
+        checks.equal("3.5", "a small answer sent as a Resource reaches the requester whole",
+                     result.get("answer"), [True, [b"a", b"bc"], False])
+        ev = far.wait_event("page_concluded", tag="small")
+        checks.check("3.5", "the sender is told when the requester has proven it", ev["complete"], ev)
+        big = [os.urandom(40000) for _ in range(5)]
+        result = near.ask("/page", {"items": big, "tag": "big"})
+        ev = far.wait_event("page_concluded", tag="big")
+        checks.check("3.5", "a 200 kB answer the same way", result.get("answer") == [True, big, False] and ev["complete"], ev)
+
+        # ---- 3.5: a page that is not proven
+        done, result = near.send("/page", {"items": [b"lost"], "tag": "unproven", "gate": "g1"})
+        far.wait_event("page_waiting", gate="g1")
+        near.link.teardown()
+        far.wait_event("link_closed", link=link_id.hex())
+        far.request("open_gate", gate="g1")
+        ev = far.wait_event("page_concluded", tag="unproven")
+        checks.check("3.5", "a page whose link has closed concludes as not proven, at once",
+                     not ev["complete"] and ev["seconds"] < 1.0, ev)
+
+        # ---- 3.4: a request from the far end to the device, on the device's link
+        pushed = []
+
+        def delivery(path, data, request_id, link_id, remote_identity, requested_at):
+            pushed.append(data)
+            return [True]
+
+        def mute(path, data, request_id, link_id, remote_identity, requested_at):
+            pushed.append(("mute", data))
+            return None
+        near = Near(RNS, far_hash, identity=me, handlers={"/delivery": delivery, "/mute": mute})
+        link_hex = near.link.link_id.hex()
+        far.wait_event("link_established", link=link_hex)
+        sent = far.request("push", link=link_hex, path="/delivery", data=b"small".hex(), tag="p1")
+        ev = far.wait_event("push_answered", tag="p1")
+        checks.check("3.4", "the far end's request on the device's link is answered [true]",
+                     sent["sent"] and ev["response"] == [True] and pushed == [b"small"], f"{sent} {ev}")
+        blob = os.urandom(60000)
+        far.request("push", link=link_hex, path="/delivery", data=blob.hex(), tag="p2")
+        ev = far.wait_event("push_answered", tag="p2")
+        checks.check("3.4", "a 60 kB request (sent as a Resource) the same way", ev["response"] == [True] and pushed[-1] == blob, ev)
+
+        # ---- 3.4: no answer within Reticulum's own request timeout
+        # Two requests that are never answered, each in one packet: one left to
+        # Reticulum's own failed callback, one with the hook rfed/link.py sets.
+        far.request("push", link=link_hex, path="/mute", data=b"x".hex(), tag="p3")
+        sent = far.request("push", link=link_hex, path="/mute", data=b"x2".hex(), tag="p3-hooked", hook=True)
+        ev = far.wait_event("push_timed_out", 20.0, tag="p3-hooked")
+        checks.check("3.4", "a request in one packet that is never answered: its packet receipt times out at Reticulum's own "
+                            "request timeout (11.25 s and six round trips), which is where rfed/link.py takes \"no answer\" from",
+                     sent["one_packet"] and 11.0 <= ev["seconds"] <= 13.5, f"{sent} {ev}")
+        if far.no_event("push_failed", 3.0, tag="p3"):
+            checks.note("3.4", "the same request, left to Reticulum's failed callback",
+                        "not reported failed: RNS reports it only for a request sent as a Resource. That is why the hook is there")
+        else:
+            checks.note("3.4", "the same request, left to Reticulum's failed callback",
+                        "reported failed: RNS now reports it, and the hook in rfed/link.py can go")
+
+        # ---- 3.4: the link closing first
+        far.request("push", link=link_hex, path="/mute", data=b"y".hex(), tag="p4")
+        time.sleep(0.2)
+        near.link.teardown()
+        ev = far.wait_event("link_closed", link=link_hex)
+        closed_at = ev["t"]
+        try:
+            ev = far.wait_event("push_failed", 20.0, tag="p4")
+            checks.note("3.4", "a request pending when its link closes", f"reported failed {ev['t'] - closed_at:.2f} s after the close")
+        except TestFailure:
+            checks.note("3.4", "a request pending when its link closes", "NOT reported failed within 20 s of the close")
+        sent = far.request("push", link=link_hex, path="/delivery", data=b"z".hex(), tag="p5")
+        checks.note("3.4", "a request on a link that has closed", str(sent))
+
+        # ---- 3.2: the far end closing a link
+        near = Near(RNS, far_hash, identity=me)
+        far.wait_event("link_established", link=near.link.link_id.hex())
+        started = time.time()
+        far.request("teardown", link=near.link.link_id.hex())
+        told = near.closed.wait(NETWORK_BOUND)
+        checks.check("3.2", "a link the far end closes is reported closed at the device", told, f"{time.time() - started:.3f} s")
+    return run_body
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--role")
+    p.add_argument("--rundir")
+    p.add_argument("--base-port", type=int, default=47150)
+    p.add_argument("--loglevel", type=int, default=5, help="the far end's Reticulum log level")
+    a = p.parse_args()
+    if a.role == "far":
+        far_main(a)
+    else:
+        code = harness.run("stock", body(a))
+        os._exit(code)

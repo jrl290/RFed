@@ -1,0 +1,145 @@
+"""Channels (RFed.md section 4).
+
+A node knows a channel as a 16-byte hash and nothing more. It stores posts
+under that hash and hands them to the devices subscribed to it.
+
+    4.1  /channel/subscribe, /channel/unsubscribe
+    4.2  /channel/publish: the stamp, the post's id, what is stored
+    4.3  Channel Fanout
+    4.4  /channel/pull
+
+`post_id` and `stamp_value` are the one place where a post's id is made and
+its stamp is weighed. Node peer sync (section 9.3, stage 5) makes the same id
+and checks the same stamp again with them.
+"""
+
+import time
+
+import RNS
+from LXMF import LXStamper
+
+from .link import OK, is_hash, refuse
+from .settings import POST_BYTES
+from .store import Full
+
+STAMP_BYTES = 32        # an LXMF stamp
+STAMP_ROUNDS = 16       # expand_rounds of a post's workblock
+
+
+def post_id(channel, post):
+    """A post's id: the first 16 bytes of SHA-256(channel | post), so it is the same at every node."""
+    return RNS.Identity.full_hash(channel + post)[:16]
+
+
+def stamp_value(channel, post, stamp):
+    """What a post's stamp is worth, weighed with LXMF's own stamper; 0 when there is none.
+
+        material  = channel (16 bytes) followed by post
+        workblock = LXStamper.stamp_workblock(SHA-256(material), expand_rounds = 16)
+        value     = LXStamper.stamp_value(workblock, stamp)
+    """
+    if stamp is None:
+        return 0
+    # UNDOCUMENTED, in that LXMF describes no stamper calls at all. The standard names these two.
+    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(channel + post), expand_rounds=STAMP_ROUNDS)
+    return LXStamper.stamp_value(workblock, stamp)
+
+
+class Channels:
+    def __init__(self, links, store, settings):
+        self.links = links
+        self.store = store
+        self.settings = settings
+        links.serve("/channel/subscribe", self._subscribe)
+        links.serve("/channel/unsubscribe", self._unsubscribe)
+        links.serve("/channel/publish", self._publish)
+        links.serve("/channel/pull", self._pull)
+
+    # ---- 4.1 Subscribing -----------------------------------------------------
+
+    def _subscribe(self, caller, data):
+        """[channel, wake]: make the caller a subscriber of the channel here, or change its wake flag."""
+        if not (type(data) is list and len(data) == 2 and is_hash(data[0]) and type(data[1]) is bool):
+            return refuse("invalid")
+        channel, wake = data
+        if not self.settings.tier(caller.device).allow_subscription:
+            return refuse("not_allowed")
+        with self.store as store:
+            store.expire(time.time(), self.links.holds_link)
+            if store.is_distro(channel):
+                return refuse("is_distro")
+            store.subscribe(caller.device, channel, wake)
+        return OK
+
+    def _unsubscribe(self, caller, data):
+        """channel: end the subscription. [true] also when there was nothing to end."""
+        if not is_hash(data):
+            return refuse("invalid")
+        with self.store as store:
+            store.expire(time.time(), self.links.holds_link)
+            store.unsubscribe(caller.device, data)
+        return OK
+
+    # ---- 4.2 Posting ---------------------------------------------------------
+
+    def _publish(self, caller, data):
+        """[channel, post, stamp]: store the post with its stamp, answer [true], and fan it out.
+        The caller need not be subscribed."""
+        if not (type(data) is list and len(data) == 3 and is_hash(data[0]) and type(data[1]) is bytes
+                and (data[2] is None or (type(data[2]) is bytes and len(data[2]) == STAMP_BYTES))):
+            return refuse("invalid")
+        channel, post, stamp = data
+        if len(post) > POST_BYTES:
+            return refuse("too_large")
+        # valid when  value >= cost - flexibility, both those of the caller's tier.
+        # A missing stamp is worth 0, so it passes only where the tier asks no more.
+        tier = self.settings.tier(caller.device)
+        if stamp_value(channel, post, stamp) < tier.stamp_cost - tier.stamp_flexibility:
+            return refuse("stamp_invalid")
+        item, now = post_id(channel, post), time.time()
+        with self.store as store:
+            store.expire(now, self.links.holds_link)
+            if store.is_distro(channel):
+                return refuse("is_distro")
+            if store.holds(item):
+                return OK       # a post the node already holds is answered [true] and is not fanned out again
+            try:
+                store.put(item, channel, post, stamp, now)
+            except Full as full:
+                RNS.log(f"A post was refused: {full}", RNS.LOG_WARNING)
+                return refuse("failed")
+            pushes = self.fanout(store, channel, item, now)
+        self.links.push(pushes, "/channel/delivery", [channel, post])
+        return OK
+
+    # ---- 4.3 Channel Fanout --------------------------------------------------
+
+    def fanout(self, store, channel, item, now):
+        """For each device subscribed to the channel at this node, the poster's own device included:
+
+            if the device holds its link here:
+                push /channel/delivery; done when it answers [true]
+            otherwise, or when the push is not confirmed:
+                queue the post for the device under the channel
+                if its subscription has the wake flag: wake it      (section 6, stage 3: Links.queued)
+
+        Call it inside the transaction that stored the post: then a post that
+        is stored is also noted for each of its subscribers, whatever happens
+        to the node next. Returns the pushes to send with `Links.push`. A post
+        that arrives from another node is fanned out the same way (section
+        9.3, stage 5).
+        """
+        pushes = []
+        for device in store.subscribers(channel):
+            push = self.links.hand(store, device, channel, item, now)
+            if push is not None:
+                pushes.append(push)
+        return pushes
+
+    # ---- 4.4 Pulling ---------------------------------------------------------
+
+    def _pull(self, caller, data):
+        """channel: the caller's queued posts of that channel. The caller need not be subscribed any longer."""
+        if not is_hash(data):
+            return refuse("invalid")
+        return self.links.page(caller, data)
