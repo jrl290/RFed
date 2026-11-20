@@ -328,6 +328,18 @@ def defaults(rig, c, cleanup):
              v.ask("/channel/publish", [X, post(9), stamp(X, post(9), exactly=5)]), v.ask("/channel/publish", [X, post(10), None])],
             [[True], [False, "stamp_invalid"], [False, "stamp_invalid"]])
     v.close()
+    session.close()
+
+    # ---- and once more, with a cost that is not above its flexibility
+    how = node.stop()
+    node.write_settings("[policy.default]\nstamp_cost = 2\n")
+    first = node.start()
+    session, _ = poster.hello(node)
+    c.equal("10", "a cost at or below its flexibility is announced and asks nothing (valid when value >= cost - flexibility): with "
+                  "stamp_cost = 2 and the flexibility left at the default of 3 the node announces 2, and a post with no stamp is "
+                  "accepted",
+            [how.endswith("terminated (0)"), unpack(rig.heard[first][3]), session.ask("/channel/publish", [X, post(11), None])],
+            [True, [b"rfed", 2, 3, True], [True]])
     the_end(node, c, session)
 
 
@@ -1015,7 +1027,7 @@ deferred_pull_batch_limit = 3
 
 
 def small(rig, c, cleanup):
-    node = Node(rig, "small", SMALL)
+    node = Node(rig, "small", SMALL, loglevel=7)        # log level 7: Reticulum says when it takes in a path
     cleanup(node.stop)
     before = node.start(announces=False)
     quiet = rig.silent(before, 2.0)
@@ -1047,6 +1059,11 @@ def small(rig, c, cleanup):
     watcher = subscribe(Device("watcher"), node, S, stay=True)      # holds its link: it sees each fanout
     sleeper = Device("sleeper")                                     # holds none: the posts wait for it
     subscribe(sleeper, node, S)
+    napper = Device("napper")                                       # holds none either, and is woken for each post that
+    session, _ = napper.hello(node)                                 # waits for it: a relay, and the wake flag
+    session.ask("/channel/subscribe", [S, True])
+    relay(session, hosting(node, napper))
+    session.close()
     whole = os.urandom(3000)
     c.equal("10", "limit_mb = 0.003: a post of 3000 bytes fits the store, the older posts making room", post(poster, S, whole), [True])
     c.equal("10", "a post larger than all the storage is refused [false, \"failed\"]", post(poster, S, os.urandom(3001)), [False, "failed"])
@@ -1054,11 +1071,14 @@ def small(rig, c, cleanup):
     for body in (a, b, d, e):                                       # the fourth pushes the first out of the store
         post(poster, S, body)
     watcher.wait_pushes(5)
+    napper.alias.wait_wakes(5)
     post(poster, S, e)
     c.check("10", "when the store is full the oldest items are dropped to make room: a post the node still holds is not fanned out again",
             watcher.quiet(5))
     c.check("10", "and neither is one the store has dropped to make room: the node remembers its id (section 10). Handed in again, "
-                  "it is answered [true], and it is not stored or fanned out", same(post(poster, S, a), [True]) and watcher.quiet(5))
+                  "it is answered [true], and it is not stored or fanned out: no device is pushed it, and the one that holds no "
+                  "link and has a relay and the wake flag is not woken for it",
+            same(post(poster, S, a), [True]) and watcher.quiet(5) and napper.alias.quiet(5, 0))
 
     # ---- what the store has dropped for the storage limit, and a peer that still offers it
     peer = ScriptedNode(rig, "a peer of the small node")
@@ -1071,11 +1091,15 @@ def small(rig, c, cleanup):
     line = node.wait_rounds(peer.address, 1, mark)[0]
     get = peer.wait_asked(1, "/node/get")[0]
     pushed = watcher.wait_pushes(6)[5:]
+    wakes = napper.alias.wait_wakes(6)[5:]
     c.check("9.2", "an item the node has dropped for the storage limit is wanted from no peer. A peer offers the two posts the store "
                    "let go of to make room, and one the node has never had: the node asks for that one alone, takes it in, and "
                    "hands its device nothing else",
             same(get[2], [post_id(S, never_here)]) and worked(line) == [3, 1, 1, 1]
             and same(pushed, [["/channel/delivery", [S, never_here]]]) and watcher.quiet(6), [harness.brief(get[2]), tails([line]), len(pushed)])
+    c.check("10", "and no device is woken for either of the two: the device that holds no link and has a relay and the wake flag "
+                  "is sent one wake, for the post that is new here, and no other",
+            same(wakes, [[node.hash, post_hash(S, never_here), S]]) and napper.alias.quiet(6, 0), wakes)
     peer.offer = REFUSES
     session, answer = sleeper.hello(node)
     c.equal("3.5", "nothing that waits for a device is lost when the store lets go of it: the device pulls each post whole, the two "
