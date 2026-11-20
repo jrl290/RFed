@@ -1950,10 +1950,12 @@ propagation_stamp_cost_flexibility = 13
 
 
 def hand_up(session, message):
-    """Upload one message on the device's link, with 32 bytes for its stamp: at the nodes of these runs
-    LXMF's flexibility is as large as its cost, so a stamp is worth enough whatever it is worth.
-    Returns the message."""
-    answer = session.ask("/propagation/upload", upload(message, os.urandom(32)))
+    """Upload one message on the device's link. At the nodes of these runs LXMF's flexibility is as
+    large as its cost, so a stamp is worth enough whatever it is worth. The stamp is still made to be
+    worth 1 or more: LXMF 1.1.1 names the file of a message whose stamp is worth 0 without the worth,
+    and at its next start it indexes only the files whose names have one, so such a message is in
+    LXMF's folder and not in its store once the node has been started again. Returns the message."""
+    answer = session.ask("/propagation/upload", upload(message, pn_stamp(message, at_least=1)))
     if not same(answer, [True]):
         raise TestFailure(f"{session.device.name}: /propagation/upload was answered {harness.brief(answer)}")
     return message

@@ -128,7 +128,9 @@ class Wakes:
         """The one thread wakes leave from, in the order they came due.
 
         A wake is noted inside a request, or inside one of Reticulum's own
-        callbacks. Neither waits for it to be encrypted and sent.
+        callbacks. Neither waits for it to be encrypted and sent. What is due
+        is held in memory only, until it has left or been dropped: a wake is
+        never kept.
         """
         while True:
             wake, message, relays = self.leaving.get()
