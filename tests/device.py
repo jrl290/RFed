@@ -14,13 +14,20 @@ stock LXMF (`LXMF.LXMessage`), and a Distro's announce by stock RNS.
 An `Outsider` is a third Reticulum instance, in a process of its own
 (tests/outsider.py), joined to the node alone. It hears what the node sends
 into the network, and it runs a stock LXMF client. A `Peer` is a stock LXMF
-propagation node, in a process of its own too (tests/peer.py).
+propagation node, in a process of its own too (tests/peer.py). A `Bridge` is
+a stand-in for a push bridge, in a process of its own (tests/bridge.py).
+
+A device is woken through its `Alias` (section 6): the alias hosts the
+device's wake address in the rig's Reticulum, where a wake arrives as one
+packet, and it opens the wakes that come as pushes through a bridge.
 
 Time is moved by ageing: with the node stopped, `Node.age` moves every time in
 its store into the past. So the lifetimes of RFed.md section 10 are checked on
 the real program, across real restarts, with no test switch in the node.
 """
 
+import base64
+import json
 import os
 import signal
 import sqlite3
@@ -61,6 +68,8 @@ class Rig:
         self.heard_else = []                # the same, of every other address (a node's lxmf.propagation)
         self.heard_more = threading.Condition()
         RNS.Transport.register_announce_handler(self)
+        self.pacing = threading.Lock()
+        self.announced = 0.0                # when the rig last announced an address of its own
 
     @staticmethod
     def _interrupted(number, frame):
@@ -95,11 +104,31 @@ class Rig:
         with self.heard_more:
             return not self.heard_more.wait_for(lambda: len(self.heard) > after, within)
 
+    def pace(self):
+        """Let enough time pass since the rig's last announce of an address of its own.
+
+        Reticulum counts the announces that arrive on an interface. On one
+        that is less than two hours old, more than 3 a second make it hold
+        back every announce of an address it does not know, for half a minute
+        or more. The scripted devices all announce through the one interface
+        the node has to the rig, so their announces are kept apart. Call it
+        too before something that makes the rig's Reticulum announce by itself
+        (it answers a path request for an address it hosts).
+        """
+        with self.pacing:
+            time.sleep(max(0.0, self.announced + 0.75 - time.time()))
+            self.announced = time.time()
+
+    def announce(self, destination):
+        """Announce an address the rig hosts (a device's wake address)."""
+        self.pace()
+        destination.announce()
+
 
 class Node:
     """The node under test: the real program, in a folder of its own."""
 
-    def __init__(self, rig, name, settings=None, outside=False):
+    def __init__(self, rig, name, settings=None, outside=False, loglevel=None):
         self.rig = rig
         self.name = name
         self.outside = rig.port + 1 if outside else None    # where an Outsider joins the node
@@ -113,7 +142,7 @@ class Node:
         self.wrote = threading.Condition()
         os.makedirs(self.folder)
         harness.write_rns_config(self.rnsconfig, servers=[("outside", self.outside)] if outside else [],
-                                 clients=[("to_devices", rig.port)], loglevel=rig.node_loglevel)
+                                 clients=[("to_devices", rig.port)], loglevel=loglevel or rig.node_loglevel)
         if settings is not None:            # with none, the node has no settings file and runs on its defaults
             with open(os.path.join(self.folder, "config"), "w", encoding="utf-8") as f:
                 f.write(settings)
@@ -136,8 +165,9 @@ class Node:
         self.proc = subprocess.Popen(self.command(), cwd=harness.REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf-8")
         self.ended = None
-        threading.Thread(target=self._read, args=(self.proc, os.path.join(self.folder, f"output-{self.starts}.log")),
-                         daemon=True).start()
+        self.reader = threading.Thread(target=self._read, args=(self.proc, os.path.join(self.folder, f"output-{self.starts}.log")),
+                                       daemon=True)
+        self.reader.start()
         self.wait_log("is up", START_BOUND, mark)
         self.up_at = time.time()
         if announces:
@@ -175,6 +205,20 @@ class Node:
         with self.wrote:
             return [line for line in self.lines[mark:] if text in line]
 
+    def wait_lines(self, text, count, mark=0, bound=NETWORK_BOUND):
+        """The lines the program has written, from line `mark` on, that hold `text`, once there are
+        `count` of them; fewer when `bound` has passed first."""
+        def found():
+            return [line for line in self.lines[mark:] if text in line]
+        with self.wrote:
+            self.wrote.wait_for(lambda: len(found()) >= count, bound)
+            return found()
+
+    def learns_path(self, address, mark=0, bound=NETWORK_BOUND):
+        """Wait until the node's Reticulum has taken in a path to `address`, from its line `mark` on.
+        Reticulum says so in its own log, at its log level 7 (`loglevel` of this node)."""
+        return self.wait_log(f"Destination {RNS.prettyhexrep(address)} is now", bound, mark)
+
     def stop(self):
         """Tell the program to stop (SIGTERM). Returns how it went, in words."""
         if self.proc is None:
@@ -184,6 +228,7 @@ class Node:
             return f"{self.name} had exited ({self.proc.returncode})"
         how = harness.stop_process(self.proc)
         self.ended = time.time()
+        self.reader.join(NETWORK_BOUND)     # so that `lines` holds everything the program wrote, to its last line
         return f"{self.name} {how} ({self.proc.returncode})"
 
     def kill(self):
@@ -191,6 +236,7 @@ class Node:
         self.proc.kill()
         self.proc.wait()
         self.ended = time.time()
+        self.reader.join(NETWORK_BOUND)
 
     # ---- the node's store, looked at only while the node is stopped ----------
 
@@ -227,6 +273,7 @@ class Device:
         self.name = name
         self.identity = identity or RNS.Identity()
         self.address = RNS.Destination.hash(self.identity, "lxmf", "delivery")
+        self.alias = None       # its `Alias`, once it has one (section 6.2)
 
     def link(self, node, identify=True):
         return Session(self, node, identify)
@@ -251,6 +298,60 @@ class Device:
         if plain is None:
             raise TestFailure(f"{self.name}: a message for its address could not be decrypted with its identity")
         return LXMF.LXMessage.unpack_from_bytes(message[:16] + plain).content.decode("utf-8")
+
+
+class Alias:
+    """A device's alias: the one identity it makes for wakes alone, and keeps (section 6.2).
+    The device's wake address is `rfed.notify` under the alias."""
+
+    def __init__(self, rig, name):
+        self.rig = rig
+        self.name = name
+        self.identity = RNS.Identity()
+        self.key = self.identity.get_public_key()
+        self.address = RNS.Destination.hash(self.identity, "rfed", "notify")
+        self.hosted = None          # the wake address as the device hosts it (section 6.5), once it does
+        self.packets = []           # (data, size of the whole packet) of every packet that arrived at the wake address
+        self.woken = threading.Condition()
+
+    def host(self, announce=True, ratchets=False):
+        """Host the wake address in the rig's Reticulum, so that a wake reaches the device as one
+        packet (section 6.5), and with `announce` announce it. With `ratchets` the address takes
+        only packets encrypted to its ratchet, never ones encrypted to the alias's own key."""
+        self.hosted = RNS.Destination(self.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "rfed", "notify")
+        if ratchets:
+            self.hosted.enable_ratchets(os.path.join(self.rig.log.rundir, "devices", f"{self.identity.hexhash}.ratchets"))
+            self.hosted.enforce_ratchets()
+        self.hosted.set_packet_callback(self._arrived)
+        if announce:
+            self.rig.announce(self.hosted)
+        return self
+
+    def _arrived(self, data, packet):
+        # Reticulum has decrypted the packet for the wake address: `data` is what the node packed.
+        with self.woken:
+            self.packets.append((data, len(packet.raw)))
+            self.woken.notify_all()
+
+    def wait_wakes(self, count, bound=NETWORK_BOUND):
+        """The wakes that arrived straight at the wake address, each as [node, message, channel],
+        once there are `count` of them."""
+        with self.woken:
+            if not self.woken.wait_for(lambda: len(self.packets) >= count, bound):
+                raise TestFailure(f"{self.name}: {len(self.packets)} wakes arrived at its wake address, {count} were expected")
+            return [umsgpack.unpackb(data) for data, _ in self.packets]
+
+    def quiet(self, count, within=QUIET):
+        """True when no wake beyond the first `count` arrives at the wake address within `within` seconds."""
+        with self.woken:
+            return not self.woken.wait_for(lambda: len(self.packets) > count, within)
+
+    def open(self, push):
+        """Open a wake that came as a push through a bridge, with the alias alone: [node, message, channel]."""
+        plain = self.identity.decrypt(base64.b64decode(push["payload"]["rfed"]["wake"]))
+        if plain is None:
+            raise TestFailure(f"{self.name}: a pushed wake could not be decrypted with the alias")
+        return umsgpack.unpackb(plain)
 
 
 class Distro:
@@ -454,6 +555,16 @@ def unpack(app_data):
     return umsgpack.unpackb(app_data)
 
 
+def post_hash(channel, post):
+    """The hash a wake names a post by (section 6.3): SHA-256(channel | post), worked out as a device would."""
+    return RNS.Identity.full_hash(channel + post)
+
+
+def wake_id(wake_address, message):
+    """The `id` a wake carries through a bridge (section 6.3): the first 16 bytes of SHA-256(wake address | message)."""
+    return RNS.Identity.full_hash(wake_address + message)[:16]
+
+
 # ---- what a device makes (sections 5 and 8) ----------------------------------
 
 MARK = b"rfed.distro.sync"      # the 16 ASCII bytes in front of a Distro Sync message (section 5.5)
@@ -599,3 +710,76 @@ class Peer:
     def holds(self, transient_id, within=0.0):
         """Whether LXMF's store there holds the message; with `within`, whether it comes to hold it in that time."""
         return self.child.request("holds", within + NETWORK_BOUND, transient_id=transient_id.hex(), within=within)
+
+
+class Bridge:
+    """A stand-in for a push bridge, in a process of its own (tests/bridge.py), joined to the rig and to
+    the node. It files tokens and writes each push to a file; nothing in it talks to Apple or Google.
+    With `announces` false it announces nothing, and is known to none until it is asked for."""
+
+    def __init__(self, rig, node, name, announces=True):
+        self.rig = rig
+        self.name = name
+        self.child = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "bridge.py"), "--name", name,
+                                             "--rundir", rig.log.rundir, "--ports", str(rig.port), str(node.outside)]
+                                   + ([] if announces else ["--silent"]), name)
+        ready = self.child.wait_event("ready", START_BOUND)
+        self.address = bytes.fromhex(ready["address"])      # its rfed.push address
+        self.file = ready["pushes"]
+        if announces:
+            rig.wait_other(self.address, 1, NETWORK_BOUND, f"{name}'s announce")
+
+    def stop(self):
+        return f"{self.name} {self.child.stop()}"
+
+    def found_by_rig(self):
+        """Let the rig, and only the rig, learn the way to a bridge that has not announced: it asks
+        the network for the path, and the bridge answers the one that asked."""
+        RNS.Transport.request_path(self.address)
+        ends = time.time() + NETWORK_BOUND
+        while not RNS.Transport.has_path(self.address) and time.time() < ends:
+            time.sleep(0.05)
+        if not RNS.Transport.has_path(self.address):
+            raise TestFailure(f"{self.name} did not answer the rig's path request within 5 s")
+
+    def ask(self, path, data, alias=None):
+        """One request on a new link to the bridge's rfed.push, identified with `alias` when one is given
+        (section 6.4). Returns the answer."""
+        up, done, got = threading.Event(), threading.Event(), []
+        link = RNS.Link(RNS.Destination(RNS.Identity.recall(self.address), RNS.Destination.OUT, RNS.Destination.SINGLE, "rfed", "push"),
+                        established_callback=lambda link: up.set())
+        if not up.wait(NETWORK_BOUND):
+            raise TestFailure(f"a link to {self.name} did not come up within 5 s")
+        if alias is not None:
+            link.identify(alias.identity)
+
+        def answered(receipt):
+            got.append(receipt.get_response())
+            done.set()
+        if link.request(path, data, response_callback=answered, failed_callback=lambda receipt: done.set()) is False:
+            raise TestFailure(f"{path} could not be sent to {self.name}")
+        if not done.wait(NETWORK_BOUND) or not got:
+            raise TestFailure(f"{self.name} did not answer {path} within 5 s")
+        link.teardown()
+        return got[0]
+
+    def register(self, alias, token, environment=None):
+        """A device registers its push token, on a link identified with its alias."""
+        return self.ask("/register", [token, environment], alias)
+
+    def wait_push(self, token, bound=NETWORK_BOUND):
+        """The next push the bridge writes for `token`: (the push, the data its wake packet carried
+        as the bridge read it, the size of that whole packet as it travelled)."""
+        event = self.child.wait_event("push", bound, token=token)
+        return event["push"], bytes.fromhex(event["data"]), event["packet"]
+
+    def no_push(self, token, within=QUIET):
+        return self.child.no_event("push", within, token=token)
+
+    def wait_dropped(self, why, bound=NETWORK_BOUND, **fields):
+        return self.child.wait_event("dropped", bound, why=why, **fields)
+
+    def written(self):
+        """Every push in the bridge's file, in the order it was written."""
+        with open(self.file) as f:
+            return [json.loads(line) for line in f]

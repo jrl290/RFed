@@ -114,6 +114,7 @@ class Links:
         self.links = {}         # link id -> Held: every link open to this node
         self.of_device = {}     # Device Address -> Held: the device's link at this node (section 3.2, step 2)
         self.served = {}        # request path -> what answers it; filled at the node's start, by `serve`
+        self.stopping = False   # set once, by `close_all`
         # Section 8: how many messages LXMF holds for a caller, or None when LXMF
         # cannot say. propagation.py puts LXMF's own count here.
         self.lxmf_holds = lambda identity: 0
@@ -152,18 +153,19 @@ class Links:
             held = self.links.pop(link_id(link), None)
             if held is None:
                 return
-            self._gone(store, held)
+            # A node that is stopping wakes no one for what its own stop leaves unconfirmed.
+            self._gone(store, held, no_wake="the node is stopping" if self.stopping else None)
             if self.of_device.get(held.device) is held:
                 del self.of_device[held.device]
                 store.unregister_if_idle(held.device)       # section 7.1
 
-    def _gone(self, store, held, wake=True):
+    def _gone(self, store, held, no_wake=None):
         """A link stops being a device's link: what was in flight on it was not delivered."""
         held.hello = False
         entries = store.link_gone(held.id) + [passing.entry for passing in held.passing]
         held.passing.clear()
         for entry in entries:
-            self.queued(store, *entry, wake=wake)
+            self.queued(store, *entry, no_wake=no_wake)
             RNS.log(f"A push to {RNS.prettyhexrep(entry[0])} was not confirmed (its link is gone); {self._waits(entry)}", RNS.LOG_VERBOSE)
 
     @staticmethod
@@ -176,6 +178,7 @@ class Links:
     def close_all(self):
         """The node is stopping: tell every caller now, so that none waits for a link that is gone."""
         with self.store:
+            self.stopping = True
             links = [held.link for held in self.links.values()]
         for link in links:
             link.teardown()
@@ -249,7 +252,7 @@ class Links:
             if earlier is not None:
                 # What was in flight on the earlier link counts as not delivered, and the
                 # device is not woken for it: this answer counts what waits.
-                self._gone(store, earlier, wake=False)
+                self._gone(store, earlier, no_wake="its new hello counts what waits")
             # 4: section 7.2 (stage 4): a hello that makes a silent registration active queues
             #    what arrived in the last `since` seconds. At any other hello `since` is ignored.
             # 5: the answer. No delivery starts: the device pulls what list 4 names.
@@ -305,7 +308,7 @@ class Links:
         held.passing.add(passing)
         return held, passing
 
-    def queued(self, store, device, kind, hash, digest, wake=True):
+    def queued(self, store, device, kind, hash, digest, no_wake=None):
         """Something for a device was not given live: the device holds no link here, or did not confirm the push.
 
         Every "wake it" of the standard comes here and nowhere else, with what
@@ -317,13 +320,14 @@ class Links:
             LXMF_MESSAGE  an LXMF message for the Device Address (`hash` is that address again).
                           It is not queued: LXMF's store holds it
 
-        `digest` is the hash a wake names the item by. `wake` is False in the
-        one case where the table is not asked: the device's new hello has
-        replaced the link, and its answer counts what waits (section 3.2).
+        `digest` is the hash a wake names the item by. `no_wake` says why the
+        table is not asked, in the two cases where it is not: the device's new
+        hello has replaced the link, and its answer counts what waits (section
+        3.2); and the node is stopping, so that the device sees its link close.
         It is called inside the store's transaction; a wake leaves once the
         transaction is done.
         """
-        outcome = self.wake(store, device, kind, hash, digest) if wake else "no wake, its new hello counts what waits"
+        outcome = self.wake(store, device, kind, hash, digest) if no_wake is None else f"no wake, {no_wake}"
         RNS.log(f"Not given live to {RNS.prettyhexrep(device)}: {WHAT[kind]} under {RNS.prettyhexrep(hash)}; {outcome}",
                 RNS.LOG_VERBOSE)
 

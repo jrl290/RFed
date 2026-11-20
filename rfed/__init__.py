@@ -9,6 +9,7 @@ Read the modules in this order:
     channels.py     section 4: channels
     propagation.py  section 8: the LXMF propagation node, and what RFed does with what it takes in
     distros.py      section 5: Distros
+    wakes.py        section 6: relays, and the wake a device is sent when it holds no link
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

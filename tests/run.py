@@ -1,17 +1,17 @@
-"""Stages 1 and 2 of the RFed node, checked against RFed.md: sections 2, 3, 4,
-5 and 8, and the parts of section 10 they use.
+"""Stages 1 to 3 of the RFed node, checked against RFed.md: sections 2, 3, 4,
+5, 6 and 8, and the parts of section 10 they use.
 
     python tests/run.py [--base-port N] [--only RUN ...]
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices on
-stock RNS (tests/device.py). Nine runs, each with a node of its own:
+stock RNS (tests/device.py). Eleven runs, each with a node of its own:
 
     defaults   no settings file: the defaults of section 10, and LXMF's own
     main       most of sections 2, 3 and 4, and the lifetimes of section 10
     no-cost    a node that asks no stamp; the default queue and page limits
     small      small limits: the tier's settings and the storage limit
-    closed     a node whose settings take no subscriptions
+    closed     a node whose settings take no subscriptions and no relays
     settings   settings files, and a store, the node must not start with
     distros    sections 5 and 8: Distros and the LXMF propagation node, with a
                third Reticulum instance that listens and a stock LXMF client
@@ -19,6 +19,10 @@ stock RNS (tests/device.py). Nine runs, each with a node of its own:
     peers      section 8 between nodes: a stock LXMF propagation node beside
                the node, and LXMF's own sync between the two (about 100 s:
                LXMF's own schedule)
+    wakes      section 6: relays, the table of 6.1 in every state, the wake
+               straight to a device and through a stand-in for a push bridge
+               (tests/bridge.py), no path, and a relay's year
+    bounds     the two bounds at which Distro Sync wakes (section 5.5)
 
 Run it on a machine where nothing else uses the ports (the base port and the
 two after it). It starts Reticulum instances that reach only 127.0.0.1, and
@@ -26,6 +30,7 @@ stops every one of them at its end.
 """
 
 import argparse
+import base64
 import os
 import sqlite3
 import subprocess
@@ -36,8 +41,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import RNS
 
 import harness
-from device import (MARK, QUIET, Device, Distro, Node, Outsider, Peer, Rig, Session, channel, lxmf_app_data, pn_stamp, pn_stamp_value,
-                    stamp, stamp_value, synced, transient_id, unpack, upload, upload_at_lxmf)
+from device import (MARK, QUIET, Alias, Bridge, Device, Distro, Node, Outsider, Peer, Rig, Session, channel, lxmf_app_data, post_hash,
+                    pn_stamp, pn_stamp_value, stamp, stamp_value, synced, transient_id, unpack, upload, upload_at_lxmf, wake_id)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
 
 HOUR = 3600
@@ -65,8 +70,6 @@ REQUESTS = {
     "/propagation/upload": [0.0, [b"a message"]],
     "/propagation/get": [None, None],
 }
-OF_A_LATER_STAGE = ["/notify/register", "/notify/unregister"]      # section 6, stage 3
-BUILT = [path for path in REQUESTS if path not in OF_A_LATER_STAGE]
 
 
 def all_are(answers, want):
@@ -119,9 +122,27 @@ def logs(node, text, mark=0, bound=NETWORK_BOUND):
         return False
 
 
-def not_given_live(device, what, under):
-    """The line the node writes where section 6.1 decides a wake (Links.queued). No wake is sent before stage 3."""
-    return f"Not given live to {pretty(device.address)}: {what} under {pretty(under)}"
+def not_given_live(device, what, under, outcome=None):
+    """The line the node writes where section 6.1 decides a wake (Links.queued): what was not given
+    live, and with `outcome` what came of it, a wake or the reason for none."""
+    return f"Not given live to {pretty(device.address)}: {what} under {pretty(under)}" + (f"; {outcome}" if outcome else "")
+
+
+def hosting(node, device, announce=True, ratchets=False):
+    """Give the device an alias that hosts its wake address (section 6.5). With `announce` the address
+    is announced, and the node's Reticulum has taken in the path when this returns: the node must
+    run at Reticulum's log level 7, where it says so."""
+    device.alias = Alias(node.rig, f"{device.name}'s alias").host(announce, ratchets)
+    if announce:
+        node.learns_path(device.alias.address)
+    return device.alias
+
+
+def relay(session, alias, bridge=None):
+    """Register a relay (section 6.2): straight to the wake address, or through `bridge`."""
+    answer = session.ask("/notify/register", [alias.key, bridge.address if bridge else None])
+    if not same(answer, [True]):
+        raise TestFailure(f"{session.device.name}: /notify/register was answered {harness.brief(answer)}")
 
 
 def propagation_address(node):
@@ -181,6 +202,8 @@ def defaults(rig, c, cleanup):
             session.ask("/channel/publish", [X, post(2), stamp(X, post(2), exactly=12)]), [False, "stamp_invalid"])
     c.equal("4.2", "default tier: a missing stamp is refused [false, \"stamp_invalid\"]",
             session.ask("/channel/publish", [X, post(3), None]), [False, "stamp_invalid"])
+    c.equal("10", "allow_notify_registration is yes by default: a node with no settings takes a relay",
+            [session.ask("/notify/register", [Alias(rig, "the poster's alias").key, None]), len(session.ask("/hello", HELLO)[3])], [[True], 1])
     lxmf_defaults(node, c)
     c.check("2", "the default announce interval is long: one announce of rfed.link was heard in the whole run", len(rig.heard) == first + 1,
             f"{len(rig.heard) - first} heard")
@@ -303,7 +326,7 @@ def the_link(node, c):
     answers = {path: session.ask(path, data) for path, data in REQUESTS.items() if path not in ("/hello", "/forget")}
     c.check("3.1", f"rule 5: before its hello a device is refused each of the other {len(answers)} requests with [false, \"no_hello\"]",
             all_are(answers, [False, "no_hello"]), others(answers, [False, "no_hello"]))
-    answers = {path: session.ask(path, None) for path in BUILT if path not in ("/hello", "/forget")}
+    answers = {path: session.ask(path, None) for path in REQUESTS if path not in ("/hello", "/forget")}
     c.check("3.1", "rule 5: whatever their data", all_are(answers, [False, "no_hello"]), others(answers, [False, "no_hello"]))
     c.equal("3.1", "rule 5: a hello that is refused opens nothing",
             [session.ask("/hello", [True]), session.ask("/channel/pull", ANY)], [[False, "invalid"], [False, "no_hello"]])
@@ -404,9 +427,6 @@ def the_requests(node, c):
         c.check("3.3", f"{path}: data that is not what the standard describes is refused [false, \"invalid\"] ({len(wrong)} forms)",
                 all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
     c.equal("3.3", "none of them was acted on: the device has nothing registered", session.ask("/hello", HELLO), [True, [], [], [], [], 0, None])
-    answers = {path: session.ask(path, REQUESTS[path]) for path in OF_A_LATER_STAGE}
-    c.check("3.3", f"a request of a later stage is answered, never left silent: until its stage is built it is refused "
-                   f"[false, \"failed\"] ({len(answers)} requests)", all_are(answers, [False, "failed"]), others(answers, [False, "failed"]))
 
 
 def channels(node, c, need, later):
@@ -895,11 +915,11 @@ def small(rig, c, cleanup):
 
 
 # ==============================================================================
-# closed: a node whose settings take no subscriptions
+# closed: a node whose settings take no subscriptions and no relays
 # ==============================================================================
 
 def closed(rig, c, cleanup):
-    node = Node(rig, "closed", "[policy.default]\nstamp_cost = 0\nallow_subscription = no\n")
+    node = Node(rig, "closed", "[policy.default]\nstamp_cost = 0\nallow_subscription = no\nallow_notify_registration = no\n")
     cleanup(node.stop)
     node.start()
     X = channel("closed")
@@ -908,6 +928,14 @@ def closed(rig, c, cleanup):
             session.ask("/channel/subscribe", [X, False]), [False, "not_allowed"])
     c.equal("4.1", "and nothing is registered", session.ask("/hello", HELLO)[1], [])
     c.equal("4.2", "a post is taken all the same", session.ask("/channel/publish", [X, b"a post", None]), [True])
+    alias = Alias(rig, "the hopeful's alias")
+    c.equal("6.2", "allow_notify_registration = no: /notify/register is refused [false, \"not_allowed\"], straight and through a bridge",
+            [session.ask("/notify/register", [alias.key, None]), session.ask("/notify/register", [alias.key, ANY])],
+            [[False, "not_allowed"]] * 2)
+    c.equal("6.2", "data of the wrong form is refused [false, \"invalid\"] there too: the form is looked at first",
+            session.ask("/notify/register", [alias.key]), [False, "invalid"])
+    c.equal("6.2", "nothing is registered, and /notify/unregister is answered [true] as at any node",
+            [session.ask("/hello", HELLO)[3], session.ask("/notify/unregister", [alias.address, None])], [[], [True]])
     the_end(node, c, session)
 
 
@@ -1214,8 +1242,8 @@ def catching(node, c, outsider, later):
     c.check("5.3", "a device reads it with the Distro's identity; the client had encrypted it to the ratchet of the announce the node sent on",
             content == "to the family, from a stock LXMF client" and by_ratchet, [title, content, by_ratchet])
     c.check("5.3", "for a device registered under the Distro that holds no link the message is queued, and the node comes to where it "
-                   "wakes the device (section 6: no wake is sent before stage 3; the log names what stage 3 decides by)",
-            logs(node, not_given_live(away, "a Distro message", family.address), mark))
+                   "decides about the wake (section 6.1). This device has no relay, so it is not woken",
+            logs(node, not_given_live(away, "a Distro message", family.address, "no wake, the device has no relay"), mark))
     session, answer = away.hello(node)
     c.equal("3.2", "list 4 of that device's hello names the Distro Address, and how many messages wait under it", answer[4], [[family.address, 1]])
     c.equal("5.4", "and /distro/pull hands the message over, as a Resource", session.pull(), ([True, [message], False], True))
@@ -1341,8 +1369,8 @@ def distro_sync(node, c, later):
                    "/lxmf/delivery, an ordinary LXMF message for the Distro", l.wait_pushes(1), [["/lxmf/delivery", message]])
     c.check("5.5", "not to the caller", p.quiet(0))
     c.check("5.5", "for one that holds no link it is queued, and the node comes to where it decides about the wake, with the message "
-                   "known as a Distro Sync message (it wakes for none before the bounds of this section: stage 3)",
-            logs(node, not_given_live(watch, "a Distro Sync message", mine.address), mark))
+                   "known as a Distro Sync message (the `bounds` run has the bounds; this device has no relay, and is not woken)",
+            logs(node, not_given_live(watch, "a Distro Sync message", mine.address, "no wake, the device has no relay"), mark))
     c.equal("5.5", "a Distro Sync message the node already holds is answered [true]",
             p.ask("/distro/sync", synced(message, pn_stamp(marked, at_least=NEED))), [True])
     c.check("5.5", "and handed on to no one again", l.quiet(1) and p.quiet(0, 0))
@@ -1444,10 +1472,11 @@ def lxmf_on_the_link(node, c, outsider, later):
     mark = len(node.lines)
     refused = send_up(a, ann, ben.identity, "refused by ben's device")
     b.wait_pushes(2)
-    c.check("8", "case 3: when the push is not confirmed the node comes to where it wakes the device (section 6: stage 3), with the "
-                 "message known as an LXMF message for its Device Address. The message waits in LXMF's store, not in RFed's queue",
+    c.check("8", "case 3: when the push is not confirmed the node comes to where it wakes the device (the `wakes` run has the wake "
+                 "itself; this device has no relay), with the message known as an LXMF message for its Device Address. The message "
+                 "waits in LXMF's store, not in RFed's queue",
             logs(node, f"A push to {pretty(ben.address)} was not confirmed (the device answered", mark)
-            and logs(node, not_given_live(ben, "an LXMF message", ben.address), mark)
+            and logs(node, not_given_live(ben, "an LXMF message", ben.address, "no wake, the device has no relay"), mark)
             and same(b.ask("/hello", HELLO)[4:6], [[], 1]))
     b.answer = None
     mark = len(node.lines)
@@ -1810,7 +1839,7 @@ propagation_stamp_cost_target = 13
 
 
 def peers_run(rig, c, cleanup):
-    node = Node(rig, "peers", PEERS, outside=True)
+    node = Node(rig, "peers", PEERS, outside=True, loglevel=7)     # log level 7: Reticulum says when it takes in a path
     cleanup(node.stop)
     node.start()
     peer = Peer(rig, node, "lxmf-node")                             # a stock LXMF propagation node, joined to the node
@@ -1822,7 +1851,10 @@ def peers_run(rig, c, cleanup):
     family = Distro(rig, "family")
     there, away = Device("there"), Device("away")
     live = register(there, node, family, stay=True)     # holds its link
-    register(away, node, family)                        # holds none
+    hosting(node, away)                                 # holds none, and has a relay: it hosts its wake address
+    session = register(away, node, family, stay=True)
+    relay(session, away.alias)
+    session.close()
 
     # ---- the two find each other, as any two LXMF propagation nodes do
     c.check("8", "to other LXMF propagation nodes the node's LXMF is one of them: a stock one that hears the node's lxmf.propagation "
@@ -1859,9 +1891,15 @@ def peers_run(rig, c, cleanup):
             sent[0] in came and family.read(came[sent[0]])[1] == texts[0], pushes)
     c.check("8", "case 2, from a peer: a message for the Device Address of a device that holds its link is pushed to it",
             sent[1] in came and there.read(came[sent[1]]) == texts[1], pushes)
-    c.check("8", "case 3, from a peer: for a device registered here that holds no link, the node comes to where it wakes the device "
-                 "(section 6: stage 3), with the message known as an LXMF message for its Device Address",
-            logs(node, not_given_live(away, "an LXMF message", away.address), mark))
+    c.check("8", "case 3, from a peer: for a device registered here that holds no link, the node comes to where it wakes the device, "
+                 "with the message known as an LXMF message for its Device Address",
+            logs(node, not_given_live(away, "an LXMF message", away.address, "a wake goes to its 1 relay(s)"), mark))
+    wakes = away.alias.wait_wakes(3)
+    c.check("6.1", "and that device, which has a relay, is woken for each of the three that arrived while it held no link, whatever way "
+                   "they came: the other device's message for the Distro, and from the peer a message for the Distro and one for its "
+                   "Device Address. Each wake names this node and LXMF's id of its message",
+            sorted(wake[1] for wake in wakes) == sorted([transient_id(inward), sent[0], sent[2]])
+            and all(wake[0] == node.hash and wake[2] is None for wake in wakes) and away.alias.quiet(3), wakes)
     session, answer = away.hello(node)
     c.equal("3.2", "that device's next hello: list 4 counts both messages for the Distro, the device's and the peer's, and position 5 "
                    "the LXMF message LXMF holds for its Device Address", answer[4:6], [[[family.address, 2]], 1])
@@ -1897,8 +1935,644 @@ def peers_run(rig, c, cleanup):
             kept, [False, False, True, True, True, True])
 
 
+# ==============================================================================
+# wakes: section 6
+# ==============================================================================
+
+WAKES = """
+[policy.default]
+stamp_cost = 0
+
+[propagation]
+propagation_stamp_cost_target = 13
+propagation_stamp_cost_flexibility = 13
+"""
+
+
+def hand_up(session, message):
+    """Upload one message on the device's link, with 32 bytes for its stamp: at the nodes of these runs
+    LXMF's flexibility is as large as its cost, so a stamp is worth enough whatever it is worth.
+    Returns the message."""
+    answer = session.ask("/propagation/upload", upload(message, os.urandom(32)))
+    if not same(answer, [True]):
+        raise TestFailure(f"{session.device.name}: /propagation/upload was answered {harness.brief(answer)}")
+    return message
+
+
+def fetch(session):
+    """Fetch every message LXMF holds for the caller, as an LXMF client does it with LXMF's /get: ask
+    what there is, ask for it, and say what it now has, so that LXMF deletes it."""
+    ids = session.ask("/propagation/get", [None, None])
+    if not ids:
+        return []
+    messages = session.ask("/propagation/get", [ids, None])
+    session.ask("/propagation/get", [None, ids])
+    return messages
+
+
+def in_order(rows):
+    """The rows of the hello's list 3, in one order: by wake address, the relay with no bridge first."""
+    return sorted(rows, key=lambda row: (row[0], row[1] or b""))
+
+
+def wakes_run(rig, c, cleanup):
+    # Reticulum's log level 7 at this node: there it says when it takes in a path, which is what
+    # the checks wait for before they expect a wake to leave.
+    node = Node(rig, "wakes", WAKES, outside=True, loglevel=7)
+    cleanup(node.stop)
+    node.start()
+    bridge = Bridge(rig, node, "bridge")        # a stand-in for a push bridge (tests/bridge.py)
+    cleanup(bridge.stop)
+    node.learns_path(bridge.address)
+
+    relays(node, c, bridge)
+    the_table(node, c)
+    through_a_bridge(node, c, bridge)
+    no_path(node, c, cleanup)
+    replaced_link(node, c)
+    how = bridge.stop()
+    c.check("node", "the stand-in bridge stops when it is told to", how.endswith("exited"), how)
+    relay_lifetimes(rig, node, c)
+
+
+def relays(node, c, bridge):
+    rig = node.rig
+    device = Device("relays")
+    alias, second, third = Alias(rig, "an alias"), Alias(rig, "a second alias"), Alias(rig, "a third alias")
+    key, wake_address = alias.key, alias.address
+    session, answer = device.hello(node)
+    c.equal("3.2", "list 3 of the hello is empty for a device with no relay", answer[3], [])
+
+    def listed():
+        return in_order(session.ask("/hello", HELLO)[3])
+
+    # ---- 6.2 /notify/register
+    forms = [None, key, [key], [key, None, None], [key[:63], None], [key + b"\x00", None], [key.hex(), None], [None, None],
+             [key, b"short"], [key, bridge.address + b"\x00"], [key, bridge.address.hex()], [key, False], {"alias": key, "bridge": None}]
+    answers = [session.ask("/notify/register", data) for data in forms]
+    c.check("6.2", f"/notify/register: data that is not [bin(64) alias public key, bin(16) bridge or nil] is refused "
+                   f"[false, \"invalid\"] ({len(forms)} forms)", all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+    c.equal("6.2", "the alias is never the device's own identity: a device that names its own key as its alias is refused "
+                   "[false, \"invalid\"] (how this build reads it), straight and through a bridge",
+            [session.ask("/notify/register", [device.identity.get_public_key(), None]),
+             session.ask("/notify/register", [device.identity.get_public_key(), bridge.address])], [[False, "invalid"]] * 2)
+    c.equal("6.2", "64 bytes that are no key, so that nothing can be encrypted to them, are refused [false, \"invalid\"] (how this "
+                   "build reads it; 2 cases)",
+            [session.ask("/notify/register", [bytes(64), None]), session.ask("/notify/register", [bytes(32) + key[32:], bridge.address])],
+            [[False, "invalid"]] * 2)
+    c.equal("6.2", "none of them registered anything", listed(), [])
+
+    c.equal("6.2", "/notify/register [alias public key, nil] is answered [true]", session.ask("/notify/register", [key, None]), [True])
+    c.equal("3.2", "list 3 of the hello names the relay as [wake address, nil]; the wake address is rfed.notify under the alias",
+            listed(), [[RNS.Destination.hash(alias.identity, "rfed", "notify"), None]])
+    c.equal("6.2", "a relay registered twice is answered [true], and stays one relay",
+            [session.ask("/notify/register", [key, None]), listed()], [[True], [[wake_address, None]]])
+    c.equal("6.2", "a device may register both: the same alias through a bridge is a second relay, [wake address, bridge]",
+            [session.ask("/notify/register", [key, bridge.address]), listed()],
+            [[True], [[wake_address, None], [wake_address, bridge.address]]])
+
+    # ---- the limit
+    four = in_order([[wake_address, None], [wake_address, bridge.address], [second.address, None], [second.address, bridge.address]])
+    c.equal("10", "relays for one device: 4. A third and a fourth are taken",
+            [session.ask("/notify/register", [second.key, None]), session.ask("/notify/register", [second.key, bridge.address]), listed()],
+            [[True], [True], four])
+    c.equal("10", "a fifth is refused [false, \"too_many\"]", session.ask("/notify/register", [third.key, None]), [False, "too_many"])
+    c.equal("6.2", "with four kept, one of the four registered again is still answered [true], and nothing changes",
+            [session.ask("/notify/register", [second.key, bridge.address]), listed()], [[True], four])
+
+    # ---- 6.2 /notify/unregister
+    forms = [None, wake_address, [wake_address], [wake_address, None, None], [wake_address[:15], None], [wake_address.hex(), None],
+             [key, None], [None, None], [wake_address, b"short"], [wake_address, False], {"wake address": wake_address, "bridge": None}]
+    answers = [session.ask("/notify/unregister", data) for data in forms]
+    c.check("6.2", f"/notify/unregister: data that is not [bin(16) wake address, bin(16) bridge or nil] is refused "
+                   f"[false, \"invalid\"] ({len(forms)} forms)", all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
+    three = [row for row in four if row != [second.address, bridge.address]]
+    c.equal("6.2", "/notify/unregister [wake address, bridge] is answered [true], and removes that one relay and no other",
+            [session.ask("/notify/unregister", [second.address, bridge.address]), listed()], [[True], three])
+    c.equal("6.2", "it is answered [true] also when there is no such relay, and then removes nothing (3 cases: one removed before, an "
+                   "alias never registered, a bridge the relay does not go through)",
+            [session.ask("/notify/unregister", [second.address, bridge.address]), session.ask("/notify/unregister", [third.address, None]),
+             session.ask("/notify/unregister", [second.address, wake_address]), listed()], [[True], [True], [True], three])
+    c.equal("10", "with one removed there is room for one again, and for no more",
+            [session.ask("/notify/register", [third.key, None]), session.ask("/notify/register", [third.key, bridge.address]), len(listed())],
+            [[True], [False, "too_many"], 4])
+
+    # ---- 3.6 /forget
+    c.equal("3.6", "/forget ends the device's relays: list 3 of its next hello is empty", [session.ask("/forget"), listed()], [[True], []])
+    session.close()
+
+
+def the_table(node, c):
+    """Section 6.1: every row of the table in every state, for one device with one relay, straight to
+    the wake address it hosts."""
+    rig = node.rig
+    flagged, unflagged = channel("wakes/flagged"), channel("wakes/unflagged")
+    home = Distro(rig, "wakes/home")
+    tab, mate = Device("tab"), Device("mate")
+    hosting(node, tab)
+    session = register(tab, node, home, stay=True)
+    session.ask("/channel/subscribe", [flagged, True])
+    session.ask("/channel/subscribe", [unflagged, False])
+    relay(session, tab.alias)
+    session.close()
+    m = register(mate, node, home, stay=True)       # the Distro's other device: it sends, holds its link, and confirms
+    number = iter(range(1, 1000))
+
+    def post(hash):
+        body = f"post {next(number)} for the table".encode()
+        m.ask("/channel/publish", [hash, body, None])
+        return body
+
+    def for_distro():
+        return hand_up(m, mate.message_to(home.identity, f"message {next(number)} for the Distro"))
+
+    def distro_sync():
+        message = mate.message_to(home.identity, f"Distro Sync message {next(number)}")
+        m.ask("/distro/sync", synced(message, os.urandom(32)))
+        return message
+
+    def for_device():
+        return hand_up(m, mate.message_to(tab.identity, f"message {next(number)} for the device"))
+
+    def pull_distro(session):
+        return session.pull()[0][1]
+
+    # Each row of the table: what arrived, what the node's log calls it, what it is queued under, how it
+    # arrives, how the device collects it, its hash as the device works it out from what it collected,
+    # the wake's channel, and whether the table wakes for it (or why not).
+    rows = [
+        ("an LXMF message for its Device Address", "an LXMF message", tab.address, for_device, fetch, transient_id, None, True),
+        ("a message for its Distro", "a Distro message", home.address, for_distro, pull_distro, transient_id, None, True),
+        ("a Distro Sync message from another of the user's devices", "a Distro Sync message", home.address, distro_sync, pull_distro,
+         transient_id, None, "no wake, Distro Sync is below its bounds"),
+        ("a post in a channel it subscribes to with the wake flag", "a post", flagged, lambda: post(flagged),
+         lambda session: session.pull(flagged)[0][1], lambda body: post_hash(flagged, body), flagged, True),
+        ("a post in a channel it subscribes to without the wake flag", "a post", unflagged, lambda: post(unflagged),
+         lambda session: session.pull(unflagged)[0][1], lambda body: post_hash(unflagged, body), None,
+         "no wake, the subscription has no wake flag"),
+    ]
+    CONFIRMS, NO_LINK, REFUSES, CLOSES = ("holds its link and confirms", "holds no link", "holds its link and does not confirm",
+                                          "holds a link that closes with the push on its way")
+    woken = 0       # how many wakes the device has had
+    for row, what, under, arrive, collect, hash_of, wake_channel, wakes in rows:
+        for state in (CONFIRMS, NO_LINK, REFUSES, CLOSES):
+            mark = len(node.lines)
+            session = None
+            if state != NO_LINK:
+                session, _ = tab.hello(node)
+                session.answer = {CONFIRMS: [True], REFUSES: [False, "busy"], CLOSES: None}[state]
+            item = arrive()
+            pushed = session is None or same(session.wait_pushes(1), [["/channel/delivery", [under, item]] if what == "a post"
+                                                                      else ["/lxmf/delivery", item]])
+            if state == CONFIRMS:
+                nothing_more = not logs(node, f"Not given live to {pretty(tab.address)}", mark, QUIET) and tab.alias.quiet(woken, 0)
+                collect(session)        # an LXMF message stays in LXMF's store until the device says it has it
+                session.close()
+                c.check("6.1", f"{row}; the device {state}: nothing more. The node comes to no wake", pushed and nothing_more)
+                continue
+            if state == CLOSES:
+                session.close()
+                session = None
+            if wakes is True:
+                wake = tab.alias.wait_wakes(woken + 1)[woken]
+                woken += 1
+            else:
+                said = logs(node, not_given_live(tab, what, under, wakes), mark)
+                silent = tab.alias.quiet(woken)
+            # Woken or not, the device comes for it.
+            if session is None:
+                session, _ = tab.hello(node)
+            else:
+                session.answer = [True]
+            items = collect(session)
+            session.close()
+            kept = "it stays in LXMF's store" if what == "an LXMF message" else "it is queued"
+            if wakes is True:
+                c.check("6.1", f"{row}; the device {state}: {kept}, and the device is woken. The wake names this node's link "
+                               f"address, the hash the device works out from the item it then collects, and "
+                               f"{'the channel' if wake_channel else 'no channel'}",
+                        pushed and same(items, [item]) and same(wake, [node.hash, hash_of(items[0]), wake_channel]), [wake, items])
+            else:
+                c.check("6.1", f"{row}; the device {state}: {kept}, and the device is not woken ({wakes.partition(', ')[2]})",
+                        pushed and said and silent and same(items, [item]), [said, silent, items])
+
+    # ---- section 8, case 3: once
+    mark = len(node.lines)
+    message = for_device()
+    wake = tab.alias.wait_wakes(woken + 1)[woken]
+    woken += 1
+    again = m.ask("/propagation/upload", upload(message, os.urandom(32)))
+    c.check("8", "case 3 happens once, when LXMF first stores the message: handed in again (with another stamp) it is answered "
+                 "[true], and the device is not woken a second time",
+            same(wake, [node.hash, transient_id(message), None]) and same(again, [True]) and tab.alias.quiet(woken)
+            and len(node.log_lines(f"Not given live to {pretty(tab.address)}", mark)) == 1, [wake, again])
+    session, _ = tab.hello(node)
+    fetch(session)
+    session.close()
+    m.close()
+
+    sizes = sorted(set((len(data), size) for data, size in tab.alias.packets))
+    c.check("6.1", f"in all the device was sent {woken} wakes: one for each case the table wakes for, and no other",
+            woken == 10 and len(tab.alias.packets) == woken, f"{len(tab.alias.packets)} arrived")
+    c.check("6.3", f"straight to the device, a wake is one packet: {sizes[0][0]} bytes packed, in a packet of {sizes[0][1]} bytes, and "
+                   f"a post's {sizes[-1][0]} bytes in a packet of {sizes[-1][1]} (a Reticulum packet is at most {RNS.Reticulum.MTU} bytes)",
+            len(sizes) == 2 and sizes[-1][1] <= RNS.Reticulum.MTU, sizes)
+
+
+def through_a_bridge(node, c, bridge):
+    """Sections 6.3 and 6.4: a wake through a push bridge, a device with two relays, and one with none."""
+    rig = node.rig
+    club = Distro(rig, "wakes/club")
+    news = channel("wakes/news")
+    bob, both, none, ghost, member = [Device(name) for name in ("bob", "both", "none", "ghost", "member")]
+    bob.alias = Alias(rig, "bob's alias")       # it hosts nothing and announces nothing: only the node and the bridge know its wake address
+    hosting(node, both, ratchets=True)          # it hosts its wake address, which takes ratchets only, and has a relay through the bridge too
+    ghost.alias = Alias(rig, "ghost's alias")   # it registers a relay through the bridge, and no token at the bridge
+
+    # ---- 6.4: the stand-in
+    c.equal("6.4", "(the stand-in bridge) a request on a link with no identity is refused [false, \"no_identity\"]",
+            [bridge.ask("/register", ["a token", None]), bridge.ask("/unregister", None)], [[False, "no_identity"]] * 2)
+    c.equal("6.4", "(the stand-in bridge) a device registers its push token on a link identified with its alias: /register [token, "
+                   "environment or nil] is answered [true]",
+            [bridge.register(bob.alias, "bob's token", "production"), bridge.register(both.alias, "both's token")], [[True], [True]])
+    c.equal("6.4", "(the stand-in bridge) the token is filed under the wake address of the link's identity",
+            bridge.child.request("tokens"),
+            {bob.alias.address.hex(): ["bob's token", "production"], both.alias.address.hex(): ["both's token", None]})
+
+    for device in (bob, both, none, ghost):
+        session = register(device, node, club, stay=True)
+        session.ask("/channel/subscribe", [news, True])
+        if device is not none:
+            relay(session, device.alias, bridge)
+        if device is both:
+            relay(session, both.alias)
+            c.equal("3.2", "list 3 of the hello for a device with both relays: [wake address, nil] and [wake address, bridge]",
+                    in_order(session.ask("/hello", HELLO)[3]), [[both.alias.address, None], [both.alias.address, bridge.address]])
+        session.close()
+    m = register(member, node, club, stay=True)
+
+    # ---- a message for the Distro
+    mark = len(node.lines)
+    message = hand_up(m, member.message_to(club.identity, "for the club"))
+    hash = transient_id(message)
+    push, data, size = bridge.wait_push("bob's token")
+    carried = unpack(data)
+    id = wake_id(bob.alias.address, hash)
+    c.check("6.3", "through a bridge: the node sends the bridge one packet [wake address, id, encrypted wake], and the bridge turns it "
+                   "into one push for the token filed under that wake address, with the encrypted wake as base64 under the key rfed",
+            type(carried) is list and len(carried) == 3 and carried[0] == bob.alias.address
+            and same([push["token"], push["environment"]], ["bob's token", "production"])
+            and base64.b64decode(push["payload"]["rfed"]["wake"]) == carried[2], [carried, push])
+    c.check("6.3", "id is the first 16 bytes of SHA-256(wake address | message): the push carries it as 32 hex characters under the "
+                   "key rfed, and as its collapse id",
+            carried[1] == id and push["payload"]["rfed"]["id"] == id.hex() and push["collapse_id"] == id.hex() and len(id.hex()) == 32, push)
+    wake = bob.alias.open(push)
+    c.equal("6.3", "the wake is encrypted to the alias: a device that hosts nothing and has never announced opens it with its alias "
+                   "alone. It names this node's link address, the message's hash, and no channel", wake, [node.hash, hash, None])
+    c.check("6.4", "the bridge can read neither the device's address nor what the wake is for: what it is sent holds the wake address, "
+                   "the id and the encrypted wake. The Device Address, the Distro Address and the message's hash are nowhere in it, "
+                   "and an identity that is not the alias cannot open the wake",
+            not any(secret in data for secret in (bob.address, club.address, hash)) and RNS.Identity().decrypt(carried[2]) is None, data)
+    straight = both.alias.wait_wakes(1)
+    other, other_data, other_size = bridge.wait_push("both's token")
+    c.check("6.1", "a wake goes to each of the device's relays: a device with two, one straight and one through the bridge, gets both, "
+                   "and both say the same",
+            same(straight, [[node.hash, hash, None]]) and same(both.alias.open(other), [node.hash, hash, None])
+            and other["collapse_id"] == wake_id(both.alias.address, hash).hex(), [straight, other])
+    c.check("6.3", "straight to a wake address that was announced with a ratchet and takes nothing else, the wake arrived: Reticulum "
+                   "encrypted the packet to the ratchet. The wake through the bridge is encrypted to the alias's own key, and the "
+                   "same device opened it with its alias alone", len(straight) == 1)
+    c.check("6.1", "a device with no relay is not woken: the message is queued for it, and the node says why no wake is sent",
+            logs(node, not_given_live(none, "a Distro message", club.address, "no wake, the device has no relay"), mark))
+    c.check("6.4", "(the stand-in bridge) a wake for an address it holds no token for is dropped",
+            bridge.wait_dropped("no token for the wake address", address=ghost.alias.address.hex()) is not None)
+
+    # ---- a post: the largest wake
+    body = b"a post in the news"
+    m.ask("/channel/publish", [news, body, None])
+    push, post_data, post_size = bridge.wait_push("bob's token")
+    wake = bob.alias.open(push)
+    c.equal("6.3", "a post's wake names the channel too: [node, SHA-256(channel | post), channel]", wake, [node.hash, post_hash(news, body), news])
+    c.check("6.3", f"through a bridge too every wake is one packet: {len(data)} bytes of data in a packet of {size} bytes, and the "
+                   f"largest, a post's, {len(post_data)} bytes in a packet of {post_size} (Reticulum carries up to "
+                   f"{RNS.Packet.ENCRYPTED_MDU} bytes of data in an encrypted packet of at most {RNS.Reticulum.MTU})",
+            len(data) < len(post_data) <= RNS.Packet.ENCRYPTED_MDU and size < post_size <= RNS.Reticulum.MTU,
+            [len(data), size, len(post_data), post_size])
+    c.equal("6.3", "the device with two relays gets it both ways as well",
+            [both.alias.wait_wakes(2)[1], both.alias.open(bridge.wait_push("both's token")[0])], [[node.hash, post_hash(news, body), news]] * 2)
+
+    # ---- the devices come for what the wakes named
+    session, answer = bob.hello(node)
+    pulled = [session.pull()[0][1], session.pull(news)[0][1]]
+    c.check("6.3", "the device links to the node the wake names, says hello and pulls what the answer lists: the hash each wake named "
+                   "is the one the device works out from the item it pulls",
+            same(sorted(answer[4]), sorted([[club.address, 1], [news, 1]])) and same(pulled, [[message], [body]])
+            and transient_id(pulled[0][0]) == hash and post_hash(news, pulled[1][0]) == wake[1], [answer[4], pulled])
+    session.close()
+
+    # ---- a token that is taken back
+    c.equal("6.4", "(the stand-in bridge) /unregister nil, on a link identified with the alias, is answered [true]",
+            bridge.ask("/unregister", None, bob.alias), [True])
+    hand_up(m, member.message_to(club.identity, "for the club again"))
+    c.check("6.4", "(the stand-in bridge) and the next wake for that wake address is dropped, while the other device's is pushed",
+            bridge.wait_dropped("no token for the wake address", address=bob.alias.address.hex()) is not None
+            and bridge.wait_push("both's token") is not None and bridge.no_push("bob's token"))
+    written = [push["token"] for push in bridge.written()]
+    c.check("6.4", "(the stand-in bridge) it sent each push once: its file holds two pushes for the first token and three for the other",
+            written.count("bob's token") == 2 and written.count("both's token") == 3 and len(written) == 5, written)
+    both.alias.wait_wakes(3)
+    m.close()
+
+
+def no_path(node, c, cleanup):
+    """Section 6.3: with no path, or no key for a bridge yet, the node asks the network and drops the wake."""
+    rig = node.rig
+    nat, lea, odd, sender = [Device(name) for name in ("nat", "lea", "odd", "no-path sender")]
+    s, _ = sender.hello(node)
+
+    def message_for(device, text):
+        return hand_up(s, sender.message_to(device.identity, text))
+
+    # ---- straight to a wake address the node has no path to
+    nat.alias = Alias(rig, "nat's alias").host(announce=False)      # hosted in the rig, and never announced
+    session, _ = nat.hello(node)
+    relay(session, nat.alias)
+    session.close()
+    rig.pace()          # the rig's Reticulum will answer the node's path request with an announce
+    mark = len(node.lines)
+    first = message_for(nat, "the wake for this one is dropped")
+    dropped = logs(node, f"A wake for {pretty(nat.alias.address)} was dropped: no path to the wake address. The network was asked for it", mark)
+    learned = logs(node, f"Destination {pretty(nat.alias.address)} is now", mark)
+    c.check("6.3", "with no path to the wake address the node sends nothing and drops the wake. The device hosts the address on the very "
+                   "connection the node has, where Reticulum itself would have delivered a packet sent without a path (tests/stock.py): "
+                   "nothing arrives", dropped and nat.alias.quiet(0))
+    c.check("6.3", "the node asks the network for the path: the address's host answers, and the node's Reticulum takes the path in", learned)
+    second = message_for(nat, "the wake for this one arrives")
+    wakes = nat.alias.wait_wakes(1)
+    c.check("6.3", "the next wake goes out, and the dropped one never arrives later: one wake in all, and it names the second message",
+            same(wakes, [[node.hash, transient_id(second), None]]) and nat.alias.quiet(1), wakes)
+    session, answer = nat.hello(node)
+    c.check("6.2", "a device that has only a relay registered stays registered while it holds no link: the node acted on both messages "
+                   "for it, and it fetches both", answer[5] == 2 and same(sorted(fetch(session)), sorted([first, second])), answer)
+    session.close()
+
+    # ---- through a bridge whose announce the node has not heard
+    late = Bridge(rig, node, "late-bridge", announces=False)
+    cleanup(late.stop)
+    late.found_by_rig()         # the rig alone asks for it: the device has to reach its bridge
+    lea.alias = Alias(rig, "lea's alias")
+    late.register(lea.alias, "lea's token")
+    session, _ = lea.hello(node)
+    relay(session, lea.alias, late)
+    session.close()
+    mark = len(node.lines)
+    first = message_for(lea, "dropped: the node does not know the bridge")
+    dropped = logs(node, f"A wake for {pretty(lea.alias.address)} was dropped: no path to the bridge {pretty(late.address)}, "
+                         f"or no key for it yet. The network was asked", mark)
+    learned = logs(node, f"Destination {pretty(late.address)} is now", mark)
+    c.check("6.3", "the same for a bridge whose announce the node has not heard: with no path to it and no key for it, the node sends "
+                   "nothing and drops the wake", dropped and late.no_push("lea's token"))
+    c.check("6.3", "asked, the network gives both: the bridge answers with its announce, which holds its key", learned)
+    second = message_for(lea, "arrives through the bridge")
+    push, _, _ = late.wait_push("lea's token")
+    c.check("6.3", "the next wake goes through the bridge, and the dropped one never arrives later: one push in all, for the second message",
+            same(lea.alias.open(push), [node.hash, transient_id(second), None]) and late.no_push("lea's token") and len(late.written()) == 1,
+            late.written())
+
+    # ---- a relay whose bridge address is no push bridge's
+    odd.alias = Alias(rig, "odd's alias")
+    session, _ = odd.hello(node)
+    answer = session.ask("/notify/register", [odd.alias.key, nat.alias.address])      # an address the node knows, and no rfed.push
+    session.close()
+    mark = len(node.lines)
+    message_for(odd, "its relay names no bridge")
+    c.check("6.3", "(how this build reads a relay whose bridge is an address the node knows that is no rfed.push address: the relay is "
+                   "taken, since a bridge need not be known when it is registered, and) the node sends that address nothing",
+            same(answer, [True])
+            and logs(node, f"A wake for {pretty(odd.alias.address)} was dropped: {pretty(nat.alias.address)} is not the rfed.push "
+                           f"address of a push bridge", mark) and nat.alias.quiet(1))
+    s.close()
+    how = late.stop()
+    c.check("node", "the second stand-in bridge stops when it is told to", how.endswith("exited"), how)
+
+
+def replaced_link(node, c):
+    """Section 3.2, step 2: a push still unconfirmed on a link that the same device's new hello replaces."""
+    rig = node.rig
+    pack = Distro(rig, "wakes/replaced")
+    rex, friend = Device("rex"), Device("friend")
+    hosting(node, rex)
+    first = register(rex, node, pack, stay=True)
+    relay(first, rex.alias)
+    first.answer = None                 # the device holds its link, and leaves each push unanswered
+    f = register(friend, node, pack, stay=True)
+    mark = len(node.lines)
+    for_pack = hand_up(f, friend.message_to(pack.identity, "in flight when the link is replaced"))
+    for_rex = hand_up(f, friend.message_to(rex.identity, "in flight as well"))
+    first.wait_pushes(2)
+    second, answer = rex.hello(node)
+    c.equal("3.2", "step 2: a push still unconfirmed on the earlier link counts as not delivered, and the new hello's answer counts "
+                   "what waits: list 4 names the Distro with 1 message, and position 5 the 1 LXMF message", answer[4:6], [[[pack.address, 1]], 1])
+    c.check("3.2", "the earlier link is closed", first.wait_closed())
+    c.check("3.2", "and the device is not woken for either push, though it has a relay and the table of section 6.1 would wake for both: "
+                   "the node says so, and no wake arrives",
+            logs(node, not_given_live(rex, "a Distro message", pack.address, "no wake, its new hello counts what waits"), mark)
+            and logs(node, not_given_live(rex, "an LXMF message", rex.address, "no wake, its new hello counts what waits"), mark)
+            and rex.alias.quiet(0))
+    c.equal("3.5", "the device pulls and fetches both on its new link", [second.pull(), fetch(second)], [([True, [for_pack], False], True), [for_rex]])
+
+    # ---- a link that closes by itself is another matter: the table decides
+    second.answer = None
+    again = hand_up(f, friend.message_to(pack.identity, "in flight when the link closes"))
+    second.wait_pushes(1)
+    second.close()
+    wakes = rex.alias.wait_wakes(1)
+    c.check("6.1", "(the same device, a moment later: its link closes with a push on its way, and no new hello) then the table decides, "
+                   "and the device is woken", same(wakes, [[node.hash, transient_id(again), None]]) and rex.alias.quiet(1), wakes)
+    f.close()
+
+
+def relay_lifetimes(rig, node, c):
+    """Section 10: a relay ends one year after the device's last hello at the node. And what a node
+    that stops, and starts again, does about wakes."""
+    old, kim, ren, fly, sender = [Device(name) for name in ("old", "kim", "ren", "fly", "lifetimes sender")]
+    K, F = channel("wakes/kim"), channel("wakes/fly")
+    hosting(node, ren)
+    hosting(node, fly)
+    old.alias, kim.alias = Alias(rig, "old's alias"), Alias(rig, "kim's alias")     # they host nothing
+    for device in (old, kim, ren):
+        session, _ = device.hello(node)
+        relay(session, device.alias)
+        if device is kim:
+            session.ask("/channel/subscribe", [K, True])
+        session.close()
+    s, _ = sender.hello(node)
+
+    def message_for(device, text):
+        return hand_up(s, sender.message_to(device.identity, text))
+
+    before = message_for(ren, "before the node stops")
+    c.equal("6.3", "(before the node stops) a device that hosts its wake address is woken through the path the node has to it",
+            ren.alias.wait_wakes(1), [[node.hash, transient_id(before), None]])
+
+    # ---- the node stops with two pushes on their way
+    flying, _ = fly.hello(node)
+    relay(flying, fly.alias)
+    flying.ask("/channel/subscribe", [F, True])
+    flying.answer = None                # the device holds its link, and leaves each push unanswered
+    mark = len(node.lines)
+    s.ask("/channel/publish", [F, b"on its way when the node stops", None])
+    message_for(fly, "on its way as well")
+    flying.wait_pushes(2)
+    the_end(node, c, flying)
+    c.check("6.1", "(how this build reads a node that stops with pushes on their way) the node closes its devices' links itself, and "
+                   "wakes no one for what that leaves unconfirmed: the device sees its link close",
+            len(node.log_lines(not_given_live(fly, "a post", F, "no wake, the node is stopping"), mark)) == 1
+            and len(node.log_lines(not_given_live(fly, "an LXMF message", fly.address, "no wake, the node is stopping"), mark)) == 1
+            and fly.alias.quiet(0))
+    c.equal("6.2", "(looked up in the stopped node's store) a device with one relay and nothing else registered is still registered",
+            node.rows("SELECT channels, distros, relays FROM devices WHERE address = ?", (old.address,)), [(0, 0, 1)])
+
+    # ---- 365 days less an hour
+    node.age(365 * DAY - HOUR)
+    mark = len(node.lines)
+    node.start()
+    s, _ = sender.hello(node)
+    c.check("6.1", "(the same reading) started again, the node wakes no one for what was on its way when it stopped",
+            fly.alias.quiet(0) and not node.log_lines("A wake for", mark))
+    message_for(old, "an hour short of a year")
+    c.check("10", "a relay lives one year after the device's last hello at the node: an hour short of 365 days it is still there, and a "
+                  "message for the device comes to a wake through it",
+            logs(node, not_given_live(old, "an LXMF message", old.address, "a wake goes to its 1 relay(s)"), mark))
+    rig.pace()          # the rig's Reticulum will answer the node's path request with an announce
+    mark = len(node.lines)
+    message_for(ren, "the first after the node's restart")
+    dropped = logs(node, f"A wake for {pretty(ren.alias.address)} was dropped: no path to the wake address", mark)
+    learned = logs(node, f"Destination {pretty(ren.alias.address)} is now", mark)
+    second = message_for(ren, "the second after the node's restart")
+    wakes = ren.alias.wait_wakes(2)
+    c.check("6.3", "(how stock Reticulum has it: a node that is no transport node keeps no paths over a restart) the first wake for a "
+                   "relay after the node's restart is dropped and asks the network for the path, and the next one arrives",
+            dropped and learned and same(wakes[1], [node.hash, transient_id(second), None]) and ren.alias.quiet(2), wakes)
+    session, answer = kim.hello(node)
+    c.equal("10", "after those 365 days less an hour, a device's hello finds its channel subscription ended (30 days) and its relay kept",
+            [answer[1], answer[3]], [[], [[kim.alias.address, None]]])
+    session.close()
+    session, answer = fly.hello(node)
+    c.equal("3.2", "and the device whose pushes were on their way finds the LXMF message counted at position 5 (the post's queue entry "
+                   "has outlived its 7 days)", answer[4:6], [[], 1])
+    session.close()
+    session, _ = ren.hello(node)        # a hello renews all the device has registered here
+    session.close()
+    the_end(node, c, s)
+
+    # ---- 365 days and an hour
+    node.age(2 * HOUR)
+    node.start()
+    s, _ = sender.hello(node)
+    rig.pace()
+    mark = len(node.lines)
+    message_for(old, "an hour past a year")
+    message_for(ren, "two hours after its hello")
+    c.check("10", "a hello renews the device's relays: the device that said hello two hours ago still comes to a wake",
+            logs(node, not_given_live(ren, "an LXMF message", ren.address, "a wake goes to its 1 relay(s)"), mark)
+            and logs(node, f"A wake for {pretty(ren.alias.address)} was dropped: no path to the wake address", mark))
+    c.check("10", "an hour past 365 days after its last hello a device's relay has ended: the node comes to no wake for it",
+            not logs(node, f"Not given live to {pretty(old.address)}", mark, QUIET))
+    the_end(node, c, s)
+    c.equal("10", "(looked up in the stopped node's store) the relays of the three devices that said hello again are kept; the fourth "
+                  "device's relay is gone, and with nothing registered that device is registered here no longer",
+            [sorted(node.rows("SELECT device FROM relays")), node.rows("SELECT 1 FROM devices WHERE address = ?", (old.address,))],
+            [sorted([(kim.address,), (ren.address,), (fly.address,)]), []])
+
+
+# ==============================================================================
+# bounds: the two bounds at which Distro Sync wakes (section 5.5)
+# ==============================================================================
+
+def bounds_run(rig, c, cleanup):
+    node = Node(rig, "bounds", WAKES, loglevel=7)       # log level 7: Reticulum says when it takes in a path
+    cleanup(node.stop)
+    node.start()
+    one, two = Distro(rig, "bounds/one"), Distro(rig, "bounds/two")
+    early, late, zed, sender = [Device(name) for name in ("early sleeper", "late sleeper", "zed", "bounds sender")]
+    for device in (early, late, zed):
+        hosting(node, device)
+    s = register(sender, node, one, two, stay=True)     # a device of both Distros: it sends, holds its link, and confirms
+    below = "no wake, Distro Sync is below its bounds"
+
+    def sleeps(device, distro):
+        """A device of the Distro with a relay, which holds no link."""
+        session = register(device, node, distro, stay=True)
+        relay(session, device.alias)
+        session.close()
+
+    def sync(distro, n):
+        message = sender.message_to(distro.identity, f"Distro Sync message {n}")
+        answer = s.ask("/distro/sync", synced(message, os.urandom(32)))
+        if not same(answer, [True]):
+            raise TestFailure(f"/distro/sync was answered {harness.brief(answer)}")
+        return message
+
+    # ---- 64 messages of the Distro waiting for the device
+    sleeps(early, one)
+    ordinary = hand_up(s, sender.message_to(one.identity, "an ordinary message for the Distro"))
+    c.equal("6.1", "an ordinary message for the Distro wakes the device that holds no link",
+            early.alias.wait_wakes(1), [[node.hash, transient_id(ordinary), None]])
+    sleeps(late, one)                   # registered one message later: one fewer waits for it
+    mark = len(node.lines)
+    sent = [sync(one, n) for n in range(1, 63)]
+    said = node.wait_lines(below, 124, mark)
+    c.check("5.5", "below the bound: with 63 messages of the Distro waiting for one device (the ordinary message and 62 Distro Sync "
+                   "messages) and 62 for another, no Distro Sync message has woken either",
+            len(said) == 124 and early.alias.quiet(1) and late.alias.quiet(0, 0), f"{len(said)} decisions against a wake")
+    at_bound = sync(one, 63)
+    wakes = early.alias.wait_wakes(2)
+    c.check("5.5", "at the bound: the Distro Sync message that brings a device to 64 messages of this Distro waiting wakes it (the "
+                   "ordinary message counts among them), and the device with 63 is not woken. The wake names the message's hash "
+                   "without the mark", same(wakes[1], [node.hash, transient_id(at_bound), None]) and late.alias.quiet(0), wakes[1:])
+    beyond = sync(one, 64)
+    c.check("5.5", "beyond it: the next Distro Sync message wakes both devices, the first again, with 65 waiting, and the second at its 64th",
+            same(early.alias.wait_wakes(3)[2], [node.hash, transient_id(beyond), None])
+            and same(late.alias.wait_wakes(1), [[node.hash, transient_id(beyond), None]]))
+    session, answer = early.hello(node)
+    pulled = [message for page in session.drain(bulk=True) for message in page[0]]
+    c.check("5.5", "the woken device says hello, finds 65 messages under the Distro and pulls them, none with the mark: the hashes its "
+                   "wakes named are those it works out from the 1st, the 64th and the 65th",
+            same(answer[4], [[one.address, 65]]) and same(pulled, [ordinary] + sent + [at_bound, beyond])
+            and [transient_id(pulled[n]) for n in (0, 63, 64)] == [wake[1] for wake in early.alias.wait_wakes(3)], answer[4])
+    session.close()
+    session, answer = late.hello(node)
+    c.check("5.5", "and the other its 64", same(answer[4], [[one.address, 64]])
+            and sum(len(page[0]) for page in session.drain(bulk=True)) == 64, answer[4])
+    session.close()
+
+    # ---- three-quarters of all the entries the node's queue may hold
+    crowd = [Device(f"one of twelve, {n:02}") for n in range(12)]
+    busy = channel("bounds/crowd")
+    for device in crowd:
+        subscribe(device, node, busy)
+    for n in range(255):                # 12 devices, 255 posts each: 3060 entries
+        s.ask("/channel/publish", [busy, f"crowd {n:03}".encode(), None])
+    sleeps(zed, two)
+    mark = len(node.lines)
+    for n in range(1, 12):              # and 11 for the Distro's device: 3071
+        sync(two, n)
+    said = node.wait_lines(below, 11, mark)
+    c.check("5.5", "below the other bound: with 3071 entries in the node's whole queue, 11 of them this Distro's for its device, no "
+                   "Distro Sync message has woken the device", len(said) == 11 and zed.alias.quiet(0), f"{len(said)} decisions against a wake")
+    twelfth = sync(two, 12)
+    c.equal("5.5", "at it: the Distro Sync message that brings the node's queue to 3072 entries, three-quarters of the 4096 it may hold, "
+                   "wakes its device, which has 12 messages of the Distro waiting", zed.alias.wait_wakes(1), [[node.hash, transient_id(twelfth), None]])
+    logs(node, f"A wake for {pretty(zed.alias.address)} left", mark)       # the node has done with that wake before it is stopped
+    the_end(node, c, s)
+    c.equal("10", "(looked up in the stopped node's store) the whole queue held 3072 entries then, 12 of them that device's",
+            [node.rows("SELECT COUNT(*) FROM queue")[0][0], node.rows("SELECT COUNT(*) FROM queue WHERE device = ?", (zed.address,))[0][0]],
+            [3072, 12])
+
+
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
-        "distros": distros_run, "limits": limits, "peers": peers_run}
+        "distros": distros_run, "limits": limits, "peers": peers_run, "wakes": wakes_run, "bounds": bounds_run}
 
 
 def body(args):
@@ -1935,7 +2609,7 @@ def body(args):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="Stages 1 and 2 of the RFed node, checked against RFed.md.")
+    p = argparse.ArgumentParser(description="Stages 1 to 3 of the RFed node, checked against RFed.md.")
     p.add_argument("--base-port", type=int, default=47160,
                    help="the 127.0.0.1 port the rig listens on; a node's own outside interface takes the next one, and a stock "
                         "LXMF node the one after (default %(default)s)")

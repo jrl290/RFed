@@ -29,6 +29,16 @@ from .store import POST, SYNC
 OUT, SINGLE = RNS.Destination.OUT, RNS.Destination.SINGLE
 
 
+def encrypts_to(alias):
+    """Whether a wake can be encrypted to the alias. Reticulum takes any 64 bytes for a public
+    key, and finds out that they are none only when it encrypts to them."""
+    try:
+        alias.encrypt(b"")
+        return True
+    except ValueError:
+        return False
+
+
 class Wakes:
     def __init__(self, identity, links, store, settings):
         self.links = links
@@ -87,8 +97,8 @@ class Wakes:
         if key == caller.identity.get_public_key():
             return refuse("invalid")        # the alias is never the device's own identity
         alias = identity_of(key)
-        if alias is None:
-            return refuse("invalid")
+        if alias is None or not encrypts_to(alias):
+            return refuse("invalid")        # 64 bytes that are no key
         if not self.settings.tier(caller.device).allow_notify_registration:
             return refuse("not_allowed")
         with self.store as store:
