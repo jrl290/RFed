@@ -1,28 +1,38 @@
-"""Stages 1 to 3 of the RFed node, checked against RFed.md: sections 2, 3, 4,
-5, 6 and 8, and the parts of section 10 they use.
+"""Stages 1 to 4 of the RFed node, checked against RFed.md: sections 2 to 8
+and section 10.
 
     python tests/run.py [--base-port N] [--only RUN ...]
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices on
-stock RNS (tests/device.py). Eleven runs, each with a node of its own:
+stock RNS (tests/device.py). Thirteen runs, each with a node of its own (two
+of them with two):
 
     defaults   no settings file: the defaults of section 10, and LXMF's own
     main       most of sections 2, 3 and 4, and the lifetimes of section 10
     no-cost    a node that asks no stamp; the default queue and page limits
     small      small limits: the tier's settings and the storage limit
-    closed     a node whose settings take no subscriptions and no relays
+    closed     a node whose settings take no subscriptions, no relays and no
+               backup registrations
     settings   settings files, and a store, the node must not start with
     distros    sections 5 and 8: Distros and the LXMF propagation node, with a
                third Reticulum instance that listens and a stock LXMF client
     limits     the limits of section 10 as they meet Distro messages
     peers      section 8 between nodes: a stock LXMF propagation node beside
                the node, and LXMF's own sync between the two (about 100 s:
-               LXMF's own schedule)
+               LXMF's own schedule); what that sync brings for a device whose
+               registration is silent
     wakes      section 6: relays, the table of 6.1 in every state, the wake
                straight to a device and through a stand-in for a push bridge
                (tests/bridge.py), no path, and a relay's year
     bounds     the two bounds at which Distro Sync wakes (section 5.5)
+    backup     section 7: a home node and a backup node. The silent
+               registration in every row of the table of 6.1, the hello that
+               makes it active with `since`, the hello that makes it silent
+               again, the app of 7.3 with its home node going down and coming
+               back, and a silent registration's lifetimes
+    vip        section 10: the VIP tier beside the default tier, each of the
+               six settings, and position 6 of the hello's answer
 
 Run it on a machine where nothing else uses the ports (the base port and the
 two after it). It starts Reticulum instances that reach only 127.0.0.1, and
@@ -31,10 +41,12 @@ stops every one of them at its end.
 
 import argparse
 import base64
+import math
 import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -49,6 +61,7 @@ HOUR = 3600
 DAY = 24 * HOUR
 
 HELLO = [True, None]            # an active hello
+SILENT = [False, None]          # a silent hello: the backup registration (section 7.1)
 NOTHING = [True, [], False]     # an empty page
 
 ANY = channel("any channel")
@@ -128,6 +141,12 @@ def not_given_live(device, what, under, outcome=None):
     return f"Not given live to {pretty(device.address)}: {what} under {pretty(under)}" + (f"; {outcome}" if outcome else "")
 
 
+def nothing_for(device, what, under):
+    """The line the node writes when something arrives for a device whose registration is silent
+    (Links.hand, Links.hand_lxmf): it is kept, and neither queued nor sent."""
+    return f"Nothing for {pretty(device.address)}, whose registration is silent: {what} under {pretty(under)}"
+
+
 def hosting(node, device, announce=True, ratchets=False):
     """Give the device an alias that hosts its wake address (section 6.5). With `announce` the address
     is announced, and the node's Reticulum has taken in the path when this returns: the node must
@@ -187,8 +206,8 @@ def defaults(rig, c, cleanup):
     cleanup(node.stop)
     first = node.start()
     _, address, identity, app_data = rig.heard[first]
-    c.equal("2", "a node with no settings announces [\"rfed\", 16, 3, false]: the default name, the default cost, version 3",
-            unpack(app_data), [b"rfed", 16, 3, False])
+    c.equal("2", "a node with no settings announces [\"rfed\", 16, 3, true]: the default name, the default cost, version 3, and "
+                 "backup, which is on by default", unpack(app_data), [b"rfed", 16, 3, True])
     c.equal("2", "the address it announces is rfed.link under its identity", address, RNS.Destination.hash(identity, "rfed", "link"))
 
     X = channel("defaults")
@@ -204,6 +223,10 @@ def defaults(rig, c, cleanup):
             session.ask("/channel/publish", [X, post(3), None]), [False, "stamp_invalid"])
     c.equal("10", "allow_notify_registration is yes by default: a node with no settings takes a relay",
             [session.ask("/notify/register", [Alias(rig, "the poster's alias").key, None]), len(session.ask("/hello", HELLO)[3])], [[True], 1])
+    quiet, answer = Device("backup by default").hello(node, active=False)
+    c.equal("7.1", "backup is yes by default: a node with no settings takes a backup registration, and answers a device's first "
+                   "hello, a silent one, [true, [], [], [], [], 0, nil]", answer, [True, [], [], [], [], 0, None])
+    quiet.close()
     lxmf_defaults(node, c)
     c.check("2", "the default announce interval is long: one announce of rfed.link was heard in the whole run", len(rig.heard) == first + 1,
             f"{len(rig.heard) - first} heard")
@@ -258,15 +281,19 @@ name = Näätä ✓
 announce_interval_minutes = 0.05
 backup = yes
 
+[storage]
+channel_transfer_limit_mb = 100
+channel_sync_limit_mb = 1000
+
 [policy.default]
 stamp_cost = 6
 stamp_flexibility = 2
 
-[policy.vip]
-stamp_cost = 8
+[peering]
+from_static_only = no
 
 [vip]
-subscribers = 000102030405060708090a0b0c0d0e0f
+subscribers =
 """
 
 
@@ -294,13 +321,13 @@ def the_announce(rig, node, c, first):
     at, address, identity, app_data = rig.heard[first]
     c.equal("2", "the node announces rfed.link, under its identity, at its start", address, RNS.Destination.hash(identity, "rfed", "link"))
     c.equal("2", "the app_data is [bin name in UTF-8, uint cost, uint version = 3, bool backup]",
-            unpack(app_data), ["Näätä ✓".encode("utf-8"), 6, 3, False])
+            unpack(app_data), ["Näätä ✓".encode("utf-8"), 6, 3, True])
     again_at, again, _, again_data = rig.wait_announce(first + 1, NETWORK_BOUND, "the node's second announce")
     c.check("2", "it announces again at its announce interval (set to 3 seconds here), the same address and app_data",
             again == address and again_data == app_data and 2.5 <= again_at - at <= 4.0, f"{again_at - at:.2f} s after the first")
     told = node.log_lines("is not acted on yet")
-    c.check("10", "settings of later stages (backup, the VIP tier) are taken, and the node says it does not act on them yet",
-            len(told) == 3, told)
+    c.check("10", "settings of a later stage (node peer sync: the two sync limits and from_static_only) are taken, and the node "
+                  "says it does not act on them yet", len(told) == 3, told)
 
 
 def the_link(node, c):
@@ -366,8 +393,6 @@ def the_hello(node, c, need):
     answers = [session.ask("/hello", data) for data in forms]
     c.check("3.2", f"a hello that is not [bool active, uint since or nil] is refused [false, \"invalid\"] ({len(forms)} forms)",
             all_are(answers, [False, "invalid"]), others(answers, [False, "invalid"]))
-    c.equal("3.2", "a silent hello is refused [false, \"no_backup\"] by a node that announces backup false (before stage 4: every node)",
-            session.ask("/hello", [False, None]), [False, "no_backup"])
     c.equal("3.2", "a device's first hello is answered [true, [], [], [], [], 0, nil]", session.ask("/hello", HELLO), [True, [], [], [], [], 0, None])
     c.equal("3.2", "step 4: `since` is ignored at a hello that activates no backup registration",
             [session.ask("/hello", [True, 0]), session.ask("/hello", [True, 86400])], [[True, [], [], [], [], 0, None]] * 2)
@@ -786,7 +811,7 @@ def no_cost(rig, c, cleanup):
     node = Node(rig, "no-cost", "[policy.default]\nstamp_cost = 0\n")
     cleanup(node.stop)
     first = node.start()
-    c.equal("2", "a node that asks no stamp announces its cost as nil", unpack(rig.heard[first][3]), [b"rfed", None, 3, False])
+    c.equal("2", "a node that asks no stamp announces its cost as nil", unpack(rig.heard[first][3]), [b"rfed", None, 3, True])
 
     X = channel("no cost")
     poster, _ = Device("poster").hello(node)
@@ -915,13 +940,15 @@ def small(rig, c, cleanup):
 
 
 # ==============================================================================
-# closed: a node whose settings take no subscriptions and no relays
+# closed: a node whose settings take no subscriptions, no relays and no backup registrations
 # ==============================================================================
 
 def closed(rig, c, cleanup):
-    node = Node(rig, "closed", "[policy.default]\nstamp_cost = 0\nallow_subscription = no\nallow_notify_registration = no\n")
+    node = Node(rig, "closed", "[node]\nbackup = no\n\n"
+                               "[policy.default]\nstamp_cost = 0\nallow_subscription = no\nallow_notify_registration = no\n")
     cleanup(node.stop)
-    node.start()
+    first = node.start()
+    c.equal("7.1", "backup = no: the node announces `backup` false", unpack(rig.heard[first][3]), [b"rfed", None, 3, False])
     X = channel("closed")
     session, _ = Device("hopeful").hello(node)
     c.equal("4.1", "allow_subscription = no: /channel/subscribe is refused [false, \"not_allowed\"]",
@@ -936,7 +963,25 @@ def closed(rig, c, cleanup):
             session.ask("/notify/register", [alias.key]), [False, "invalid"])
     c.equal("6.2", "nothing is registered, and /notify/unregister is answered [true] as at any node",
             [session.ask("/hello", HELLO)[3], session.ask("/notify/unregister", [alias.address, None])], [[], [True]])
+
+    # ---- 7.1: a node that takes no backup registrations
+    wary = Device("wary")
+    second = wary.link(node)
+    c.equal("7.1", "backup = no: a silent hello is refused [false, \"no_backup\"], whatever its `since`",
+            [second.ask("/hello", SILENT), second.ask("/hello", [False, 60])], [[False, "no_backup"]] * 2)
+    c.equal("3.2", "the refused hello opens nothing: the next request is refused no_hello", second.ask("/channel/pull", ANY), [False, "no_hello"])
+    c.equal("7.3", "the app that gives such a node up says /forget also when its hello was refused: it is answered [true]",
+            second.ask("/forget"), [True])
+    c.equal("7.1", "an active hello is answered there as at any node", second.ask("/hello", HELLO), [True, [], [], [], [], 0, None])
+    club = Distro(rig, "closed/club")
+    c.equal("7.1", "a silent hello that follows it on the same link is refused as well, and changes nothing: the link stays open, and "
+                   "the device is served on it as before",
+            [second.ask("/hello", SILENT), second.ask("/distro/register", club.registration(wary)), second.closed.is_set()],
+            [[False, "no_backup"], [True], False])
+    second.close()
     the_end(node, c, session)
+    c.equal("7.1", "(looked up in the stopped node's store) and the device's registration is active, as its last hello that was "
+                   "answered true said", node.rows("SELECT active FROM devices WHERE address = ?", (wary.address,)), [(1,)])
 
 
 # ==============================================================================
@@ -947,7 +992,18 @@ def settings(rig, c, cleanup):
     files = (("a misspelt setting", "[node]\nnmae = rfed\n", "nmae"),
              ("a section the standard does not have", "[nodes]\nname = rfed\n", "[nodes] name"),
              ("a value that cannot be read", "[policy.default]\nstamp_cost = -1\n", "stamp_cost"),
-             ("a setting LXMF does not have under [propagation]", "[propagation]\npropagation_stamp_cost = 13\n", "propagation_stamp_cost"))
+             ("a setting LXMF does not have under [propagation]", "[propagation]\npropagation_stamp_cost = 13\n", "propagation_stamp_cost"),
+             ("a `backup` that is neither yes nor no", "[node]\nbackup = perhaps\n", "backup"),
+             ("a VIP device's address that is not 32 hex digits", "[vip]\nsubscribers = 00112233\n", "subscribers"),
+             ("a VIP device's address that is not hex", f"[vip]\nsubscribers = {'zz' * 16}\n", "subscribers"),
+             ("a list of VIP devices with no comma between two addresses", f"[vip]\nsubscribers = {'ab' * 16} {'cd' * 16}\n", "subscribers"),
+             ("a misspelt setting under [vip]", f"[vip]\nsubscriber = {'ab' * 16}\n", "[vip] subscriber is not"),
+             ("a [policy.vip] cost that is no number", "[policy.vip]\nstamp_cost = eight\n", "stamp_cost"),
+             ("a [policy.vip] flexibility below 0", "[policy.vip]\nstamp_flexibility = -1\n", "stamp_flexibility"),
+             ("a VIP queue of no entries", "[policy.vip]\ndeferred_queue_limit = 0\n", "deferred_queue_limit"),
+             ("a VIP pull page of no items", "[policy.vip]\ndeferred_pull_batch_limit = 0\n", "deferred_pull_batch_limit"),
+             ("a [policy.vip] yes-or-no that is neither", "[policy.vip]\nallow_subscription = sometimes\n", "allow_subscription"),
+             ("a setting [policy.vip] does not have", "[policy.vip]\nname = vip\n", "[policy.vip] name"))
     for n, (what, text, names) in enumerate(files):
         node = Node(rig, f"settings-{n}", text)
         try:
@@ -1855,20 +1911,29 @@ def peers_run(rig, c, cleanup):
     session = register(away, node, family, stay=True)
     relay(session, away.alias)
     session.close()
+    quiet = Device("quiet")                             # a third device of the Distro, whose registration here is silent
+    hosting(node, quiet)                                # (section 7): it has a relay too, and holds its link
+    still, _ = quiet.hello(node, active=False)
+    answer = still.ask("/distro/register", family.registration(quiet))
+    if not same(answer, [True]):
+        raise TestFailure(f"quiet: /distro/register on a link whose hello was silent was answered {harness.brief(answer)}")
+    relay(still, quiet.alias)
 
     # ---- the two find each other, as any two LXMF propagation nodes do
     c.check("8", "to other LXMF propagation nodes the node's LXMF is one of them: a stock one that hears the node's lxmf.propagation "
                  "announce makes the node its peer, and the node's LXMF makes that one its peer (LXMF's own autopeering, both ways)",
             peer.peered(propagation_address(node)) and logs(node, f"Peered with {pretty(peer.address)}", bound=Peer.LXMF_BOUND))
 
-    # ---- a stock LXMF client hands the stock node four messages, and a device hands this node two on its link
+    # ---- a stock LXMF client hands the stock node five messages, and a device hands this node two on its link
     client.ask("use_node", address=peer.address.hex())
     mark = len(node.lines)
     texts = ["for the Distro, by way of another LXMF node", "for a device that holds its link, by way of another LXMF node",
-             "for a device that holds no link, by way of another LXMF node", "for an address this node has no device for"]
+             "for a device that holds no link, by way of another LXMF node", "for an address this node has no device for",
+             "for a device whose registration is silent, by way of another LXMF node"]
     numbers = [client.send(to, text, key=key) for text, (to, key) in zip(texts, (
         (family.address, family.key), (there.address, there.identity.get_public_key()),
-        (away.address, away.identity.get_public_key()), (client.address, client.key)))]
+        (away.address, away.identity.get_public_key()), (client.address, client.key),
+        (quiet.address, quiet.identity.get_public_key())))]
     stranger = RNS.Identity(create_keys=False)
     stranger.load_public_key(client.key)
     outward = there.message_to(stranger, "for the stock client, handed in on a device's link")
@@ -1878,11 +1943,11 @@ def peers_run(rig, c, cleanup):
         if not same(answer, [True]):
             raise TestFailure(f"/propagation/upload was answered {harness.brief(answer)}")
     live.wait_pushes(1)                                             # the device's own message for the Distro, fanned out at once
-    sent = [client.wait_sent(number) for number in numbers]        # LXMF's ids of the four, as the stock node took them
+    sent = [client.wait_sent(number) for number in numbers]        # LXMF's ids of the five, as the stock node took them
 
     # ---- what LXMF's sync brings from the peer, RFed acts on as on any message LXMF takes in
-    c.check("8", "LXMF at the stock node hands all four on to its peer, this node, by its own sync (an offer, then the messages "
-                 "with their stamps, on LXMF's own schedule)", peer.handed(propagation_address(node), 4))
+    c.check("8", "LXMF at the stock node hands all five on to its peer, this node, by its own sync (an offer, then the messages "
+                 "with their stamps, on LXMF's own schedule)", peer.handed(propagation_address(node), 5))
     pushes = live.wait_pushes(3)
     came = {transient_id(message): message for path, message in pushes if path == "/lxmf/delivery"}
     c.check("8", "case 1, from a peer: a message for a Distro Address that a stock LXMF client handed to another LXMF propagation node "
@@ -1900,6 +1965,18 @@ def peers_run(rig, c, cleanup):
                    "Device Address. Each wake names this node and LXMF's id of its message",
             sorted(wake[1] for wake in wakes) == sorted([transient_id(inward), sent[0], sent[2]])
             and all(wake[0] == node.hash and wake[2] is None for wake in wakes) and away.alias.quiet(3), wakes)
+    kept = [len(node.wait_lines(nothing_for(quiet, "a Distro message", family.address), 2, mark)),
+            len(node.wait_lines(nothing_for(quiet, "an LXMF message", quiet.address), 1, mark))]
+    unsent = still.quiet(0) and quiet.alias.quiet(0, 0)
+    undecided = not node.log_lines(f"Not given live to {pretty(quiet.address)}", mark)
+    answer = still.ask("/hello", SILENT)
+    c.check("7.2", "what LXMF's own sync brings from another LXMF propagation node comes through the same place as what a device "
+                   "hands in. For the Distro's third device, whose registration here is silent, which holds its link and has a "
+                   "relay: both messages for the Distro, the other device's and the peer's, are kept and nothing more, and the "
+                   "peer's message for its Device Address is held by LXMF and counted in position 5 of its hello. Nothing is "
+                   "queued for it, nothing was pushed on its link, and it was not woken",
+            kept == [2, 1] and unsent and undecided and same(answer[4:6], [[], 1]),
+            [kept, unsent, undecided, answer[4:6], f"{len(still.pushes)} pushes, {len(quiet.alias.packets)} wakes"])
     session, answer = away.hello(node)
     c.equal("3.2", "that device's next hello: list 4 counts both messages for the Distro, the device's and the peer's, and position 5 "
                    "the LXMF message LXMF holds for its Device Address", answer[4:6], [[[family.address, 2]], 1])
@@ -1929,10 +2006,11 @@ def peers_run(rig, c, cleanup):
     c.check("5.3", "the Distro message that came from the peer is stored as any other, with the stamp LXMF's sync handed over with "
                    "it: the stock client's own, worth 13 or more",
             len(row) == 1 and row[0][:3] == (1, family.address, came.get(sent[0])) and pn_stamp_value(row[0][2], row[0][3]) >= 13, row)
-    kept = [node.lxmf_keeps(id) for id in (sent[0], transient_id(inward), sent[1], sent[2], sent[3], transient_id(outward))]
-    c.equal("8", "LXMF's own store holds neither message for the Distro, and holds the other four: the two for this node's devices, "
-                 "the one for an address it has no device for, and the device's message for the stock client",
-            kept, [False, False, True, True, True, True])
+    kept = [node.lxmf_keeps(id) for id in (sent[0], transient_id(inward), sent[1], sent[2], sent[4], sent[3], transient_id(outward))]
+    c.equal("8", "LXMF's own store holds neither message for the Distro, and holds the other five: the three for this node's "
+                 "devices (the one whose registration is silent among them), the one for an address it has no device for, and "
+                 "the device's message for the stock client",
+            kept, [False, False, True, True, True, True, True])
 
 
 # ==============================================================================
@@ -2573,8 +2651,917 @@ def bounds_run(rig, c, cleanup):
             [3072, 12])
 
 
+# ==============================================================================
+# backup: section 7, with a home node and a backup node
+# ==============================================================================
+
+def backup_run(rig, c, cleanup):
+    # Two nodes, each joined to the rig alone. No node hears the other, and nothing syncs between
+    # them: node peer sync is section 9. Where section 7 needs "what arrived here", the checks hand
+    # the same post or message to both nodes themselves.
+    # Reticulum's log level 7 at both: there it says when it takes in a path, which is what the
+    # checks wait for before they expect a wake to leave.
+    home = Node(rig, "home", WAKES, loglevel=7)
+    backup = Node(rig, "backup", WAKES, outside=True, loglevel=7)
+    cleanup(home.stop)
+    cleanup(backup.stop)
+    first = home.start()
+    second = backup.start()
+    c.equal("7.1", "backup is on by default: two nodes whose settings do not name it both announce `backup` true",
+            [unpack(rig.heard[first][3]), unpack(rig.heard[second][3])], [[b"rfed", None, 3, True]] * 2)
+    outsider = Outsider(rig, backup, "listener")        # a third Reticulum instance, joined to the backup node alone
+    cleanup(outsider.stop)
+
+    a_silent_registration(backup, c, outsider)
+    silent_rows(backup, c)
+    activating(backup, c)
+    back_to_silent(backup, c)
+    two_hellos(backup, c)
+    the_app(home, backup, c)
+    how = outsider.stop()
+    c.check("node", "the third instance stops when it is told to", how.endswith("exited"), how)
+    silent_lifetimes(rig, backup, c)
+    the_end(home, c)
+
+
+def a_silent_registration(node, c, outsider):
+    """Section 7.1: a silent registration takes every request an active one takes."""
+    rig = node.rig
+    X = channel("backup/x")
+    club = Distro(rig, "backup/club")
+    phone = Device("phone")
+    alias = Alias(rig, "the phone's alias")
+    session, answer = phone.hello(node, active=False)
+    c.equal("7.1", "a node that takes backup registrations answers a silent hello as an active one: a device's first hello, silent, "
+                   "is answered [true, [], [], [], [], 0, nil]", answer, [True, [], [], [], [], 0, None])
+    asked = {"/channel/subscribe": session.ask("/channel/subscribe", [X, True]),
+             "/distro/register": session.ask("/distro/register", club.registration(phone)),
+             "/notify/register": session.ask("/notify/register", [alias.key, None]),
+             "/channel/publish": session.ask("/channel/publish", [X, b"a post through the backup node", None])}
+    said = lxmf_app_data("A Distro whose only device here is silent")
+    announce = club.announce(said)
+    mark, asked_at = len(node.lines), time.time()
+    asked["/distro/announce"] = session.ask("/distro/announce", announce)
+    app_data, key, heard_at = outsider.heard(club.address)
+    sent = logs(node, f"Sent the announce of Distro {pretty(club.address)}", mark)
+    message = phone.message_to(club.identity, "Distro Sync from a silent device")
+    asked["/distro/sync"] = session.ask("/distro/sync", synced(message, os.urandom(32)))
+    elsewhere = phone.message_to(RNS.Identity(), "an upload from a silent device")
+    asked["/propagation/upload"] = session.ask("/propagation/upload", upload(elsewhere, pn_stamp(elsewhere, at_least=1)))
+    c.check("7.1", f"a silent registration takes every request an active one takes: on a link whose hello was silent the device "
+                   f"subscribes, registers under a Distro, registers a relay, posts, hands in the Distro's announce, sends a Distro "
+                   f"Sync message and uploads an LXMF message, each answered [true] ({len(asked)} requests)",
+            all_are(asked, [True]), others(asked, [True]))
+    c.equal("7.1", "and it pulls and fetches there: with nothing waiting, each pull is an empty page and LXMF's /get an empty list. "
+                   "Its own post, in a channel it subscribes to, was not queued for it either",
+            [session.pull(X), session.pull(), fetch(session)], [(NOTHING, False), (NOTHING, False), []])
+    c.equal("3.2", "the hello's lists 1 to 3 name what the device registered while silent, as they would at its home node: its channel "
+                   "with its wake flag, its Distro with \"the node holds this Distro's announce\", its relay",
+            session.ask("/hello", SILENT)[1:4], [[[X, True]], [[club.address, True]], [[alias.address, None]]])
+    c.check("5.2", "a Distro whose only registration here is silent has its announce kept and sent as any Distro's: a third Reticulum "
+                   "instance, joined to this node alone, took it in at once, with the Distro's key and its app_data",
+            app_data == said and key == club.key and heard_at - asked_at < 1.0 and sent, [app_data, f"{heard_at - asked_at:.2f} s after the request"])
+    answer = session.ask("/hello", [True, 60])
+    c.equal("7.2", "(how this build reads it) the store keeps no sender with an item, so what a hello with `since` queues is "
+                   "measured on the items alone: this device's own post of the span, which Channel Fanout hands a poster's own "
+                   "device anyway (4.3), and also its own Distro Sync message, which the node did not hand back to it when it "
+                   "was handed in (5.5). The device pulls both, and knows them by their hashes",
+            [sorted(answer[4]), session.pull(X)[0][1], session.pull()[0][1]],
+            [sorted([[X, 1], [club.address, 1]]), [b"a post through the backup node"], [message]])
+    removed = [session.ask("/channel/unsubscribe", X), session.ask("/distro/unregister", club.address),
+               session.ask("/notify/unregister", [alias.address, None])]
+    c.equal("7.1", "and it removes each of them there as at its home node",
+            [removed, session.ask("/hello", SILENT)[1:4]], [[[True]] * 3, [[], [], []]])
+    session.close()
+
+
+def silent_rows(node, c):
+    """Sections 7.2 and 3.4: every row of the table of section 6.1 for a device whose registration is
+    silent, holding its link and holding none. The device has a relay, straight to a wake address the
+    node holds a path to, and one of its channels has the wake flag: were its registration active, it
+    would be pushed to, or woken."""
+    rig = node.rig
+    flagged, unflagged = channel("silent/flagged"), channel("silent/unflagged")
+    club = Distro(rig, "silent/club")
+    tab, mate = Device("silent tab"), Device("silent mate")
+    hosting(node, tab)
+    session, _ = tab.hello(node, active=False)
+    session.ask("/distro/register", club.registration(tab))
+    session.ask("/channel/subscribe", [flagged, True])
+    session.ask("/channel/subscribe", [unflagged, False])
+    relay(session, tab.alias)
+    session.close()
+    m = register(mate, node, club, stay=True)       # the Distro's other device, active: it sends, holds its link, and confirms
+    number = iter(range(1, 1000))
+
+    def post(hash):
+        body = f"post {next(number)} for a silent device".encode()
+        m.ask("/channel/publish", [hash, body, None])
+        return body
+
+    def for_distro():
+        return hand_up(m, mate.message_to(club.identity, f"message {next(number)} for the Distro"))
+
+    def distro_sync():
+        message = mate.message_to(club.identity, f"Distro Sync message {next(number)}")
+        m.ask("/distro/sync", synced(message, os.urandom(32)))
+        return message
+
+    def for_device():
+        return hand_up(m, mate.message_to(tab.identity, f"message {next(number)} for the device"))
+
+    rows = [
+        ("an LXMF message for its Device Address", "an LXMF message", tab.address, for_device),
+        ("a message for its Distro", "a Distro message", club.address, for_distro),
+        ("a Distro Sync message from another of the user's devices", "a Distro Sync message", club.address, distro_sync),
+        ("a post in a channel it subscribes to with the wake flag", "a post", flagged, lambda: post(flagged)),
+        ("a post in a channel it subscribes to without the wake flag", "a post", unflagged, lambda: post(unflagged)),
+    ]
+    HOLDS, NO_LINK = "holds its link", "holds no link"
+    began = time.time()
+    lxmf, kept, pushes = [], {club.address: [], flagged: [], unflagged: []}, 0
+    for row, what, under, arrive in rows:
+        for state in (HOLDS, NO_LINK):
+            mark = len(node.lines)
+            session = tab.hello(node, active=False)[0] if state == HOLDS else None
+            item = arrive()
+            said = logs(node, nothing_for(tab, what, under), mark)
+            unsent = (session is None or session.quiet(0)) and tab.alias.quiet(0, 0 if session else QUIET)
+            undecided = not node.log_lines(f"Not given live to {pretty(tab.address)}", mark)
+            if session is None:
+                session, answer = tab.hello(node, active=False)
+            else:
+                answer = session.ask("/hello", SILENT)
+            pushes += len(session.pushes)
+            if what == "an LXMF message":
+                lxmf.append(item)
+                c.check("7.2", f"{row}; its registration is silent and it {state}: LXMF holds the message, and position 5 of the "
+                               f"hello counts it. It is not pushed, and the device is not woken though it has a relay",
+                        said and unsent and undecided and same(answer[4:6], [[], len(lxmf)]), [said, unsent, undecided, answer[4:6]])
+            else:
+                kept[under].append(item)
+                pulled = session.pull(under) if what == "a post" else session.pull()
+                c.check("7.2", f"{row}; its registration is silent and it {state}: the node keeps it and nothing more. Nothing is "
+                               f"queued (the hello lists nothing waiting, and a pull is an empty page), nothing is pushed, and "
+                               f"the device is not woken though it has a relay",
+                        said and unsent and undecided and same(answer[4], []) and same(pulled, (NOTHING, False)),
+                        [said, unsent, undecided, answer[4], pulled])
+            session.close()
+
+    # ---- what was kept, and where
+    since = int(time.time() - began) + 2
+    session, answer = tab.hello(node, since=since)
+    c.equal("7.2", "each of those items is in the store, with the time it arrived: when the device's hello makes its registration "
+                   "active with a `since` that covers them, the answer lists all eight as waiting",
+            sorted(answer[4]), sorted([[club.address, 4], [flagged, 2], [unflagged, 2]]))
+    c.equal("7.2", "and the device pulls them, each as it was handed in, in the order they arrived",
+            [session.pull()[0][1], session.pull(flagged)[0][1], session.pull(unflagged)[0][1]],
+            [kept[club.address], kept[flagged], kept[unflagged]])
+    c.equal("8", "LXMF's own /get is untouched by the registration's state: the two LXMF messages were in LXMF's store all along, "
+                 "position 5 says 2, and the device fetches both with /propagation/get",
+            [answer[5], sorted(fetch(session))], [2, sorted(lxmf)])
+    c.check("3.4", "a device whose registration is silent is sent nothing: in all ten cases not one push reached it, on a link it "
+                   "held, and not one wake", pushes == 0 and len(tab.alias.packets) == 0, f"{pushes} pushes, {len(tab.alias.packets)} wakes")
+    session.close()
+    body = post(flagged)
+    c.equal("7.1", "from its active hello on the node serves the device as sections 4 to 6 say, wakes included: the next post in its "
+                   "flagged channel, with no link held, is queued and wakes it, and the wake names this node. So the relay worked "
+                   "all along: it was the silent registration that kept the device from being woken",
+            tab.alias.wait_wakes(1), [[node.hash, post_hash(flagged, body), flagged]])
+    session, answer = tab.hello(node)
+    session.pull(flagged)
+    session.ask("/forget")
+    session.close()
+    m.close()
+
+
+def activating(node, c):
+    """Sections 3.2 (step 4) and 7.2: the hello that makes a silent registration active, and its `since`."""
+    rig = node.rig
+    P = channel("since/posts")
+    G = Distro(rig, "since/distro")
+    sender = Device("since sender")
+    s = register(sender, node, G, stay=True)        # an active device of the Distro: it sends, holds its link, and confirms
+    number = iter(range(1, 1000))
+
+    def post():
+        body = f"post {next(number)} for a span".encode()
+        s.ask("/channel/publish", [P, body, None])
+        return body
+
+    def silent(name, *distros):
+        """A device with a silent registration here, subscribed to P and registered under `distros`. It holds no link."""
+        device = Device(name)
+        session, _ = device.hello(node, active=False)
+        session.ask("/channel/subscribe", [P, False])
+        for distro in distros:
+            session.ask("/distro/register", distro.registration(device))
+        session.close()
+        return device
+
+    span, nil, still, zero = silent("span", G), silent("nil"), silent("still"), silent("zero")
+    half = Device("half")
+    subscribe(half, node, P)                        # active, and holds no link: what arrives is queued for it
+    joiner = Device("joiner")
+    joiner.hello(node, active=False)[0].close()     # silent, with nothing registered yet (its registration ends with its link)
+    late, _ = Device("late").hello(node)            # active, holds its link, subscribes only after the posts have arrived
+
+    # ---- one post outside the span, and one post and two messages inside it
+    outside = post()
+    arrived = time.time()                           # the answer has come: the post arrived before this moment
+    session, answer = half.hello(node, active=False)
+    c.equal("7.2", "(a device that was active when the first post arrived has it queued, and keeps it queued when its hello makes "
+                   "the registration silent)", answer[4], [[P, 1]])
+    session.close()
+    time.sleep(max(0.0, arrived + 2.0 - time.time()))
+    inside = post()
+    message = hand_up(s, sender.message_to(G.identity, "a message for the Distro, inside the span"))
+    sync = sender.message_to(G.identity, "a Distro Sync message, inside the span")
+    s.ask("/distro/sync", synced(sync, os.urandom(32)))
+    session = span.link(node)                       # the link is up before the moment the hello is to be sent
+    time.sleep(max(0.0, arrived + 4.0 - time.time()))
+    answer = session.ask("/hello", [True, 3])
+    c.equal("7.2", "a hello that makes a silent registration active, with `since` = 3, sent 4 seconds after one post arrived and 2 "
+                   "seconds after another: the post that arrived one second inside the span is queued and the one that arrived "
+                   "one second outside it is not. The answer's list 4 names what waits: that post, and the Distro's message and "
+                   "Distro Sync message that arrived with it",
+            sorted(answer[4]), sorted([[P, 1], [G.address, 2]]))
+    c.equal("7.2", "the device pulls what the answer lists, and no push and no wake comes of the hello",
+            [session.pull(P), session.pull(), session.quiet(0)], [([True, [inside], False], True), ([True, [message, sync], False], True), True])
+    session.close()
+
+    # ---- `since` nil, and a registration made active a second time
+    session, answer = nil.hello(node)
+    c.equal("3.2", "a hello that makes a silent registration active with `since` nil queues nothing", answer[4], [])
+    answers = [session.ask("/hello", SILENT)[4], session.ask("/hello", [True, 3600])[4]]
+    c.equal("7.2", "the registration can be made silent and active again: the hello that then gives a `since` queues what the span "
+                   "covers, both posts here", answers, [[], [[P, 2]]])
+    c.equal("7.2", "they are pulled in the order they arrived", session.pull(P), ([True, [outside, inside], False], True))
+    answers = [session.ask("/hello", SILENT)[4], session.ask("/hello", [True, 3600])[4]]
+    c.equal("7.2", "(how this build reads it) the node keeps no record of what a device has had: a later activation whose span "
+                   "covers the same posts queues them again, and the device, which knows an item by its hash, has them twice",
+            [answers, session.pull(P)], [[[], [[P, 2]]], ([True, [outside, inside], False], True)])
+    session.close()
+
+    # ---- a hello that changes nothing, and a device's first hello
+    session, answer = still.hello(node, active=False, since=3600)
+    c.equal("3.2", "`since` is ignored at a hello that changes nothing: silent to silent, nothing is queued, though the store holds "
+                   "two posts of the device's channel", [answer[4], session.pull(P)], [[], (NOTHING, False)])
+    session.close()
+    late.ask("/channel/subscribe", [P, False])
+    c.equal("3.2", "and active to active: a device that subscribed after the posts arrived is queued none of them by a hello with "
+                   "`since`", late.ask("/hello", [True, 3600])[4], [])
+    late.close()
+    session, answer = Device("first").hello(node, since=3600)
+    c.equal("3.2", "and it is ignored at a device's first hello here", answer, [True, [], [], [], [], 0, None])
+    session.close()
+
+    # ---- what "arrived here for the device" takes in
+    session, _ = joiner.hello(node, active=False)
+    session.ask("/channel/subscribe", [P, False])
+    session.ask("/distro/register", G.registration(joiner))
+    c.equal("7.2", "(how this build reads \"arrived here for the device\") the span is measured on the items alone: a silent device "
+                   "that subscribes and registers after they arrived, and then says an active hello with `since`, is queued the "
+                   "posts of that channel and the messages of that Distro that arrived in the span. The node keeps no time for a "
+                   "subscription", sorted(session.ask("/hello", [True, 3600])[4]), sorted([[P, 2], [G.address, 2]]))
+    session.ask("/forget")
+    session.close()
+
+    # ---- an item already queued
+    session, answer = half.hello(node, since=3600)
+    c.equal("7.2", "an item already queued for the device is not queued a second time: the device that had the first post queued "
+                   "finds two posts waiting, not three, and pulls each once",
+            [answer[4], session.pull(P)], [[[P, 2]], ([True, [outside, inside], False], True)])
+    session.close()
+
+    # ---- `since` 0
+    session, answer = zero.hello(node, since=0)
+    c.equal("3.2", "`since` 0 is a span of no seconds: nothing is queued", [answer[4], session.pull(P)], [[], (NOTHING, False)])
+    session.close()
+
+    # ---- when the device's registration here has ended
+    gone = silent("gone")
+    session, _ = gone.hello(node, active=False)
+    session.ask("/forget")
+    session.close()                                 # nothing registered and no link: the registration has ended (section 7.1)
+    session, answer = gone.hello(node, since=3600)
+    c.equal("7.1", "a registration lasts while the device holds its link here or has anything registered here. Once it has ended, "
+                   "the device's next hello is a first hello: nothing says the registration was silent, and `since` is ignored",
+            answer, [True, [], [], [], [], 0, None])
+    session.close()
+    s.close()
+
+
+def back_to_silent(node, c):
+    """Section 7.2: the hello that makes an active registration silent."""
+    rig = node.rig
+    P = channel("return/posts")
+    ret, sender = Device("returner"), Device("return sender")
+    hosting(node, ret)
+    session, _ = ret.hello(node)
+    session.ask("/channel/subscribe", [P, True])
+    relay(session, ret.alias)
+    session.close()
+    s, _ = sender.hello(node)
+
+    def post(text):
+        body = text.encode()
+        s.ask("/channel/publish", [P, body, None])
+        return body
+
+    one = post("while it is active and holds no link")
+    c.equal("6.1", "(an active registration, for comparison: a post in the device's flagged channel, with no link held, is queued "
+                   "and wakes it)", ret.alias.wait_wakes(1), [[node.hash, post_hash(P, one), P]])
+    session, answer = ret.hello(node, active=False)
+    c.equal("7.2", "a hello that makes an active registration silent: what is queued stays, and the answer lists it as waiting",
+            answer[4], [[P, 1]])
+    mark = len(node.lines)
+    post("while it is silent")
+    c.check("7.2", "nothing more is queued and nothing more is woken for: the next post is kept and nothing else, on the link the "
+                   "device holds and at its relay",
+            logs(node, nothing_for(ret, "a post", P), mark) and session.quiet(0) and ret.alias.quiet(1, 0)
+            and same(session.ask("/hello", SILENT)[4], [[P, 1]]))
+    c.equal("7.2", "what is queued can be pulled while the registration is silent", session.pull(P), ([True, [one], False], True))
+    session.close()
+
+    # ---- a push that was on its way when the hello made the registration silent
+    session, answer = ret.hello(node)
+    session.hold = threading.Event()                # the device leaves the next push unanswered for now
+    mark = len(node.lines)
+    three = post("on its way, and then not confirmed")
+    arrived = session.wait_pushes(1)
+    waiting = session.ask("/hello", SILENT)[4]      # the registration is silent now, and the push is still unanswered
+    session.answer = [False, "busy"]
+    session.hold.set()
+    said = logs(node, not_given_live(ret, "a post", P, "no wake, its registration is silent"), mark)
+    c.check("7.2", "a push that was on its way when the hello made the registration silent, and that the device then does not "
+                   "confirm: its entry joins the queue and stays there, and the device is not woken for it though it has a relay "
+                   "and the channel's wake flag",
+            same(answer[4], []) and same(arrived, [["/channel/delivery", [P, three]]]) and same(waiting, []) and said
+            and ret.alias.quiet(1) and same(session.ask("/hello", SILENT)[4], [[P, 1]]), [answer[4], arrived, waiting, said])
+    c.equal("7.2", "and the device pulls it", session.pull(P), ([True, [three], False], True))
+    session.close()
+
+    session, _ = ret.hello(node)
+    session.hold = threading.Event()
+    four = post("on its way, and then confirmed")
+    arrived = session.wait_pushes(1)
+    session.ask("/hello", SILENT)
+    session.answer = [True]
+    session.hold.set()
+    session.ask("/hello", SILENT)                   # a round trip, so that the node has had the device's [true]
+    session.close()
+    session, answer = ret.hello(node, active=False)
+    c.check("7.2", "one that the device confirms after its silent hello is delivered: nothing of it is queued",
+            same(arrived, [["/channel/delivery", [P, four]]]) and same(answer[4], []) and same(session.pull(P), (NOTHING, False)),
+            [arrived, answer[4]])
+    session.close()
+
+    session, _ = ret.hello(node)
+    session.hold = threading.Event()
+    mark = len(node.lines)
+    message = hand_up(s, sender.message_to(ret.identity, "an LXMF message on its way"))
+    arrived = session.wait_pushes(1)
+    session.ask("/hello", SILENT)
+    session.answer = [False, "busy"]
+    session.hold.set()
+    said = logs(node, not_given_live(ret, "an LXMF message", ret.address, "no wake, its registration is silent"), mark)
+    answer = session.ask("/hello", SILENT)
+    c.check("7.2", "the same for an LXMF message for its Device Address that was on its way: not confirmed, it wakes no one. LXMF "
+                   "holds it, position 5 of the hello counts it, and the device fetches it",
+            same(arrived, [["/lxmf/delivery", message]]) and said and ret.alias.quiet(1) and answer[5] == 1
+            and same(fetch(session), [message]), [arrived, said, answer[5]])
+    session.ask("/forget")
+    session.close()
+    s.close()
+
+
+def two_hellos(node, c):
+    """Section 3.2, step 1: the last hello decides, also between two hellos on one link."""
+    P = channel("two hellos")
+    device, sender = Device("two hellos"), Device("two hellos sender")
+    s, _ = sender.hello(node)
+
+    def post(text):
+        body = text.encode()
+        s.ask("/channel/publish", [P, body, None])
+        return body
+
+    session, _ = device.hello(node)
+    session.ask("/channel/subscribe", [P, False])
+    a = post("a, while active")
+    first = session.wait_pushes(1)
+    answer = session.ask("/hello", SILENT)
+    mark = len(node.lines)
+    b = post("b, while silent")
+    kept = logs(node, nothing_for(device, "a post", P), mark) and session.quiet(1)
+    c.check("3.2", "two hellos on one link, active then silent: the last hello decides. The link stays the device's link and stays "
+                   "open, the answer is the device's lists as ever, and the next post is not pushed on it",
+            same(first, [["/channel/delivery", [P, a]]]) and same(answer, [True, [[P, False]], [], [], [], 0, None]) and kept
+            and not session.closed.is_set(), [first, answer, kept])
+    answer = session.ask("/hello", HELLO)
+    third = post("c, while active again")
+    c.check("3.2", "silent then active on the same link, with `since` nil: the hello queues nothing, and the next post is pushed "
+                   "on the link again", same(answer[4], []) and same(session.wait_pushes(2)[1], ["/channel/delivery", [P, third]]), answer[4])
+    session.ask("/hello", SILENT)
+    mark = len(node.lines)
+    d = post("d, while silent again")
+    kept = logs(node, nothing_for(device, "a post", P), mark)
+    answer = session.ask("/hello", [True, 600])
+    c.check("3.2", "silent then active on the same link, with a `since` that covers all four posts: all four are listed as waiting "
+                   "and pulled in the order they arrived, also the two the device was pushed while active (how this build reads "
+                   "it: the node keeps no record of what a device has had). No push comes of the hello",
+            kept and same(answer[4], [[P, 4]]) and session.quiet(2) and same(session.pull(P), ([True, [a, b, third, d], False], True)),
+            [kept, answer[4]])
+    session.ask("/forget")
+    session.close()
+    s.close()
+
+
+def the_app(home, backup, c):
+    """Section 7.3: the scripted device plays the app, against its home node and its backup node."""
+    rig = home.rig
+    news = channel("app/news")
+    club = Distro(rig, "app/club")
+    app, friend = Device("the app"), Device("a friend")
+    hosting(home, app)                              # one alias and one wake address, and both nodes hold a path to it
+    backup.learns_path(app.alias.address)
+    announce = club.announce(lxmf_app_data("The app's Distro"))
+    at = {home: friend.hello(home)[0], backup: friend.hello(backup)[0]}     # the friend's links: the way items arrive
+
+    def registers(node, active):
+        session, _ = app.hello(node, active=active)
+        answers = [session.ask("/channel/subscribe", [news, True]), session.ask("/distro/register", club.registration(app)),
+                   session.ask("/distro/announce", announce), session.ask("/notify/register", [app.alias.key, None])]
+        lists = session.ask("/hello", [active, None])[1:4]
+        session.close()
+        return answers, lists
+
+    def arrives(n, *nodes):
+        """One post and one message for the Distro, handed to each of `nodes`: the same bytes at each."""
+        body = f"news {n}".encode()
+        message = friend.message_to(club.identity, f"for the club, {n}")
+        its_stamp = pn_stamp(message, at_least=1)
+        for node in nodes:
+            for answer in (at[node].ask("/channel/publish", [news, body, None]), at[node].ask("/propagation/upload", upload(message, its_stamp))):
+                if not same(answer, [True]):
+                    raise TestFailure(f"an item was not taken at {node.name}: {harness.brief(answer)}")
+        return body, message
+
+    def collects(session):
+        return session.pull(news)[0][1], session.pull()[0][1]
+
+    def hashes(body, message):
+        return sorted([post_hash(news, body), transient_id(message)])
+
+    def named(wakes):
+        """Which node each wake names, and the item hashes they name."""
+        return [wake[0] for wake in wakes], sorted(wake[1] for wake in wakes)
+
+    # ---- registered at both
+    at_home, at_backup = registers(home, True), registers(backup, False)
+    lists = [[[news, True]], [[club.address, True]], [[app.alias.address, None]]]
+    c.check("7.3", "the app registers at its home node with an active hello and at its backup node with a silent one, and brings the "
+                   "backup node's lists in step with its own: its channel, its Distro with the Distro's announce, and its relay "
+                   "are registered at both, and the hello's lists 1 to 3 are the same at both",
+            all_are(at_home[0] + at_backup[0], [True]) and same(at_home[1], lists) and same(at_backup[1], lists), [at_home, at_backup])
+
+    # ---- the home node is up: it serves the device, and the backup node is silent
+    mark = len(backup.lines)
+    one = arrives(1, home, backup)
+    handed = time.time()
+    wakes = app.alias.wait_wakes(2)
+    kept = logs(backup, nothing_for(app, "a post", news), mark) and logs(backup, nothing_for(app, "a Distro message", club.address), mark)
+    session, answer = app.hello(home)               # woken: it links to the node the wake names
+    got = collects(session)
+    c.check("7.3", "with the home node up: a post and a message that reach both nodes while the app holds no link wake it once "
+                   "each, both wakes naming the home node. The backup node keeps both and sends nothing. The app, woken, links to "
+                   "the node the wake names, says an active hello and pulls",
+            same(named(wakes), ([home.hash, home.hash], hashes(*one))) and kept and app.alias.quiet(2, 0)
+            and same(sorted(answer[4]), sorted([[news, 1], [club.address, 1]])) and same(got, ([one[0]], [one[1]])), [wakes, kept, answer[4]])
+    time.sleep(max(0.0, handed + 1.5 - time.time()))    # so that the first item is plainly older than the span the app will give
+    session.ask("/hello", HELLO)
+    heard = time.time()                             # when the app last heard from its home node
+    session.close()
+
+    # ---- the home node goes down with something queued for the device
+    two = arrives(2, home, backup)
+    wakes = app.alias.wait_wakes(4)[2:]
+    how = home.stop()
+    three = arrives(3, backup)                      # what arrives while the home node is down
+    c.check("7.1", "from the moment the home node goes down until the app next finds it down, nothing wakes the device: the backup "
+                   "node is not told, and keeps what arrives without a wake (the break the standard accepts)",
+            how.endswith("terminated (0)") and same(named(wakes), ([home.hash, home.hash], hashes(*two))) and app.alias.quiet(4), [how, wakes])
+
+    # ---- the app finds its home node down, and activates the backup registration
+    began = time.time()
+    try:
+        Session(app, home).close()
+        down = False
+    except TestFailure:
+        down = True
+    took = time.time() - began
+    since = math.ceil(time.time() - heard)
+    session, answer = app.hello(backup, since=since)
+    c.check("7.3", f"the app's link to its home node cannot be made (it gave up after {took:.1f} s), so it links to the backup node "
+                   f"and says an active hello with `since` = the seconds since it last heard from its home node ({since} here). The "
+                   f"answer lists what arrived at the backup node in that time: two posts and two messages. What arrived before "
+                   f"it, which the app has from its home node, is not listed",
+            down and same(sorted(answer[4]), sorted([[news, 2], [club.address, 2]])), [down, answer[4]])
+    from_backup = collects(session)
+    c.equal("7.1", "no message is lost in the break: the app pulls from the backup node what the home node had queued when it went "
+                   "down, and what arrived while it was down", from_backup, ([two[0], three[0]], [two[1], three[1]]))
+    own = b"posted through the backup node"
+    c.equal("7.3", "the app posts through the node it is linked to, and the backup node hands the post to the app's own device "
+                   "as a home node does", [session.ask("/channel/publish", [news, own, None]), session.wait_pushes(1)],
+            [[True], [["/channel/delivery", [news, own]]]])
+    session.close()
+
+    # ---- the backup node serves the device as its home node did
+    four = arrives(4, backup)
+    wakes = app.alias.wait_wakes(6)[4:]
+    session, answer = app.hello(backup)             # woken: it links to the node the wake names
+    got = collects(session)
+    five = arrives(5, backup)
+    live = session.wait_pushes(2)
+    c.check("7.1", "from then on the backup node serves the device as its home node did, wakes included: with no link held, a post "
+                   "and a message wake the app, both wakes naming the backup node, and the app pulls them there; with its link "
+                   "held, the next two are pushed on it",
+            same(named(wakes), ([backup.hash, backup.hash], hashes(*four))) and same(got, ([four[0]], [four[1]]))
+            and same(sorted(live), sorted([["/channel/delivery", [news, five[0]]], ["/lxmf/delivery", five[1]]])), [wakes, got, live])
+
+    # ---- the home node is back
+    home.start()
+    mark = len(home.lines)
+    rig.announce(app.alias.hosted)                  # a restarted node holds no paths: the device's wake address is announced again
+    home.learns_path(app.alias.address, mark)
+    at[home] = friend.hello(home)[0]
+    h, answer = app.hello(home)
+    from_home = collects(h)
+    c.check("7.2", "what the home node had queued when it went down waits there until the device pulls it: the restarted home node "
+                   "lists it at the app's first hello, and the app pulls it",
+            same(sorted(answer[4]), sorted([[news, 1], [club.address, 1]])) and same(from_home, ([two[0]], [two[1]])), [answer[4]])
+    c.check("7.2", "so the device has the same item from both nodes, and knows it by its hash: the post and the message it pulled "
+                   "at the backup node and those it now pulls at home are the same bytes, with the same hash",
+            from_home[0][0] == from_backup[0][0] and from_home[1][0] == from_backup[1][0]
+            and hashes(from_home[0][0], from_home[1][0]) == hashes(from_backup[0][0], from_backup[1][0]))
+    waiting = (session.pull(news), session.pull())
+    answer = session.ask("/hello", SILENT)
+    session.close()
+    c.check("7.3", "at the first hello its home node answers, the app pulls what is waiting at the backup node (nothing here) and "
+                   "makes the registration there silent again with a silent hello",
+            same(waiting, ((NOTHING, False), (NOTHING, False))) and same(answer[1:5], lists + [[]]), [waiting, answer])
+    mark = len(backup.lines)
+    six = arrives(6, home, backup)
+    live = h.wait_pushes(2)
+    h.close()
+    seven = arrives(7, home, backup)
+    wakes = app.alias.wait_wakes(8)[6:]
+    kept = len(backup.wait_lines(f"Nothing for {pretty(app.address)}, whose registration is silent", 4, mark))
+    c.check("7.3", "the home node serves the device again and the backup node is silent again: of items that reach both, the home "
+                   "node pushes two on the app's link and, once the link is closed, wakes the app for two more, both wakes naming "
+                   "the home node. The backup node keeps all four and sends nothing",
+            same(sorted(live), sorted([["/channel/delivery", [news, six[0]]], ["/lxmf/delivery", six[1]]]))
+            and same(named(wakes), ([home.hash, home.hash], hashes(*seven))) and kept == 4 and app.alias.quiet(8), [live, wakes, kept])
+
+    # ---- the app gives the backup node up
+    session, answer = app.hello(backup, active=False)       # active or silent as it was there
+    waiting = (session.pull(news), session.pull())
+    forgot = session.ask("/forget")
+    c.check("7.3", "the app gives a node up: it links to it, says the hello it had there (silent), pulls what is waiting (nothing: "
+                   "nothing was queued while it was silent) and says /forget, which is answered [true]. Nothing is registered "
+                   "there any more",
+            same(answer[1:5], lists + [[]]) and same(waiting, ((NOTHING, False), (NOTHING, False))) and same(forgot, [True])
+            and same(session.ask("/hello", SILENT), [True, [], [], [], [], 0, None]), [answer, waiting, forgot])
+    session.close()
+    h, _ = app.hello(home)
+    collects(h)
+    h.ask("/forget")
+    h.close()
+    for session in at.values():
+        session.close()
+
+
+def silent_lifetimes(rig, node, c):
+    """Sections 7.1 and 10: a silent registration is renewed by a silent hello and expires as an active
+    one does, and its state is kept across the node's restarts. Time is moved by ageing the stopped
+    node's store."""
+    L = channel("silent/lifetimes")
+    quiet = Distro(rig, "silent/lifetimes")
+    renewer, sleeper, awake, sender = [Device(name) for name in ("renewer", "sleeper", "awake", "lifetimes sender")]
+    announce = quiet.announce(lxmf_app_data("A Distro of silent devices"))
+    lists = {}          # what each silent device registered: lists 1 to 3 of its hello
+    for device in (renewer, sleeper):
+        session, _ = device.hello(node, active=False)
+        alias = Alias(rig, f"{device.name}'s alias")
+        session.ask("/channel/subscribe", [L, True])
+        session.ask("/distro/register", quiet.registration(device))
+        session.ask("/distro/announce", announce)
+        session.ask("/notify/register", [alias.key, None])
+        lists[device.name] = session.ask("/hello", SILENT)[1:4]
+        if not same(lists[device.name], [[[L, True]], [[quiet.address, True]], [[alias.address, None]]]):
+            raise TestFailure(f"{device.name} could not register while silent: {harness.brief(lists[device.name])}")
+        session.close()
+    session, _ = awake.hello(node)
+    session.ask("/channel/subscribe", [L, True])
+    session.ask("/notify/register", [Alias(rig, "awake's alias").key, None])
+    session.close()
+
+    def post(text):
+        s, _ = sender.hello(node)
+        s.ask("/channel/publish", [L, text.encode(), None])
+        s.close()
+        return text.encode()
+
+    post("day 0")
+
+    def later(days):
+        """Stop the node, make everything it keeps `days` older, and start it again. Returns
+        where the lines of its new start begin."""
+        node.stop()
+        node.age(days * DAY)
+        mark = len(node.lines)
+        node.start()
+        return mark
+
+    # ---- day 20: the state after a restart, and a silent hello that renews
+    mark = later(20)
+    day_20 = post("day 20")
+    states = [logs(node, nothing_for(renewer, "a post", L), mark), logs(node, nothing_for(sleeper, "a post", L), mark),
+              logs(node, not_given_live(awake, "a post", L, "a wake goes to its 1 relay(s)"), mark)]
+    c.check("7.1", "the state is kept with the device's registration across the node's restart, for a device that holds no link: "
+                   "after a restart a post is kept and nothing more for the two silent devices, and queued, with a wake due, for "
+                   "the active one", all(states), states)
+    c.check("5.2", "a Distro whose only registrations here are silent has its announce kept, and sent again each time the node "
+                   "announces itself: the restarted node sent it with its announce at its start",
+            logs(node, f"Sent the announce of Distro {pretty(quiet.address)}", mark))
+    session, answer = renewer.hello(node, active=False)
+    c.equal("7.1", "a silent hello on day 20 finds everything the device registered, and nothing waiting",
+            [answer[1:4], answer[4]], [lists["renewer"], []])
+    session.close()
+    session, answer = awake.hello(node)
+    c.equal("7.2", "(for comparison, the active device's hello lists that post as waiting)", answer[4], [[L, 1]])
+    session.close()
+
+    # ---- day 31: thirty days after the hello of day 0
+    later(11)
+    session, answer = sleeper.hello(node, active=False)
+    c.equal("10", "a silent registration's subscription expires as an active one's does: 31 days after the device's last hello "
+                  "here it is gone, while its Distro registration and its relay, which live a year, are still there",
+            answer[1:4], [[], lists["sleeper"][1], lists["sleeper"][2]])
+    session.close()
+    session, answer = renewer.hello(node, since=40 * DAY)
+    c.equal("10", "a silent hello renews everything the device has registered here, as an active one does: the device that said "
+                  "one on day 20 still has its subscription on day 31", answer[1:4], lists["renewer"])
+    c.equal("7.2", "`since` longer than the store's 30 days: the hello that makes the registration active queues what the store "
+                   "still holds, the post of day 20, and not the post of day 0, which the store let go of after 30 days",
+            answer[4], [[L, 1]])
+    c.equal("10", "(how this build reads it) a queue entry's 7 days count from the hello that queued it: the post arrived 11 days "
+                  "ago, and the device pulls it", session.pull(L), ([True, [day_20], False], True))
+    session.close()
+
+    # ---- a year after the hellos of day 31
+    mark = later(366)
+    answers = []
+    for device in (sleeper, renewer):
+        session, answer = device.hello(node, since=400 * DAY)
+        answers.append(answer)
+        session.close()
+    c.check("10", "a silent registration's Distro registration and relay expire as an active one's do: 366 days after the last "
+                  "hello nothing of either device is registered here, and its hello is a first hello, answered "
+                  "[true, [], [], [], [], 0, nil], whatever `since` it gives",
+            all_are(answers, [True, [], [], [], [], 0, None]), others(answers, [True, [], [], [], [], 0, None]))
+    c.check("10", "and the Distro's announce went with its last registration: the node sends it no more",
+            not node.log_lines(f"Sent the announce of Distro {pretty(quiet.address)}", mark))
+    the_end(node, c)
+    c.equal("7.1", "(looked up in the stopped node's store) no device is left registered here",
+            node.rows("SELECT COUNT(*) FROM devices WHERE address IN (?, ?)", (sleeper.address, renewer.address)), [(0,)])
+
+
+# ==============================================================================
+# vip: section 10, the VIP tier beside the default tier
+# ==============================================================================
+
+VIP = """
+[policy.default]
+stamp_cost = 6
+stamp_flexibility = 2
+deferred_queue_limit = 3
+deferred_pull_batch_limit = 2
+
+[policy.vip]
+stamp_cost = 3
+stamp_flexibility = 1
+deferred_queue_limit = 6
+deferred_pull_batch_limit = 4
+
+[vip]
+subscribers = {}, {}
+"""
+
+# A default tier that asks a stamp and may neither subscribe nor register relays, beside a VIP tier
+# that asks no stamp and may do both.
+VIP_FREE = """
+[policy.default]
+stamp_cost = 5
+stamp_flexibility = 0
+allow_subscription = no
+allow_notify_registration = no
+
+[policy.vip]
+stamp_cost = 0
+
+[vip]
+subscribers = {}
+"""
+
+# The other way round, with the VIP tier's cost, flexibility, queue and page left at their defaults.
+VIP_ALONE = """
+[policy.default]
+stamp_cost = 0
+
+[policy.vip]
+allow_subscription = no
+allow_notify_registration = no
+
+[vip]
+subscribers = {}
+"""
+
+
+def vip_run(rig, c, cleanup):
+    vip, second, plain = Device("vip"), Device("second vip"), Device("plain")
+    tiers(rig, c, cleanup, vip, second, plain)
+    allowances(rig, c, cleanup, vip, plain)
+
+
+def tiers(rig, c, cleanup, vip, second, plain):
+    """One node, a VIP device and a default device side by side: the cost and the flexibility of a
+    post, the queue and the pull page."""
+    # The second address is written in capitals: an address is hex digits, in either case.
+    node = Node(rig, "vip", VIP.format(vip.address.hex(), second.address.hex().upper()))
+    cleanup(node.stop)
+    first = node.start()
+    c.equal("10", "the node announces the default tier's cost, whatever the VIP tier's is", unpack(rig.heard[first][3]), [b"rfed", 6, 3, True])
+    v, vip_hello = vip.hello(node)
+    w, second_hello = second.hello(node)
+    p, plain_hello = plain.hello(node)
+    c.equal("3.2", "position 6 of the hello's answer: for each device listed under [vip] subscribers the VIP tier's stamp cost of a "
+                   "post, a uint (3 here), and nil for a device of the default tier",
+            [vip_hello[6], second_hello[6], plain_hello[6]], [3, 3, None])
+    w.close()
+
+    # ---- stamp_cost and stamp_flexibility
+    X = channel("vip/x")
+    watcher = subscribe(Device("watcher"), node, X, stay=True)      # a default device that holds its link: it sees each fanout
+
+    def post(n):
+        return f"a post for the tiers, number {n}".encode()
+
+    def hand_in(session, n, worth):
+        return session.ask("/channel/publish", [X, post(n), stamp(X, post(n), exactly=worth) if worth is not None else None])
+    c.equal("10", "stamp_cost and stamp_flexibility of the default tier (6 and 2): from a default device a stamp worth exactly 4 is "
+                  "accepted, one worth exactly 3 is refused [false, \"stamp_invalid\"], and so is a missing stamp",
+            [hand_in(p, 1, 4), hand_in(p, 2, 3), hand_in(p, 3, None)], [[True], [False, "stamp_invalid"], [False, "stamp_invalid"]])
+    c.equal("10", "and of the VIP tier (3 and 1): from a VIP device a stamp worth exactly 2 is accepted, one worth exactly 1 is "
+                  "refused [false, \"stamp_invalid\"], and so is a missing stamp",
+            [hand_in(v, 4, 2), hand_in(v, 5, 1), hand_in(v, 6, None)], [[True], [False, "stamp_invalid"], [False, "stamp_invalid"]])
+    weak = stamp(X, post(7), exactly=3)
+    c.equal("10", "the same post with the same stamp, worth exactly 3, is refused from the default device and accepted from the VIP "
+                  "device", [p.ask("/channel/publish", [X, post(7), weak]), v.ask("/channel/publish", [X, post(7), weak])],
+            [[False, "stamp_invalid"], [True]])
+    c.equal("4.3", "a VIP's post, stamped at its own tier's cost, is fanned out as any post: a default device subscribed to the "
+                   "channel is pushed each post that was accepted, from either tier",
+            watcher.wait_pushes(3), [["/channel/delivery", [X, post(n)]] for n in (1, 4, 7)])
+
+    # ---- deferred_queue_limit and deferred_pull_batch_limit
+    Q = channel("vip/queue")
+    for session in (v, p):
+        session.ask("/channel/subscribe", [Q, False])
+        session.close()
+    posts = [f"queued, number {n}".encode() for n in range(7)]
+    for body in posts:
+        publish(watcher, Q, body, 4)
+    v, vip_hello = vip.hello(node)
+    p, plain_hello = plain.hello(node)
+    c.equal("10", "deferred_queue_limit, 6 for the VIP tier and 3 for the default tier: of 7 posts, 6 wait for the VIP device and 3 "
+                  "for the default device", [vip_hello[4], plain_hello[4]], [[[Q, 6]], [[Q, 3]]])
+    c.equal("10", "deferred_pull_batch_limit, 4 for the VIP tier and 2 for the default tier: the VIP device's posts come in a page of "
+                  "4 and a page of 2, the default device's in a page of 2 and a page of 1",
+            [v.drain(Q), p.drain(Q)],
+            [[[posts[1:5], True, True], [posts[5:], False, True]], [[posts[4:6], True, True], [posts[6:], False, True]]])
+
+    # ---- the queue's limits, and a hello with `since`
+    R, R2 = channel("vip/span"), channel("vip/span, the other channel")
+    for session in (v, p):
+        session.ask("/channel/unsubscribe", Q)
+        session.ask("/hello", SILENT)
+        session.ask("/channel/subscribe", [R, False])
+        session.ask("/channel/subscribe", [R2, False])
+        session.close()
+    more = [f"while silent, number {n}".encode() for n in range(7)]
+    for n, body in enumerate(more):
+        publish(watcher, R2 if n % 2 else R, body, 4)       # they arrive in turn in the two channels
+    v, vip_hello = vip.hello(node, since=600)
+    p, plain_hello = plain.hello(node, since=600)
+    c.equal("7.2", "the queue's limits apply to what a hello with `since` queues: of 7 posts that arrived in turn in two channels "
+                   "while both registrations were silent, more than either queue may hold, 6 are queued for the VIP device and 3 "
+                   "for the default device", [sorted(vip_hello[4]), sorted(plain_hello[4])],
+            [sorted([[R, 3], [R2, 3]]), sorted([[R, 2], [R2, 1]])])
+
+    def pulled(session):
+        return [[body for page in session.drain(hash) for body in page[0]] for hash in (R, R2)]
+
+    c.equal("7.2", "they are the newest of the two channels together, and each channel's are pulled in the order they arrived",
+            [pulled(v), pulled(p)], [[more[2::2], more[1::2]], [more[4::2], more[5::2]]])
+    c.equal("3.2", "position 6 is told at every hello, silent or active", [v.ask("/hello", SILENT)[6], p.ask("/hello", SILENT)[6]], [3, None])
+    v.close()
+    p.close()
+    the_end(node, c, watcher)
+    kept = {body: stamp_value(X, body, its_stamp) for body, its_stamp in node.rows("SELECT body, stamp FROM items WHERE hash = ?", (X,))}
+    c.equal("4.2", "(looked up in the stopped node's store) the node stores a VIP's post with the stamp it came with, as any post: "
+                   "the three posts it holds have stamps worth 4, 2 and 3, two of them worth less than the default tier asks. "
+                   "Nothing kept with a post says whose it was", kept, {post(1): 4, post(4): 2, post(7): 3})
+
+
+def allowances(rig, c, cleanup, vip, plain):
+    """A second node: whether a device may subscribe and may register relays, by its tier; a VIP tier
+    that asks no stamp; and, with the node started again on other settings, the VIP tier's own defaults."""
+    node = Node(rig, "vip-free", VIP_FREE.format(vip.address.hex()))
+    cleanup(node.stop)
+    first = node.start()
+    S, T, U = channel("vip/allowed"), channel("vip/refused"), channel("vip/stamps")
+    vip_alias, plain_alias = Alias(rig, "the vip's alias"), Alias(rig, "the plain device's alias")
+    v, vip_hello = vip.hello(node)
+    p, plain_hello = plain.hello(node)
+    c.equal("3.2", "position 6 is 0, not nil, for a VIP device whose tier asks no stamp. The node announces the default tier's cost "
+                   "of 5, and the default device's position 6 is nil",
+            [unpack(rig.heard[first][3]), vip_hello[6], plain_hello[6]], [[b"rfed", 5, 3, True], 0, None])
+
+    def post(n):
+        return f"a post for the allowances, number {n}".encode()
+
+    def hand_in(session, n, worth):
+        return session.ask("/channel/publish", [U, post(n), stamp(U, post(n), exactly=worth) if worth is not None else None])
+    c.equal("10", "[policy.vip] stamp_cost = 0 beside a default tier that asks 5 with no flexibility: the VIP device's post needs no "
+                  "stamp, and the default device's is refused without one and with a stamp worth exactly 4, and accepted with one "
+                  "worth exactly 5", [hand_in(v, 1, None), hand_in(p, 2, None), hand_in(p, 3, 4), hand_in(p, 4, 5)],
+            [[True], [False, "stamp_invalid"], [False, "stamp_invalid"], [True]])
+    c.equal("10", "allow_subscription and allow_notify_registration, no for the default tier and yes (the default) for the VIP "
+                  "tier: the VIP device subscribes and registers a relay, and the default device is refused both "
+                  "[false, \"not_allowed\"]",
+            [v.ask("/channel/subscribe", [S, False]), v.ask("/notify/register", [vip_alias.key, None]),
+             p.ask("/channel/subscribe", [S, False]), p.ask("/notify/register", [plain_alias.key, None])],
+            [[True], [True], [False, "not_allowed"], [False, "not_allowed"]])
+    v.close()
+    p.close()
+
+    # ---- the same node, started again on other settings
+    how = node.stop()
+    node.write_settings(VIP_ALONE.format(vip.address.hex()))
+    first = node.start()
+    v, vip_hello = vip.hello(node)
+    p, plain_hello = plain.hello(node)
+    c.equal("10", "a setting left out of [policy.vip] has the VIP tier's own default, whatever [policy.default] says: at a node whose "
+                  "settings list a VIP device and set only the default tier's cost, to 0, the node announces no cost, and position "
+                  "6 tells the VIP device 8",
+            [how.endswith("terminated (0)"), unpack(rig.heard[first][3]), vip_hello[6], plain_hello[6]], [True, [b"rfed", None, 3, True], 8, None])
+    c.equal("10", "the VIP tier at its defaults (cost 8, flexibility 2): the VIP device's post is accepted with a stamp worth "
+                  "exactly 6 and refused with one worth exactly 5 or with none, where the default device's needs none",
+            [hand_in(v, 5, 6), hand_in(v, 6, 5), hand_in(v, 7, None), hand_in(p, 8, None)],
+            [[True], [False, "stamp_invalid"], [False, "stamp_invalid"], [True]])
+    c.equal("10", "allow_subscription and allow_notify_registration, no for the VIP tier and yes (the default) for the default "
+                  "tier: now the VIP device is refused both, and the default device subscribes and registers a relay",
+            [v.ask("/channel/subscribe", [T, False]), v.ask("/notify/register", [Alias(rig, "another alias").key, None]),
+             p.ask("/channel/subscribe", [S, False]), p.ask("/notify/register", [plain_alias.key, None])],
+            [[False, "not_allowed"], [False, "not_allowed"], [True], [True]])
+    c.equal("10", "(how this build reads it) the two settings refuse the request, and what a device registered while it was allowed "
+                  "stays: the VIP device's subscription and relay of before are still listed",
+            [vip_hello[1], vip_hello[3], v.ask("/hello", HELLO)[1:4]],
+            [[[S, False]], [[vip_alias.address, None]], [[[S, False]], [], [[vip_alias.address, None]]]])
+    v.close()
+    p.close()
+
+    # ---- the queues at their defaults
+    posts = [f"default queues, number {n:04}".encode() for n in range(1030)]
+    poster, _ = Device("vip poster").hello(node)
+    for body in posts:
+        poster.ask("/channel/publish", [S, body, None])
+    v, vip_hello = vip.hello(node)
+    p, plain_hello = plain.hello(node)
+    c.equal("10", "deferred_queue_limit at its defaults, 1024 for the VIP tier and 256 for the default tier: of 1030 posts, 1024 "
+                  "wait for the VIP device and 256 for the default device", [vip_hello[4], plain_hello[4]], [[[S, 1024]], [[S, 256]]])
+    c.equal("10", "each pulls its oldest first, in pages of 25 (deferred_pull_batch_limit at its default in both tiers): the VIP "
+                  "device's first page begins with the 7th post, and the default device's with the 775th",
+            [v.pull(S)[0][1], p.pull(S)[0][1]], [posts[6:31], posts[774:799]])
+    poster.close()
+    p.close()
+    the_end(node, c, v)
+
+
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
-        "distros": distros_run, "limits": limits, "peers": peers_run, "wakes": wakes_run, "bounds": bounds_run}
+        "distros": distros_run, "limits": limits, "peers": peers_run, "wakes": wakes_run, "bounds": bounds_run,
+        "backup": backup_run, "vip": vip_run}
 
 
 def body(args):
@@ -2611,7 +3598,7 @@ def body(args):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="Stages 1 to 3 of the RFed node, checked against RFed.md.")
+    p = argparse.ArgumentParser(description="Stages 1 to 4 of the RFed node, checked against RFed.md.")
     p.add_argument("--base-port", type=int, default=47160,
                    help="the 127.0.0.1 port the rig listens on; a node's own outside interface takes the next one, and a stock "
                         "LXMF node the one after (default %(default)s)")

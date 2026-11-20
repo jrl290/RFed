@@ -4,7 +4,9 @@ The orchestrator process holds one Reticulum instance, and every scripted
 device lives in it: a device is an identity, and each link it opens to the
 node is a `Session`. The node under test is the real program, `python -m
 rfed`, started as a child process with a Reticulum instance of its own; the
-two are joined by one TCP connection on 127.0.0.1.
+two are joined by one TCP connection on 127.0.0.1. A run may start more than
+one node (a home node and a backup node, section 7): each is joined to the rig
+alone, and the rig runs no transport, so no node hears another.
 
 A device here does what RFed.md asks of a device, with stock RNS calls only:
 it opens a link to the node's `rfed.link`, identifies, sends requests, and
@@ -92,12 +94,14 @@ class Rig:
                 raise TestFailure(f"{what} was not heard within {bound:.1f} s")
             return of_it()
 
-    def wait_announce(self, after, bound, what="an announce"):
-        """The first announce heard beyond the first `after` ones."""
+    def wait_announce(self, after, bound, what="an announce", of=None):
+        """The first announce heard beyond the first `after` ones; with `of`, the first of that address."""
+        def found():
+            return [entry for entry in self.heard[after:] if of is None or entry[1] == of]
         with self.heard_more:
-            if not self.heard_more.wait_for(lambda: len(self.heard) > after, bound):
+            if not self.heard_more.wait_for(found, bound):
                 raise TestFailure(f"{what} was not heard within {bound:.1f} s")
-            return self.heard[after]
+            return found()[0]
 
     def silent(self, after, within):
         """True when no announce beyond the first `after` is heard within `within` seconds."""
@@ -144,8 +148,12 @@ class Node:
         harness.write_rns_config(self.rnsconfig, servers=[("outside", self.outside)] if outside else [],
                                  clients=[("to_devices", rig.port)], loglevel=loglevel or rig.node_loglevel)
         if settings is not None:            # with none, the node has no settings file and runs on its defaults
-            with open(os.path.join(self.folder, "config"), "w", encoding="utf-8") as f:
-                f.write(settings)
+            self.write_settings(settings)
+
+    def write_settings(self, settings):
+        """Write the node's settings file. The program reads it at its start."""
+        with open(os.path.join(self.folder, "config"), "w", encoding="utf-8") as f:
+            f.write(settings)
 
     def command(self):
         return [sys.executable, "-u", "-m", "rfed", "--config", self.folder, "--rnsconfig", self.rnsconfig]
@@ -171,7 +179,9 @@ class Node:
         self.wait_log("is up", START_BOUND, mark)
         self.up_at = time.time()
         if announces:
-            self.hash = self.rig.wait_announce(before, NETWORK_BOUND, f"{self.name}'s announce at its start")[1]
+            # At its first start the node's address is not known yet: it is the next one announced.
+            # A run with two nodes starts them one after the other.
+            self.hash = self.rig.wait_announce(before, NETWORK_BOUND, f"{self.name}'s announce at its start", of=self.hash)[1]
         return before
 
     def _read(self, proc, path):
@@ -278,10 +288,11 @@ class Device:
     def link(self, node, identify=True):
         return Session(self, node, identify)
 
-    def hello(self, node):
-        """A new link, identified, with an active hello. Returns (session, the hello's answer)."""
+    def hello(self, node, active=True, since=None):
+        """A new link, identified, with a hello: an active one, or with `active` False a silent one
+        (section 7.1). Returns (session, the hello's answer)."""
         session = Session(self, node, True)
-        return session, session.ask("/hello", [True, None])
+        return session, session.ask("/hello", [active, since])
 
     def message_to(self, identity, content, title=""):
         """One LXMF message from this device to the `lxmf.delivery` address of `identity`, addressed and
@@ -454,6 +465,7 @@ class Session:
         self.pushes = []                # [path, data] of every push the node sent on this link
         self.pushed = threading.Condition()
         self.answer = [True]            # what the device answers a push; None: it stays silent
+        self.hold = None                # an Event: while it is not set, the device leaves each push unanswered
         self.slowest = 0.0              # the longest any request on this link waited for its answer
         self.up = threading.Event()
         self.closed = threading.Event()
@@ -472,6 +484,11 @@ class Session:
         with self.pushed:
             self.pushes.append([path, data])
             self.pushed.notify_all()
+        # Stock RNS hands each request to a thread of its own, so a push that is held back holds
+        # back nothing else on the link. The answer is the one set when the hold ends.
+        hold = self.hold
+        if hold is not None:
+            hold.wait(NETWORK_BOUND)
         return self.answer
 
     def send(self, path, data=None, on_resource=None):
