@@ -124,8 +124,8 @@ class Settings:
     announce_at_start: bool = True
     backup: bool = True                       # whether the node takes backup registrations (section 7.1)
     limit_mb: float = 2000                    # storage for posts and Distro messages
-    channel_transfer_limit_mb: float = 100    # node peer sync: the most one answer carries (section 9.2)
-    channel_sync_limit_mb: float = 1000       # node peer sync: the most all answers carry in an hour, all peers together
+    channel_transfer_limit_mb: float = 100    # node peer sync: the most one hand-over carries (section 9.2)
+    channel_sync_limit_mb: float = 1000       # node peer sync: the most all hand-overs carry in an hour, all peers together
     static_peers: frozenset = frozenset()     # the listed peers, by address (sections 9.1 and 11)
     from_static_only: bool = False            # whether only the listed ones are peers
     default: Tier = field(default_factory=Tier)

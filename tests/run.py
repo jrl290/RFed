@@ -1146,8 +1146,9 @@ def small(rig, c, cleanup):
     idle = no_round(giver, node.hash, len(giver.lines), 2.0)
     c.check("9.3", "and the node that handed it over does not offer it again. A node beside this one stores a post of 3001 bytes "
                    "and one of 100 that a device hands it, offers this node both, and hands both over. This node leaves the first "
-                   "out and says so, takes the second and pushes it, and answers [true]. By its own log the other node offered 2 "
-                   "items, 2 were wanted and 2 handed over; it crosses both off and begins no further round",
+                   "out and says so, and takes the second and pushes it. Reticulum reports the Resource complete: by its own log "
+                   "the other node offered 2 items, 2 were wanted and 2 handed over; it crosses both off and begins no further "
+                   "round",
             all_are(made, [True]) and handed == [2, 2, 2] and same(pushed, [["/channel/delivery", [S, tail2]]]) and len(said) == 1
             and idle and watcher.quiet(8, 0), [made, handed, tails(said), idle])
     at_giver.close()

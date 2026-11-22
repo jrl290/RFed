@@ -13,8 +13,9 @@ transport either, so in a chain of three the first and the last never hear
 each other.
 
 A `ScriptedNode` is as much of a node as node peer sync sees of one, in the
-rig's own Reticulum: it announces a link address, answers the two requests
-with whatever the script says, and calls the node under test as a peer would.
+rig's own Reticulum: it announces a link address, answers `/node/offer` with
+whatever the script says, accepts the Resources it is sent, refuses them or
+says nothing to them, and calls the node under test as a peer would.
 With `old` it stands in for an old-version node, at `rfed.node` (section 11).
 
 A device here does what RFed.md asks of a device, with stock RNS calls only:
