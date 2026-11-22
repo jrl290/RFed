@@ -6,7 +6,8 @@ that peer, once, and hands over what the peer wants of it. With nothing new,
 no link is opened and nothing passes between two nodes.
 
     9.1  the peers, what is still to offer each, the rounds, the wait after one that failed
-    9.2  /node/offer and /node/items, answered only to a peer, and the two limits
+    9.2  /node/offer, answered only to a peer; the hand-over, a Reticulum Resource
+         with no request, accepted only where the node asked for items; the two limits
     9.3  taking items in, and holding off a peer whose item did not pass
 
 What the node knows of its peers is in store.py. The `peers` table says who
@@ -20,8 +21,8 @@ or with the peer.
 A round is one object, and nothing of the node waits on it. One thread starts
 the rounds that have something to do, and sleeps until the next one has. Each
 step of a round after that is called by Reticulum, on a thread of Reticulum's:
-the link came up, an answer arrived. No round holds the store's lock while it
-waits for the network.
+the link came up, an answer arrived, a hand-over was concluded. No round holds
+the store's lock while it waits for the network.
 
 No timer of the node's own ends a round. Reticulum does, by one of these, and
 each reaches `Round.end`:
@@ -33,14 +34,22 @@ each reaches `Round.end`:
     the packet receipt's timeout    a request that left in one packet was not
                                     answered within that timeout
     the request's response          the answer came
+    the Resource's callback         a hand-over arrived whole, was not accepted,
+                                    or did not arrive
 
 One request Reticulum does not end (RNS 1.5.2; tests/stock.py shows it): one
 it sends as more than one Resource, over about a megabyte, that is never
-answered. The asking end is told nothing while the link is up, so such a
-round stays open until its link closes (REPORT.md section 6, point 147). And
-a request of one Resource is given up about 11 seconds after it was
-delivered, also when the peer is still checking what it was handed (point
-148).
+answered. The asking end is told nothing while the link is up. An offer of
+more than about 26,000 entries is such a request, so a round whose offer of
+that size is never answered stays open until its link closes (RFed.md section
+9.1, and Appendix B).
+
+A hand-over waits for no answer, as LXMF's does not: the wanted items go as
+one Resource with no request, and Reticulum tells the offering node whether it
+arrived whole. It tells it before the node that got the Resource has looked
+inside. So the offering node never learns what the peer's check made of an
+item, and it crosses off what it sent either way: a peer is handed an item
+once.
 
 The answer to /node/offer that names ids leaves as a Reticulum Resource which
 the node makes itself (`send`), and the node closes the link when that
@@ -58,7 +67,9 @@ Calls into RNS and LXMF that their documentation does not describe are marked
 UNDOCUMENTED, each with the reason there is no documented way.
 """
 
+import io
 import struct
+import tempfile
 import threading
 import time
 import traceback
@@ -75,7 +86,7 @@ from .store import LOOKED_UP_AT_ONCE, MESSAGE, POST, SYNC, Full
 
 HOUR = 3600.0       # what the limit for all hand-overs together is counted over (section 9.2)
 
-# What the data of /node/items puts around an item: hash (16) | stamp length (1) | stamp | item length (4) | item
+# What a hand-over puts around an item: hash (16) | stamp length (1) | stamp | item length (4) | item
 AROUND_AN_ITEM = 16 + 1 + 4
 # The same in an answer to /rfed/get (section 11): hash (16) | id (16) | length (4) | item
 AROUND_AN_OLD_ITEM = 16 + 16 + 4
@@ -103,8 +114,8 @@ def version_of(app_data):
 
 
 def length_of(kind, stamp, body):
-    """The bytes an item takes in the data of /node/items, from its kind and the lengths of its
-    stamp and its body. A Distro Sync message goes with its mark in front."""
+    """The bytes an item takes in a hand-over, from its kind and the lengths of its stamp and
+    its body. A Distro Sync message goes with its mark in front."""
     return AROUND_AN_ITEM + stamp + (len(MARK) if kind == SYNC else 0) + body
 
 
@@ -116,24 +127,35 @@ def offered(data):
     return None
 
 
-def laid_out(data):
-    """The items in the data of /node/items, as ([(hash, stamp, item), ...], whole). `whole` is
-    False when the data ends in the middle of an item."""
-    items, at, end = [], 0, len(data)
-    while at < end:
-        if end - at < 17:
-            return items, False
-        hash, stamp_length = data[at:at + 16], data[at + 16]
-        at += 17
-        if end - at < stamp_length + 4:
-            return items, False
-        stamp, (length,) = data[at:at + stamp_length], struct.unpack_from(">I", data, at + stamp_length)
-        at += stamp_length + 4
-        if end - at < length:
-            return items, False
-        items.append((hash, stamp, data[at:at + length]))
-        at += length
-    return items, True
+def items_in(file):
+    """The items of a hand-over, read one after another from the open file Reticulum hands a
+    Resource over as: (hash, stamp, item) each, laid out as
+
+        hash (16) | stamp length (1 byte) | stamp | item length (4 bytes, big-endian) | item
+
+    Where the data ends in the middle of an item, the last thing given is None. No more than one
+    item is in memory at a time: a hand-over may be 100 MB. And nothing is read that the file
+    does not hold: an item length is a peer's word, and one that says four gigabytes where a few
+    bytes follow costs the node no memory.
+    """
+    left = file.seek(0, io.SEEK_END)        # the bytes of the file that are not read yet
+    file.seek(0)
+
+    def read(length):
+        nonlocal left
+        if length > left:
+            return None
+        left -= length
+        return file.read(length)
+
+    while left:
+        head = read(17)
+        rest = read(head[16] + 4) if head is not None else None
+        item = read(struct.unpack(">I", rest[-4:])[0]) if rest is not None else None
+        if item is None:
+            yield None
+            return
+        yield head[:16], rest[:-4], item
 
 
 def send(links, held, request, parts, what):
@@ -210,13 +232,15 @@ class Peers:
         # These change only inside `with self.store`.
         self.running = {}                   # a peer's address -> the round that runs with it: one at a time with a peer
         self.blocked = {}                   # a peer's address -> when this hour is over: it allows none of what is still to offer the peer
-        self.held_off = {}                  # a peer's address -> until when its two requests are refused (section 9.3)
+        self.held_off = {}                  # a peer's address -> until when it is held off (section 9.3)
         self.stopping = False
         self.hour = Allowance(settings.sync_limit_bytes, time.time())
         with self.store as store:
             store.peers_at_start(time.time())
             self._forget(store, time.time())        # what ran out while the node was stopped
         self.store.on_stored = self.stored
+        # A Resource that comes with no request, on any link to the node's link address.
+        links.accepts, links.arrived = self._accepts, self._arrived
         RNS.log(f"Node peer sync: {len(settings.static_peers)} peer(s) listed"
                 f"{', and only they are peers' if settings.from_static_only else ''}. One hand-over carries up to "
                 f"{settings.channel_transfer_limit_mb:g} MB, all hand-overs of an hour {settings.channel_sync_limit_mb:g} MB",
@@ -226,10 +250,9 @@ class Peers:
         RNS.Transport.register_announce_handler(self)
 
     def open(self, destination):
-        """Answer the two requests of section 9.2 on the node's link address. They do not go
-        through `Links.serve`: a peer says no hello, and is known by its identity alone."""
+        """Answer /node/offer on the node's link address (section 9.2). It does not go through
+        `Links.serve`: a peer says no hello, and is known by its identity alone."""
         destination.register_request_handler("/node/offer", self._offer, allow=RNS.Destination.ALLOW_ALL)
-        destination.register_request_handler("/node/items", self._items, allow=RNS.Destination.ALLOW_ALL)
 
     def start(self):
         """Run rounds from now on. The node calls it once it has announced itself: a peer that
@@ -399,10 +422,11 @@ class Peers:
 
         An offer holds no more than the node's limits would let it hand over
         if the peer wanted all of it (section 9.2): `channel_transfer_limit_mb`
-        in one /node/items, and what this hour's `channel_sync_limit_mb` has
+        in one hand-over, and what this hour's `channel_sync_limit_mb` has
         left. An item that does not fit is passed over for this offer, and
         the ones after it are still looked at. An item larger than one
-        /node/items may ever carry is crossed off: it would never go. When
+        hand-over may carry, or than a whole hour allows, is crossed off: it
+        would never go. When
         the hour allows none of what is left, the peer waits for the hour to
         be over (`blocked`), and the node runs no round with it until then.
         """
@@ -589,7 +613,7 @@ class Peers:
             self.links.push(pushes, "/channel/delivery", [hash, body])
         return new
 
-    # ---- 9.2 The two requests, answered -------------------------------------------
+    # ---- 9.2 The offer, answered ---------------------------------------------------
 
     def _answer(self, path, link_id, remote_identity, make):
         """Answer a request of section 9.2 with make(held, address), where `held` is the caller's
@@ -620,8 +644,8 @@ class Peers:
             return refuse("failed")
 
     def holds_off(self, address):
-        """Whether the peer's two requests are refused now (section 9.3). No timer ends the hold:
-        the node looks when the peer asks."""
+        """Whether the peer is held off now (section 9.3): its offers are refused, and no Resource
+        of its is accepted. No timer ends the hold: the node looks when the peer comes."""
         with self.store:
             until = self.held_off.get(address)
             if until is not None and until <= time.time():
@@ -636,9 +660,10 @@ class Peers:
 
         Answer: [true, [bin(16) id, ...]], the ids the node wants, which may
         be none (`wanted`). The node notes on the caller's link what it asked
-        for: only that may be handed to it there (section 9.3). And what the
-        peer offers, the peer has: every item of the offer that the node
-        holds is crossed off from what the node has still to offer that peer.
+        for, and of whom: only that may be handed to it there (section 9.3).
+        And what the peer offers, the peer has: every item of the offer that
+        the node holds is crossed off from what the node has still to offer
+        that peer.
         """
         def make(held, address):
             entries = offered(data)
@@ -646,10 +671,11 @@ class Peers:
                 return refuse("invalid")
             self.cross_off(address, [id for _, id, _, _ in entries])
             wanted = self.wanted(entries)
-            held.asked.update((id, (hash, distro)) for hash, id, distro in wanted)
             RNS.log(f"Peer {RNS.prettyhexrep(address)} offers {len(entries)} item(s): {len(wanted)} wanted", RNS.LOG_DEBUG)
             if not wanted:
                 return [True, []]
+            held.asked.update((id, (hash, distro)) for hash, id, distro in wanted)
+            held.peer = address
             # [true, [id, ...]]: a msgpack array of two, `true`, and an array of bins of 16 bytes.
             send(self.links, held, request_id, [b"\x92\xc3", array_header(len(wanted)), *(b"\xc4\x10" + id for _, id, _ in wanted)],
                  "The answer to /node/offer")
@@ -657,68 +683,122 @@ class Peers:
 
         return self._answer(path, link_id, remote_identity, make)
 
-    def _items(self, path, data, request_id, link_id, remote_identity, requested_at):
-        """/node/items. Data: one `bin` that holds the wanted items one after another, each as
+    # ---- 9.2 and 9.3 The hand-over, taken in ----------------------------------------
+
+    def _accepts(self, held, advertisement):
+        """Reticulum asks whether the node accepts a Resource that comes with no request on the
+        link `held` (section 9.2). It does only on a link where it has asked for items: from a peer
+        whose offer on that link it has answered with ids, and that it does not hold off.
+
+        Reticulum asks once for each piece of a Resource that it sends in more
+        than one (over about a megabyte), since it advertises each piece by
+        itself. A Resource the node does not accept is rejected by Reticulum,
+        which tells its sender at once. Nobody is held off for one.
+        """
+        try:
+            if held.peer is None:
+                why = "the node has asked for nothing on this link"
+            elif not self.knows(held.peer):
+                why = f"{RNS.prettyhexrep(held.peer)}, whose offer the node answered there, is no peer any more"
+            elif self.holds_off(held.peer):
+                why = f"peer {RNS.prettyhexrep(held.peer)} is held off"
+            else:
+                return True
+            # Documented for what Reticulum hands this callback: `get_data_size`.
+            RNS.log(f"A Resource of {advertisement.get_data_size()} bytes that came with no request on {held.link} is not "
+                    f"accepted: {why}", RNS.LOG_VERBOSE)
+        except Exception:
+            RNS.log(f"A Resource that came with no request on {held.link} is not accepted: the node met an error of its own:\n"
+                    f"{traceback.format_exc()}", RNS.LOG_ERROR)
+        return False
+
+    def _arrived(self, held, resource):
+        """Reticulum has concluded a Resource the node accepted on the link `held`: a hand-over.
+
+        Reticulum calls this on a thread of its own, once for a whole
+        Resource however many pieces it came in, and after it has told the
+        sender that the Resource arrived. So nothing can be answered here any
+        more. An error of the node's own is written to the log, and the items
+        of the hand-over that were not stored yet are lost to the node from
+        that peer, which has crossed them off (section 9.3). It is the same
+        at an LXMF node.
+        """
+        peer = f"peer {RNS.prettyhexrep(held.peer)}"
+        if resource.status != RNS.Resource.COMPLETE:
+            RNS.log(f"A hand-over of {peer} did not arrive whole. Nothing of it is taken", RNS.LOG_VERBOSE)
+            return
+        try:
+            # Documented by RNS's Filetransfer example: `data` of a Resource that has arrived is an open file.
+            self.take_in(held, held.peer, peer, resource.data)
+        except Exception:
+            RNS.log(f"The node met an error of its own while it took in what {peer} handed over. What it had not stored of that "
+                    f"hand-over by then is not taken, and that peer does not offer it again:\n{traceback.format_exc()}", RNS.LOG_ERROR)
+
+    def take_in(self, held, address, peer, file):
+        """Take in a hand-over that Reticulum has given the node whole, as the open file `file`
+        (section 9.3). The items are in it one after another, each as
 
             hash (16) | stamp length (1 byte) | stamp | item length (4 bytes, big-endian) | item
 
-        A Distro Sync message has its mark in front. Answer: [true] when
-        every item passed the node's check (`take`), and [false, "invalid"]
-        when one did not, or when the data ends in the middle of an item.
-        The items that pass are kept either way. The peer is then held off:
-        for 180 seconds both its requests are refused with "throttled", as
-        LXMF holds off a peer whose messages fail their stamps. The hold is
-        kept in memory, so a restart ends it, as at an LXMF node.
+        with a Distro Sync message's mark in front of it. Each is checked
+        (`take`), and the ones that pass are stored and fanned out. When one
+        does not pass, or the data ends in the middle of an item, the others
+        are kept all the same; the node then closes the link and holds the
+        peer off: for 180 seconds its offers are refused with "throttled" and
+        no Resource of its is accepted, as LXMF does with a peer whose
+        messages fail their stamps. The hold is kept in memory, so a restart
+        ends it, as at an LXMF node.
 
         Two kinds of item pass and are still left out, with no fault of the
         peer's: one whose hash has changed its kind here since the node asked
         for it (`keep`), and one larger than the node's whole storage.
         """
-        def make(held, address):
-            if type(data) is not bytes:
-                return refuse("invalid")
-            items, whole = laid_out(data)
-            cost = self.propagation.asks()[0]
-            new = failed = 0
-            for hash, stamp, item in items:
-                try:
-                    why, stored = self.take(held.asked, hash, stamp, item, cost, address)
-                except Full as full:
-                    RNS.log(f"An item that peer {RNS.prettyhexrep(address)} handed over under {RNS.prettyhexrep(hash)} is left "
-                            f"out: {full}", RNS.LOG_WARNING)
-                    continue
-                new += stored
-                if why is not None:
-                    failed += 1
-                    RNS.log(f"An item that peer {RNS.prettyhexrep(address)} handed over under {RNS.prettyhexrep(hash)} did not "
-                            f"pass: {why}. It is not stored", RNS.LOG_WARNING)
-            if failed or not whole:
-                with self.store:
-                    self.held_off[address] = time.time() + HOLD_OFF
-                RNS.log(f"Peer {RNS.prettyhexrep(address)} handed over {len(items)} item(s): {new} taken in, "
-                        f"{f'{failed} did not pass' if failed else 'and the data ended in the middle of an item'}. Its requests are "
-                        f"refused for {HOLD_OFF:g} s", RNS.LOG_WARNING)
-                return refuse("invalid")
-            RNS.log(f"Peer {RNS.prettyhexrep(address)} handed over {len(items)} item(s): {new} taken in", RNS.LOG_DEBUG)
-            return [True]
+        cost = self.propagation.asks()[0]
+        count = new = failed = 0
+        whole = True
+        for found in items_in(file):
+            if found is None:
+                whole = False
+                break
+            count += 1
+            hash, stamp, item = found
+            try:
+                why, stored = self.take(held.asked, hash, stamp, item, cost, address)
+            except Full as full:
+                RNS.log(f"An item that {peer} handed over under {RNS.prettyhexrep(hash)} is left out: {full}", RNS.LOG_WARNING)
+                continue
+            new += stored
+            if why is not None:
+                failed += 1
+                RNS.log(f"An item that {peer} handed over under {RNS.prettyhexrep(hash)} did not pass: {why}. It is not stored",
+                        RNS.LOG_WARNING)
+        if not failed and whole:
+            RNS.log(f"{peer[0].upper()}{peer[1:]} handed over {count} item(s): {new} taken in", RNS.LOG_DEBUG)
+            return
+        with self.store:
+            self.held_off[address] = time.time() + HOLD_OFF
+        RNS.log(f"{peer[0].upper()}{peer[1:]} handed over {count} item(s): {new} taken in, "
+                f"{f'{failed} did not pass' if failed else 'and the data ended in the middle of an item'}. The link is closed, and "
+                f"for {HOLD_OFF:g} s its offers are refused and no Resource of its is accepted", RNS.LOG_WARNING)
+        if self.links.links.get(held.id) is held:
+            held.link.teardown()
 
-        return self._answer(path, link_id, remote_identity, make)
+    # ---- 9.2 The hand-over, made ----------------------------------------------------
 
-    def gather(self, ids, old=False):
-        """The items of a hand-over, as (their bytes in pieces, how many bytes, the ids that are in it).
+    def chosen(self, ids, old=False):
+        """Which of the items asked for go into a hand-over that is made now, each as (the id it
+        was asked for by, the item's own id), in the order asked.
 
         A hand-over goes up to the node's two limits (sections 9.2 and 10):
         `channel_transfer_limit_mb` in one, and `channel_sync_limit_mb` in an
         hour to all nodes together. An item that does not fit is left out,
         and the items after it are still looked at. The limits count each
         item as it is laid out, megabytes of 1,000,000, and they count it
-        here, when the data is made, whether or not it arrives.
+        here, when the hand-over is made, whether or not it arrives.
 
-        For a peer the items are laid out as the data of /node/items. With
-        `old` they are laid out as the answer to an old-version node's
-        /rfed/get (section 11), each under the id it was asked for by: no
-        stamp, and a Distro Sync message without its mark. Both draw on the
-        same hour.
+        With `old` the hand-over is the answer to an old-version node's
+        /rfed/get (section 11), where an item may be asked for by the id an
+        old-version node gave it. Both kinds draw on the same hour.
         """
         now = time.time()
         chosen, size, left_out = [], 0, 0
@@ -743,23 +823,38 @@ class Peers:
             RNS.log(f"{left_out} item(s) that were asked for are left out of the hand-over, which may carry {room} bytes: one "
                     f"carries up to {self.settings.transfer_limit_bytes}, and {of_the_hour} were left of this hour's "
                     f"{self.settings.sync_limit_bytes}", RNS.LOG_VERBOSE)
-        # The items themselves are read one by one, so that the lock is never held for long.
-        parts, size, sent = [], 0, []
+        return chosen
+
+    def laid_out(self, chosen, old=False):
+        """The items `chosen` as a hand-over lays them out, one after another: (the id the item was
+        asked for by, its bytes in pieces) each.
+
+        For a peer an item is laid out as section 9.2 has it, with its stamp,
+        and a Distro Sync message with its mark in front. With `old` it is
+        laid out as the answer to /rfed/get has it (section 11), under the id
+        it was asked for by: no stamp, and no mark. The items are read from
+        the store one by one, as they are asked for here, so the lock is
+        never held for long and no more than one item is in memory.
+        """
         for asked, id in chosen:
             with self.store as store:
                 found = store.item(id)
             if found is None:
-                continue
+                continue                            # the store has let it go meanwhile
             kind, hash, stamp, body = found
             if old:
-                piece = [hash, asked, struct.pack(">I", len(body)), body]
+                yield asked, [hash, asked, struct.pack(">I", len(body)), body]
             else:
                 stamp, mark = stamp or b"", MARK if kind == SYNC else b""
-                piece = [hash, bytes([len(stamp)]), stamp, struct.pack(">I", len(mark) + len(body)), mark, body]
+                yield asked, [hash, bytes([len(stamp)]), stamp, struct.pack(">I", len(mark) + len(body)), mark, body]
+
+    def gather(self, ids, old=False):
+        """A hand-over made in memory: (its bytes in pieces, how many bytes, the ids that are in it)."""
+        parts, sent = [], []
+        for asked, piece in self.laid_out(self.chosen(ids, old), old):
             parts += piece
-            size += sum(len(part) for part in piece)
             sent.append(asked)
-        return parts, size, sent
+        return parts, sum(len(part) for part in parts), sent
 
 
 class Round:
@@ -904,8 +999,10 @@ class Offering(Round):
             /node/offer    what is to offer, the oldest first
                            the peer answers with the ids it wants
                            what it does not want is crossed off
-            /node/items    the wanted items, when it wants any
-                           they are crossed off when the peer has answered
+            a hand-over    the wanted items, when it wants any, as one
+                           Reticulum Resource on the link, with no answer asked
+                           they are crossed off when Reticulum reports the
+                           Resource complete
         close the link
 
     What the node stores while the round runs goes with its next offer.
@@ -915,7 +1012,7 @@ class Offering(Round):
         super().__init__(peers, address)
         self.entries = None     # the offer the round begins with
         self.offer = set()      # the ids of the offer that is on its way
-        self.sent = []          # the ids of the items in the /node/items that is on its way
+        self.sent = []          # the ids of the items in the hand-over that is on its way
         self.turns = self.offered = self.wanted = self.handed = 0
 
     def ready(self):
@@ -946,7 +1043,8 @@ class Offering(Round):
 
     def _wanted(self, answer):
         """The peer has answered the offer: [true, [the ids it wants]]. What it does not want is
-        crossed off: a peer is offered an item once. An id the offer did not hold is passed over."""
+        crossed off: a peer is offered an item once. An id the offer did not hold is passed over.
+        What it wants is handed to it as one Reticulum Resource on the round's link."""
         if is_refusal(answer):
             return self.end(False, f"/node/offer was refused: {answer[1]}")
         if not (type(answer) is list and len(answer) == 2 and answer[0] is True and type(answer[1]) is list
@@ -957,20 +1055,37 @@ class Offering(Round):
         self.wanted += len(wanted)
         if not wanted:
             return self.turn()
-        parts, size, self.sent = self.peers.gather(wanted)
+        # The items go into a file of the node's own, one by one, and Reticulum sends the file: a
+        # hand-over may be 100 MB, and neither the node nor Reticulum holds it in memory.
+        file, self.sent = tempfile.TemporaryFile(), []
+        for asked, piece in self.peers.laid_out(self.peers.chosen(wanted)):
+            file.writelines(piece)
+            self.sent.append(asked)
         if not self.sent:
+            file.close()
             return self.turn()      # the limits allow none of it now: it stays to offer, and the next offer leaves it out
-        self.ask("/node/items", b"".join(parts), self._handed)
+        file.flush()
+        file.seek(0)
+        watch = Moving(self.peers.links, self.held, f"a hand-over to {self.name}")
+        # Documented: a Resource takes an open file for its data, and calls `callback` when it
+        # has concluded. Whether Reticulum compresses it is left to Reticulum, as LXMF leaves it.
+        # Reticulum closes the file when the whole of it has arrived; after a hand-over that
+        # failed the file is closed when Python lets go of it.
+        RNS.Resource(file, self.link, callback=lambda resource: self.step(self._handed, resource, watch),
+                     progress_callback=lambda resource: watch.moved())
 
-    def _handed(self, answer):
-        """The peer has answered the hand-over. On [true], and on [false, "invalid"], what was sent
-        is crossed off: a peer is handed an item once. Any other refusal leaves it still to offer."""
-        passed = type(answer) is list and len(answer) == 1 and answer[0] is True
-        if passed or (is_refusal(answer) and answer[1] == "invalid"):
-            self.peers.cross_off(self.address, self.sent)
-            self.handed += len(self.sent)
-        if passed:
-            return self.turn()
-        if is_refusal(answer):
-            return self.end(False, f"/node/items was refused: {answer[1]}")
-        self.end(False, "the answer to /node/items was neither [true] nor a refusal")
+    def _handed(self, resource, watch):
+        """Reticulum has concluded the hand-over. When it reports the Resource complete, what was
+        sent is crossed off: a peer is handed an item once, whatever its check then makes of it.
+        A Resource that did not arrive whole, or that the peer did not accept, leaves what it held
+        still to offer, and the round has failed."""
+        # Documented by RNS's Filetransfer example: `status`, and `Resource.COMPLETE`.
+        if resource.status != RNS.Resource.COMPLETE:
+            # UNDOCUMENTED constant `Resource.REJECTED`: RNS documents no way to tell a Resource the
+            # other end did not accept from one that failed on its way. It is only logged.
+            how = "was not accepted by the peer" if resource.status == RNS.Resource.REJECTED else "did not arrive whole"
+            return self.end(False, f"the hand-over of {len(self.sent)} item(s) {how}")
+        watch.moved()
+        self.peers.cross_off(self.address, self.sent)
+        self.handed += len(self.sent)
+        self.turn()

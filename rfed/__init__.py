@@ -15,4 +15,4 @@ Read the modules in this order:
     old.py          section 11: what a node still does for old-version nodes
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

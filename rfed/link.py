@@ -88,6 +88,7 @@ class Held:
         self.hello = False          # whether a hello has been answered true on this link
         self.passing = set()        # the LXMF messages in flight on it as pushes (`Passing`); changes inside `with store`
         self.asked = {}             # node peer sync: what the node asked this caller for on this link, id -> (hash, distro)
+        self.peer = None            # node peer sync: the peer whose offer on this link the node last answered with ids
 
 
 class Passing:
@@ -127,6 +128,11 @@ class Links:
         # Section 6.1: whether a device is woken for what `queued` is told of.
         # wakes.py puts its `wake` here. It answers with what the log says.
         self.wake = lambda store, device, kind, hash, digest: "no part of the node wakes"
+        # Section 9.2: whether a Resource that comes with no request is accepted on a link,
+        # and what is done with one that Reticulum has concluded. peers.py puts its own two
+        # here. A device sends no such Resource.
+        self.accepts = lambda held, advertisement: False
+        self.arrived = lambda held, resource: None
         self.serve("/hello", self._hello, before_hello=True)
         self.serve("/forget", self._forget, before_hello=True)
 
@@ -149,9 +155,16 @@ class Links:
     def _opened(self, link):
         # Reticulum calls this before it looks at the link's next packet, so a
         # link is known here before its first request is handled.
+        held = Held(link)
         link.set_link_closed_callback(self._closed)
+        # A Resource that comes with no request (section 9.2): Reticulum asks the node whether
+        # to accept each, tells the sender at once of one the node does not accept, and hands
+        # over the ones it accepted when it has concluded them.
+        link.set_resource_strategy(RNS.Link.ACCEPT_APP)
+        link.set_resource_callback(lambda advertisement: self.accepts(held, advertisement))
+        link.set_resource_concluded_callback(lambda resource: self.arrived(held, resource))
         with self.store:
-            self.links[link_id(link)] = Held(link)
+            self.links[link_id(link)] = held
 
     def _closed(self, link):
         """Reticulum reports the link closed: the device no longer holds it (section 3.4)."""

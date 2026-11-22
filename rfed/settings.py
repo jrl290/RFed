@@ -56,7 +56,7 @@ the default tier alone asks the VIP devices none.
 9.1): the `rfed.link` address of a node of this standard, or the `rfed.node`
 address of an old-version node (section 11). With `from_static_only = yes`
 the node takes only the listed ones for its peers. The two `channel_` limits
-are those of node peer sync (section 9.2): the most one `/node/items` carries,
+are those of node peer sync (section 9.2): the most one hand-over carries,
 and the most the node hands over in an hour to all nodes together.
 
 LXMF's own settings stay LXMF's (section 10). The node hands them to LXMF
