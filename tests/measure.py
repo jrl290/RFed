@@ -2,7 +2,7 @@
 
     python tests/measure.py [--base-port N] [--only PART ...] [--source DIR] [--seconds S] [--stored N]
                             [--items N ...] [--messages N ...] [--late N] [--late-messages N]
-                            [--unanswered N ...] [--watch S] [--entries N ...]
+                            [--largest MB ...] [--entries N ...]
 
 A measurement, to know and not to fix. It is no part of tests/run.py and it
 decides nothing: each number is printed, and written as an observation into
@@ -18,24 +18,25 @@ the test Mac only.
   taking    How fast a node takes in what a peer hands it. Each node has one
             listed peer, a scripted one, and takes no other (so nothing it
             takes in is offered on to anyone). The peer offers the node N
-            items and hands them over in one /node/items: posts without a
-            stamp, stamped posts, messages for a Distro. Each request is
-            timed until its answer is whole, and where Reticulum tells when
-            its data was delivered (a request it sends as one Resource), from
-            there until the answer too. Such a request Reticulum gives up
-            about 11 seconds after it was delivered, on a fast link; one it
-            sends as more than one Resource (over about 1 MB) it does not
-            give up.
+            items and hands them over as one Resource: posts without a
+            stamp, stamped posts, messages for a Distro. The offer is timed
+            until its answer is whole; the hand-over until Reticulum tells
+            the peer that its Resource is complete, and from there until the
+            node says what it took in.
   late      Two nodes, one with `--late` posts still to offer the other, or
             with `--late-messages` messages for a Distro: a hand-over the
-            other needs longer to check than Reticulum waits for an answer.
-            What the two then do, and what is still to offer afterwards.
-  unanswered  A hand-over that is never answered. A scripted peer wants all
-            a node offers it and does not answer /node/items. For each count
-            in `--unanswered` (posts of 300 bytes: 2000 go as one Resource,
-            4000 as more than one) the node's round is watched for `--watch`
-            seconds after the hand-over arrived: when it ended, or that it
-            was still open, and what the node wrote meanwhile.
+            other needs a long time to check. What each of the two writes,
+            and when, and what is still to offer afterwards.
+  largest   The largest hand-over a node makes with its settings as they
+            come, and a smaller one to set beside it: for each size in
+            `--largest`, that many MB of posts of 990,000 bytes (100 is what
+            channel_transfer_limit_mb is when nothing sets it), and two
+            posts more, still to offer its peer when it starts. How long the
+            round takes and how long the peer takes it in, and the memory of
+            each node's process: what macOS counts as the process's own
+            (`vmmap --summary`: its footprint now, and the most it has
+            been), at rest before and after the round; and its resident set
+            as `ps` tells it, looked at twenty times a second meanwhile.
   offer     A large offer. At the store alone: what building it costs the
             node that offers, and what working out what it wants costs the
             node offered. Over Reticulum: one /node/offer of N entries, sent
@@ -49,6 +50,7 @@ the test Mac only.
 import argparse
 import os
 import statistics
+import subprocess
 import sys
 import threading
 import time
@@ -68,9 +70,10 @@ from rfed import peers                      # noqa: E402    the node's own code,
 from rfed.settings import DAY, Settings     # noqa: E402
 from rfed.store import LOOKED_UP_AT_ONCE, MESSAGE, POST, Store   # noqa: E402
 
+
 CHANNELS = 10           # the channels the posts are spread over
 BODY = 300              # the bytes of one post
-PARTS = ("between", "taking", "late", "unanswered", "offer", "remembered")
+PARTS = ("between", "taking", "late", "largest", "offer", "remembered")
 
 SETTINGS = """
 [node]
@@ -279,7 +282,7 @@ def entry_of(hash, stamp, item, distro, worth):
 
 
 def handed(c, node, peer, what, items):
-    """The node's one peer, a scripted one, offers it `items` and hands them all over in one /node/items."""
+    """The node's one peer, a scripted one, offers it `items` and hands them all over as one Resource."""
     name = f"{len(items)} {what}"
     session = peer.link(node)
     entries = [entry_of(*item) for item in items]
@@ -292,18 +295,17 @@ def handed(c, node, peer, what, items):
            f"{parts(times)}; {len(wanted[1])} ids wanted")
     data = b"".join(record(hash, stamp, item) for hash, stamp, item, _, _ in items)
     mark, sent = len(node.lines), time.time()
-    answer, times, failed = request(session, "/node/items", data)
-    # The node says what it took in when it has checked every item, whether or not the peer still waits.
+    told = session.hand(data, bulk=True)
+    # The node says what it took in when it has checked every item. Reticulum has told the peer long before.
     try:
         node.wait_log(f"Peer {pretty(peer.address)} handed over {len(items)} item(s)", 1800.0, mark)
     except TestFailure:
         pass
-    told = node.when(f"Peer {pretty(peer.address)} handed over {len(items)} item(s)", mark)
-    checked = told[-1] - sent - times[0] if told else None
-    c.note("measure", f"{name}: the hand-over, one /node/items of {len(data) / 1e6:.2f} MB",
-           f"{parts(times)}; answered {harness.brief(answer)}" + ("; THE REQUEST FAILED: Reticulum gave it up" if failed else "")
-           + f". The node said: {said(node, 'handed over', mark)}"
-           + (f", {checked:.2f} s after the data was delivered: {len(items) / checked:.0f} items a second, "
+    wrote = node.when(f"Peer {pretty(peer.address)} handed over {len(items)} item(s)", mark)
+    checked = wrote[-1] - sent - session.handing if wrote else None
+    c.note("measure", f"{name}: the hand-over, one Resource of {len(data) / 1e6:.2f} MB",
+           f"Reticulum told the peer \"{told}\" after {session.handing:.2f} s. The node said: {said(node, 'handed over', mark)}"
+           + (f", {checked:.2f} s after that: {len(items) / checked:.0f} items a second, "
               f"{checked * 1000 / len(items):.2f} ms an item" if checked and checked > 0 else ""))
     session.close()
     return len(items) / checked if checked and checked > 0 else None
@@ -347,7 +349,7 @@ def taking(rig, c, cleanup, counts, message_counts):
 
 
 # ==============================================================================
-# late: more in one hand-over than the peer can check in the time Reticulum gives
+# late: more in one hand-over than the peer checks quickly
 # ==============================================================================
 
 def late(rig, c, cleanup, count, message_count):
@@ -356,8 +358,8 @@ def late(rig, c, cleanup, count, message_count):
     more to check. The offering node's store is filled before it starts."""
     hashes = [channel(f"measure/{n}") for n in range(CHANNELS)]
     club = Distro(rig, "measure/late-club")
-    giver = Node(rig, "late-giver", listens=0, loglevel=6).make_identity()
-    taker = Node(rig, "late-taker", joins=[giver], loglevel=6).make_identity()
+    taker = Node(rig, "late-taker", listens=0, loglevel=6).make_identity()
+    giver = Node(rig, "late-giver", joins=[taker], loglevel=6).make_identity()
     listing(giver, 0, 0, taker.hash)
     listing(taker, 0, 0, giver.hash)
     if message_count:
@@ -365,10 +367,17 @@ def late(rig, c, cleanup, count, message_count):
         made = messages(message_count, Device("a device that sends to the Distro"), club)
     else:
         name = f"{count} posts still to offer one peer"
+    # Both nodes are started, so that each knows the other for its peer and the node that takes has
+    # its device: what is offered a node with no device for it is not wanted. The offering node is
+    # then stopped, its store is filled, and its round begins by itself when it is started again.
+    for node in (taker, giver):
+        cleanup(node.stop)
+        node.start()
+    subscribed(taker, hashes, "a device at the node that takes", club)
+    giver.stop()
     began = now = time.time()
     store = Store(os.path.join(giver.folder, "rfed.db"), Settings())
     with store:
-        store.add_peer(taker.hash, now)
         if message_count:
             for address, stamp, message, _, worth in made:
                 digest = RNS.Identity.full_hash(message)
@@ -379,25 +388,25 @@ def late(rig, c, cleanup, count, message_count):
                 digest = RNS.Identity.full_hash(hash + body)
                 store.put(digest[:16], POST, hash, body, None, 0, digest, now)
     store.db.close()
-    c.note("measure", f"{name}: the store is filled through its own `put`, with the peer in it first", f"{time.time() - began:.1f} s")
-    cleanup(taker.stop)
-    cleanup(giver.stop)
+    c.note("measure", f"{name}: the offering node's store is filled through its own `put`, while that node is stopped",
+           f"{time.time() - began:.1f} s")
+    mark, taker_mark = len(giver.lines), len(taker.lines)
     giver.start()
-    taker.start()
-    subscribed(taker, hashes, "a device at the node that takes", club)
     # The node with something to offer runs its rounds by itself, and its own log tells them. A
     # round that works crosses off all it offered, so the first one that does is the end of it.
-    about = f"A round with peer {pretty(taker.hash)} "
+    about, from_giver = f"A round with peer {pretty(taker.hash)} ", f"Peer {pretty(giver.hash)} "
     try:
-        giver.wait_log(about + "worked: ", 1800.0)
+        giver.wait_log(about + "worked: ", 1800.0, mark)
     except TestFailure:
         c.note("measure", f"{name}: no round worked within half an hour", "")
-    time.sleep(15.0)        # what the node offered writes when it has checked a hand-over the other gave up on
-    times = giver.when(about)
-    first = times[0] if times else time.time()
-    for line, at in zip([line for line in giver.lines if about in line], times):
+    try:                    # the node offered says what it took in when it has checked the last item
+        taker.wait_log(from_giver + "handed over", 1800.0, taker_mark)
+    except TestFailure:
+        c.note("measure", f"{name}: the node offered did not say within half an hour what it took in", "")
+    first = giver.up_at     # the times are counted from the moment the offering node was up again
+    for line, at in zip(giver.log_lines(about, mark), giver.when(about, mark)):
         c.note("measure", f"{name}: the offering node, {at - first:7.1f} s", line.split("] ")[-1].strip()[:260])
-    for line, at in zip(taker.log_lines(f"Peer {pretty(giver.hash)} "), taker.when(f"Peer {pretty(giver.hash)} ")):
+    for line, at in zip(taker.log_lines(from_giver, taker_mark), taker.when(from_giver, taker_mark)):
         c.note("measure", f"{name}: the node offered, {at - first:7.1f} s", line.split("] ")[-1].strip()[:260])
     breaches = [line.split("] ")[-1].strip()[:200] for node in (giver, taker) for line in node.lines if "5-second" in line or "5 s" in line and "rule" in line]
     c.note("measure", f"{name}: what either node wrote of the 5-second rule", breaches or "nothing")
@@ -408,52 +417,89 @@ def late(rig, c, cleanup, count, message_count):
 
 
 # ==============================================================================
-# unanswered: a hand-over the peer takes in and never answers
+# largest: the largest hand-over, and what it costs both nodes
 # ==============================================================================
 
-def unanswered(rig, c, cleanup, counts, watch):
-    """How the offering node's round ends when its peer never answers /node/items: for a hand-over
-    Reticulum sends as one Resource (under 1 MB), and for one it sends in more than one."""
-    hashes = [channel(f"measure/{n}") for n in range(CHANNELS)]
-    for count in counts:
-        name = f"a hand-over of {count} posts that is never answered"
-        peer = ScriptedNode(rig, f"a scripted peer that never answers ({count})")
-        peer.takes = None
-        node = Node(rig, f"unanswered-{count}", loglevel=6).make_identity()
-        listing(node, 0, 0, peer.address)
-        now = time.time()
-        store = Store(os.path.join(node.folder, "rfed.db"), Settings())
-        with store:
-            store.add_peer(peer.address, now)
-            for n in range(count):
-                hash, body = hashes[n % CHANNELS], os.urandom(BODY)
-                digest = RNS.Identity.full_hash(hash + body)
-                store.put(digest[:16], POST, hash, body, None, 0, digest, now)
-        store.db.close()
+POST_BYTES = 990_000    # the bytes of one post of the largest hand-over
+
+
+def resident(node):
+    """The memory the node's process holds resident, in MB, as `ps` tells it; None when it is not running."""
+    told = subprocess.run(["ps", "-o", "rss=", "-p", str(node.proc.pid)], capture_output=True, text=True).stdout.strip()
+    return round(int(told) / 1024) if told else None
+
+
+def footprint(node):
+    """What macOS counts as the memory of the node's process itself, in MB: [now, the most it has been]."""
+    return harness.own_memory(node.proc.pid)
+
+
+def largest(rig, c, cleanup, megabytes):
+    """Two real nodes, one with `megabytes` of posts and two posts more still to offer the other
+    when it starts. Each node's settings are as they come but for its peer and its costs."""
+    hash = channel("measure/largest")
+    each = len(record(hash, None, bytes(POST_BYTES)))
+    count = megabytes * 1_000_000 // each + 2
+    name = f"{count} posts of {POST_BYTES} bytes still to offer one peer ({count * each / 1e6:.0f} MB as a hand-over lays them out)"
+    taker = Node(rig, f"largest-{megabytes}-taker", listens=0, loglevel=6).make_identity()
+    giver = Node(rig, f"largest-{megabytes}-giver", joins=[taker], loglevel=6).make_identity()
+    listing(giver, 0, 0, taker.hash)
+    listing(taker, 0, 0, giver.hash)
+    for node in (taker, giver):
         cleanup(node.stop)
         node.start()
-        mark = len(node.lines)
-        peer.announce()
-        about = f"A round with peer {pretty(peer.address)} "
-        try:
-            arrived = peer.wait_asked(1, "/node/items", 120.0)[0]
-        except TestFailure as failure:
-            c.note("measure", f"{name}: the hand-over did not arrive", str(failure)[:300])
-            stopped(c, name, node)
-            continue
-        size = len(arrived[2]) if type(arrived[2]) is bytes else None
-        try:
-            node.wait_log(about + "failed", watch, mark)
-        except TestFailure:
-            pass
-        ended = [(at - arrived[0], line.split("] ")[-1].strip()[:240]) for line, at in
-                 zip(node.log_lines(about, mark), node.when(about, mark)) if " failed" in line or " worked" in line]
-        still = [line.split("] ")[-1].strip()[:240] for line in node.lines[mark:] if "stood still" in line]
-        c.note("measure", f"{name}: one /node/items of {size} bytes arrived at the peer, which says nothing",
-               (f"the node's round ended {ended[0][0]:.1f} s after it arrived: {ended[0][1]}" if ended
-                else f"the node's round was still open {watch:.0f} s after it arrived")
-               + f". What the node wrote of a request that stood still: {still or 'nothing'}")
-        stopped(c, name, node)
+    subscribed(taker, [hash], "a device at the node that takes")
+    time.sleep(25.0)        # LXMF at each node announces its propagation node 20 seconds after a start
+    at_rest = {node.name: footprint(node) + [resident(node)] for node in (giver, taker)}
+    giver.stop()
+    began = now = time.time()
+    store = Store(os.path.join(giver.folder, "rfed.db"), Settings())
+    for n in range(count):
+        body = os.urandom(POST_BYTES)
+        digest = RNS.Identity.full_hash(hash + body)
+        with store:
+            store.put(digest[:16], POST, hash, body, None, 0, digest, now)
+    store.db.close()
+    c.note("measure", f"{name}: the store is filled through its own `put`", f"{time.time() - began:.1f} s")
+    seen, watching = [], threading.Event()
+
+    def watch():
+        while not watching.wait(0.05):
+            if giver.proc is not None and giver.proc.poll() is None:
+                seen.append((time.time(), resident(giver), resident(taker)))
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    mark, taker_mark = len(giver.lines), len(taker.lines)
+    giver.start()
+    about = f"A round with peer {pretty(taker.hash)} "
+    try:
+        giver.wait_log(about + "worked: ", 1800.0, mark)
+        # With the settings as they come one hand-over carries 100 MB: the two posts more than that go in a second.
+        taker.wait_lines(f"Peer {pretty(giver.hash)} handed over", 1 if count * each <= 100_000_000 else 2, taker_mark, 1800.0)
+    except TestFailure:
+        c.note("measure", f"{name}: no round worked within half an hour", "")
+    ended = time.time()
+    time.sleep(10.0)        # what each process holds once the hand-over is behind it
+    watching.set()
+    watcher.join(NETWORK_BOUND)
+    begun = giver.when(about + "begins", mark)
+    first = begun[0] if begun else ended
+    for node, text in ((giver, about), (taker, f"Peer {pretty(giver.hash)} ")):
+        for line, at in zip(node.log_lines(text, mark if node is giver else taker_mark), node.when(text, mark if node is giver else taker_mark)):
+            c.note("measure", f"{name}: {node.name}, {at - first:7.2f} s after the round began", line.split("] ")[-1].strip()[:260])
+    during = [(g, t) for at, g, t in seen if first <= at <= ended and g is not None and t is not None]
+    after = {node.name: footprint(node) + [resident(node)] for node in (giver, taker)}
+    c.note("measure", f"{name}: the memory of each node's process, in MB, as [its own now, the most its own has been, resident]",
+           f"at rest before the round, with an empty store: {at_rest}. Ten seconds after it: {after} (the offering node was started "
+           f"anew for the round, so the most its own has been is of the round alone). The most resident while the round ran and the "
+           f"peer took in ({len(during)} looks): {giver.name} {max((g for g, _ in during), default=0)}, "
+           f"{taker.name} {max((t for _, t in during), default=0)}")
+    breaches = [line.split("] ")[-1].strip()[:200] for node in (giver, taker) for line in node.lines if "stood still" in line]
+    c.note("measure", f"{name}: what either node wrote of the 5-second rule", breaches or "nothing")
+    stopped(c, name, giver, taker)
+    c.note("measure", f"{name}: afterwards, in the stopped stores",
+           f"{giver.rows('SELECT COUNT(*) FROM to_offer')[0][0]} still to offer at the offering node; "
+           f"{taker.rows('SELECT COUNT(*), SUM(length(body)) FROM items')[0]} items and bytes at the node offered")
 
 
 # ==============================================================================
@@ -641,11 +687,11 @@ def body(args):
         if "taking" in args.only:
             rate = taking(rig, c, cleanup, args.items, args.messages)
         if "late" in args.only:
-            # With no number given: what the node took in a second, for 16 seconds. Reticulum gives
-            # a request about 11, and the wait after a round that failed is 20.
+            # With no number given: what the node took in a second, for 16 seconds.
             late(rig, c, cleanup, args.late or int((rate or 2500) * 16), args.late_messages)
-        if "unanswered" in args.only:
-            unanswered(rig, c, cleanup, args.unanswered, args.watch)
+        if "largest" in args.only:
+            for megabytes in args.largest:
+                largest(rig, c, cleanup, megabytes)
         if "offer" in args.only:
             offer(rig, c, cleanup, args.entries)
         if "remembered" in args.only:
@@ -666,9 +712,8 @@ if __name__ == "__main__":
     p.add_argument("--late", type=int, default=0, help="late: the posts still to offer (default: 16 seconds' worth, by what "
                                                        "`taking` measured)")
     p.add_argument("--late-messages", type=int, default=0, help="late: messages for a Distro in place of the posts (default: posts)")
-    p.add_argument("--unanswered", type=int, nargs="*", default=[2000, 4000], help="unanswered: the posts of the hand-over "
-                                                                                   "(default %(default)s)")
-    p.add_argument("--watch", type=float, default=90.0, help="unanswered: how long the round is watched (default %(default)s)")
+    p.add_argument("--largest", type=int, nargs="*", default=[30, 100], help="largest: the megabytes of posts in each hand-over "
+                                                                             "(default %(default)s)")
     p.add_argument("--entries", type=int, nargs="*", default=[10000, 100000, 300000], help="offer: the entries of one offer "
                                                                                           "(default %(default)s)")
     code = harness.run("measure", body(p.parse_args()))

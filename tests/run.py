@@ -4,7 +4,7 @@
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices and
-scripted peers on stock RNS (tests/device.py). Twenty-two runs, each with a
+scripted peers on stock RNS (tests/device.py). Twenty-three runs, each with a
 node or more of its own:
 
     defaults   no settings file: the defaults of section 10, and LXMF's own.
@@ -45,16 +45,22 @@ node or more of its own:
     step       section 9.1 between two nodes in step, joined through a relay
                that counts every byte between them: one item in one round,
                and four minutes in which nothing passes
-    forms      section 9 with one node and scripted peers: who is answered,
-               the forms of the two requests, an item offered once, what a
-               node wants, what it takes in, what does not pass and the 180
-               seconds a peer is held off for it (waited out), the rounds
-               and their waits, forgetting a peer, and the ids a node
-               remembers
+    forms      section 9 with one node and scripted peers: who is answered
+               and whose Resource is accepted, the forms of the offer and of
+               the hand-over, an item offered once, what a node wants, what
+               it takes in, what does not pass and the 180 seconds a peer is
+               held off for it (waited out), the rounds and their waits,
+               forgetting a peer, and the ids a node remembers
     costs      sections 9.1 to 9.3 between three nodes in a triangle that ask
                different costs: each device gets each item once
     allowance  the two limits of section 9.2, the hour's turn (with the
                node's hour made 15 seconds long), and `from_static_only`
+    handover   sections 9.1 to 9.3 where a hand-over is large, is slow to
+               check, or breaks: a peer that says nothing to one (0.1 MB and
+               3 MB); two nodes whose line goes dead in the middle of 2 MB;
+               2,000 Distro messages, which the node offered checks for
+               longer than Reticulum waits for an answer; and an item that
+               does not pass, between two real nodes
     backup-sync  section 7 with node peer sync: what a backup node has of a
                device's channels and Distros
     old        section 11 with scripted stand-ins for old-version nodes, a
@@ -74,12 +80,13 @@ stops every one of them at its end.
 
 tests/measure.py is not a check: it measures what node peer sync costs. The
 bytes between two nodes in step, how fast a node takes in what a peer hands
-it and how much of a hand-over fits into the time Reticulum gives a request,
-and what a large offer costs to build and to answer.
+it, what the largest hand-over costs both nodes in time and in memory, and
+what a large offer costs to build and to answer.
 """
 
 import argparse
 import base64
+import io
 import math
 import os
 import re
@@ -93,8 +100,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import RNS
 
 import harness
-from device import (MARK, QUIET, Alias, Bridge, Device, Distro, Node, OldDevice, Outsider, Peer, RealOldNode, Rig, ScriptedNode, Session, Tap,
-                    channel, is_integers,
+from device import (HAND_OVER, LOST, MARK, QUIET, Alias, Bridge, Device, Distro, Node, OldDevice, Outsider, Peer, RealOldNode, Rig,
+                    ScriptedNode, Session, Tap, channel, is_integers,
                     lxmf_app_data, message_id, old_record, old_records, post_hash, post_id, pn_stamp, pn_stamp_value, record, records,
                     stamp, stamp_value, synced, transient_id, unpack, upload, upload_at_lxmf, wake_id)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
@@ -291,9 +298,9 @@ def defaults(rig, c, cleanup):
                    "subscribes to here, one worth 0 and one worth 1, and the node asks for both",
             same(answers[0], [True, [post_id(X, bare), post_id(X, weak)]]), harness.brief(answers[0]))
     pushed = reader.wait_pushes(2)
-    c.check("9.3", "and a post with no stamp is taken from a peer: both are handed over, the answer is [true], and both are pushed "
-                   "to the device",
-            same(answers[1], [True])
+    c.check("9.3", "and a post with no stamp is taken from a peer: both are handed over as one Resource, which Reticulum reports "
+                   "complete, and both are pushed to the device",
+            answers[1] == "complete"
             and same(sorted(pushed), sorted([["/channel/delivery", [X, bare]], ["/channel/delivery", [X, weak]]])), [answers[1], pushed])
     reader.close()
     session.close()
@@ -1100,7 +1107,7 @@ def small(rig, c, cleanup):
     c.check("9.2", "an item the node has dropped for the storage limit is wanted from no peer. A peer offers the two posts the store "
                    "let go of to make room, and one the node has never had: the node asks for that one alone, takes it in, and "
                    "hands its device nothing else",
-            same(answers, [[True, [post_id(S, never_here)]], [True]])
+            same(answers, [[True, [post_id(S, never_here)]], "complete"])
             and same(pushed, [["/channel/delivery", [S, never_here]]]) and watcher.quiet(6), [harness.brief(answers), len(pushed)])
     c.check("10", "and no device is woken for either of the two: the device that holds no link and has a relay and the wake flag "
                   "is sent one wake, for the post that is new here, and no other",
@@ -1114,14 +1121,14 @@ def small(rig, c, cleanup):
     too_big, behind = os.urandom(3001), os.urandom(100)
     mark = len(node.lines)
     answers = peer.give(caller, [(S, None, too_big, False), (S, None, behind, False)])
-    after = [caller.ask("/node/offer", []), caller.ask("/node/items", b"")]
     pushed = watcher.wait_pushes(7)[6:]
-    said = node.log_lines(f"An item that peer {pretty(peer.address)} handed over under {pretty(S)} is left out", mark)
+    after = caller.ask("/node/offer", [])
+    said = node.wait_lines(f"An item that peer {pretty(peer.address)} handed over under {pretty(S)} is left out", 1, mark)
     c.check("9.3", "an item larger than the node's whole storage passes and is left out, with no fault of the peer's. A peer offers "
                    "a post of 3001 bytes and one of 100, and the node asks for both. The first is handed over and is not stored; "
-                   "the one behind it is taken and pushed; the answer is [true], and the peer is not held off: its next requests "
-                   "are answered", same(answers, [[True, [post_id(S, too_big), post_id(S, behind)]], [True]])
-            and same(after, [[True, []], [True]]) and same(pushed, [["/channel/delivery", [S, behind]]]) and len(said) == 1
+                   "the one behind it is taken and pushed. The node leaves the link up and does not hold the peer off: its next "
+                   "offer, on that link, is answered", same(answers, [[True, [post_id(S, too_big), post_id(S, behind)]], "complete"])
+            and same(after, [True, []]) and same(pushed, [["/channel/delivery", [S, behind]]]) and len(said) == 1
             and watcher.quiet(7), [harness.brief(answers), after, tails(said)])
     # The same between two nodes: one that asks no stamp and stores what this node cannot hold.
     giver = Node(rig, "small-giver", "[policy.default]\nstamp_cost = 0\n", joins=[node], loglevel=6)
@@ -4158,7 +4165,7 @@ def step_run(rig, c, cleanup):
     second = crosses(sb, sa, b, a, "a post made at step-b", 2)
     opened = [len(a.log_lines(f"A round with peer {pretty(b.hash)} begins")), len(b.log_lines(f"A round with peer {pretty(a.hash)} begins"))]
     c.check("9.1", "one item, stored at a node, reaches a subscribed device at its peer in one round: one link, one /node/offer "
-                   "with one entry, one /node/items, and the link closed. Once each way between two nodes that list each other, "
+                   "with one entry, one hand-over, and the link closed. Once each way between two nodes that list each other, "
                    "and neither offers the other the post it was handed: each node has begun one round and no more. (The "
                    "detail gives the bytes that passed between the two nodes for each of the two rounds, toward the first node "
                    "and toward the second)", first[0] and second[0] and first[1] == second[1] == [1, 1, 1, 1] and opened == [1, 1],
@@ -4242,9 +4249,10 @@ def wait_handed(peer, count, since=0, bound=NETWORK_BOUND, by=None):
 
 def forms_run(rig, c, cleanup):
     """One node, and scripted peers in the rig's own Reticulum (tests/device.py, ScriptedNode): who
-    is answered, the forms of the two requests, what the node offers and what it wants, an item
-    offered once, what it takes in and what does not pass, holding a peer off, the rounds and their
-    waits, forgetting a peer, and the ids a node remembers."""
+    is answered and whose Resource is accepted, the forms of the offer and of the hand-over, what
+    the node offers and what it wants, an item offered once, what it takes in and what does not
+    pass, holding a peer off, the rounds and their waits, forgetting a peer, and the ids a node
+    remembers."""
     X, X2, Q = channel("forms/x"), channel("forms/x2"), channel("forms/nobody is here for it")
     club, other = Distro(rig, "forms/club"), Distro(rig, "forms/a Distro no device is registered under")
     only_channel = Distro(rig, "forms/a Distro whose address is only a channel here")
@@ -4278,22 +4286,29 @@ def forms_run(rig, c, cleanup):
     def pushed_since(seen, count):
         return sd.wait_pushes(seen + count)[seen:]
 
-    # ---- 9.2: who is answered
+    # ---- 9.2: who is answered, and whose Resource is accepted
+    # A post the node would take from a peer it had asked for it: its channel has a device, and
+    # its stamp is worth what the node asks. Here nobody is asked for it.
+    unasked_for = post_of(X, "a post handed over where the node asked for nothing", 5)
+    its_record = record(X, unasked_for[1], unasked_for[0])
     s = ScriptedNode(rig, "peer s")
     anonymous = s.link(node, identify=False)
-    answers = [anonymous.ask("/node/offer", []), anonymous.ask("/node/items", b"")]
+    answers = [anonymous.ask("/node/offer", []), anonymous.hand(its_record)]
     anonymous.close()
-    c.check("9.2", "a caller that has shown no identity on its link is refused both requests: [false, \"no_identity\"]",
-            all_are(answers, [False, "no_identity"]), answers)
+    c.check("9.2", "a caller that has shown no identity on its link is refused its offer: [false, \"no_identity\"]. A Resource it "
+                   "sends with no request is not accepted, and Reticulum tells the sender so",
+            same(answers, [[False, "no_identity"], "rejected"]), answers)
     caller = s.link(node)
     stranger = Device("a device, no node").link(node)
     v2 = ScriptedNode(rig, "a node that announces version 2")
     v2.announce(version=2)
-    answers = [caller.ask("/node/offer", []), caller.ask("/node/items", b""), stranger.ask("/node/offer", []),
-               v2.link(node).ask("/node/offer", [])]
+    gone = caller.send("/node/items", its_record)       # the request an earlier text of the standard had for a hand-over
+    answers = [caller.ask("/node/offer", []), stranger.ask("/node/offer", []), v2.link(node).ask("/node/offer", [])]
+    unaccepted = [caller.hand(its_record), stranger.hand(its_record)]
     c.check("9.2", "a caller whose identity gives no peer's address is refused [false, \"not_a_peer\"]: a node whose announce has not "
-                   "been heard (both requests), a device, and a node whose rfed.link announce tells version 2 (an old-version node "
-                   "announces that address too)", all_are(answers, REFUSES), answers)
+                   "been heard, a device, and a node whose rfed.link announce tells version 2 (an old-version node announces that "
+                   "address too). A Resource with no request from the first two is not accepted",
+            all_are(answers, REFUSES) and unaccepted == ["rejected"] * 2, [answers, unaccepted])
     stranger.close()
 
     # ---- 9.1: a listed peer, a new peer, and an announce that only answers a path request
@@ -4302,17 +4317,30 @@ def forms_run(rig, c, cleanup):
     first = listed.wait_asked(2)
     c.check("9.1", "a listed peer is a peer without an announce, from the node's start: the node asked the network for its path, and "
                    "offers it what it stores from then on. A post is made: the node links to the peer's rfed.link, shows its own "
-                   "identity (the address that identity gives is the node's link address), offers the post and hands it over",
+                   "identity (the address that identity gives is the node's link address), offers the post, and when the peer "
+                   "has answered that it wants it, hands it over as a Resource on that link",
             same([entry[1:3] for entry in first], [["/node/offer", [[X, post_id(X, before[0]), 5, False]]],
-                                                   ["/node/items", record(X, before[1], before[0])]])
+                                                   [HAND_OVER, record(X, before[1], before[0])]])
             and all(entry[3] == node.hash for entry in first), [entry[1:] for entry in first])
     mark = len(node.lines)
     s.announce()
     took = logs(node, f"Node {pretty(s.address)} announced itself (version 3): it is a peer now", mark)
-    answers = [caller.ask("/node/offer", []), caller.ask("/node/items", b""), listed.link(node).ask("/node/offer", [])]
-    c.check("9.2", "the same caller, on the same link, once its version-3 announce is heard: both requests are answered, and so is "
-                   "the listed peer, which has never announced itself. An offer of nothing is answered [true, []], and a hand-over "
-                   "of nothing [true]", took and same(answers, [NOTHING_WANTED, [True], NOTHING_WANTED]), [took, answers])
+    answers = [caller.ask("/node/offer", []), listed.link(node).ask("/node/offer", [])]
+    unaccepted = caller.hand(its_record)
+    after = caller.ask("/node/offer", [])
+    c.check("9.2", "the same caller, on the same link, once its version-3 announce is heard: its offer is answered, and so is the "
+                   "listed peer's, which has never announced itself. An offer of nothing is answered [true, []]. The node has "
+                   "asked for nothing on that link, so a Resource the peer sends there is not accepted; and nobody is held off "
+                   "for a Resource that was not accepted: the peer's next offer is answered",
+            took and same(answers, [NOTHING_WANTED] * 2) and unaccepted == "rejected" and same(after, NOTHING_WANTED),
+            [took, answers, unaccepted, after])
+    unanswered = not gone.done.wait(max(0.0, gone.sent + NETWORK_BOUND - time.time())) or gone.failed
+    still = sd.quiet(len(sd.pushes))
+    c.check("9.2", "/node/items, the request an earlier text of the standard had for a hand-over, is no request of the node's: "
+                   "sent by a peer, it has no answer after 5 seconds. And of the four Resources above that were not accepted, "
+                   "each holding a post the node would take from a peer it had asked for it, nothing is stored or fanned out: "
+                   "the device that subscribes to that channel is not pushed it",
+            unanswered and still and all(push[1] != [X, unasked_for[0]] for push in sd.pushes), [unanswered, still])
     c.check("9.1", "a node becomes a peer, and nothing is to offer to it: the node holds a post, and opens no link to its new peer",
             s.quiet(0, 2.0) and not s.links, [len(s.requests()), len(s.links)])
     answering = ScriptedNode(rig, "a node heard only in answer to a path request")
@@ -4326,7 +4354,7 @@ def forms_run(rig, c, cleanup):
                    "peer: the node refuses it not_a_peer. (The announce of peer s above, which was not marked so, made s a peer "
                    "at once)", arrived and same(answer, REFUSES) and unknown, [arrived, answer, unknown])
 
-    # ---- 9.2: the node's own two requests
+    # ---- 9.2: the node's own offer and hand-over
     post = post_of(X, "a post with a stamp worth 5", 5)
     free = b"a VIP's post, with no stamp"
     message = message_of(club, "a message for the Distro, its stamp worth 4", 4)
@@ -4345,13 +4373,16 @@ def forms_run(rig, c, cleanup):
                    "same address, with the id of the mark and the message together, what its stamp over both is worth (3) and "
                    "true; and a post that has no stamp with 0. The four were made one after another, and the node offered each once",
             s.offered(since), offer)
-    c.check("9.2", "the data of /node/items is one bin: the wanted items one after another, each as hash (16) | stamp length (1) | "
-                   "stamp | item length (4, big-endian) | item. A post and a Distro message go with their 32-byte stamps, the "
-                   "Distro Sync message with its mark in front, the post without a stamp with stamp length 0. Every request is "
-                   "made on a link identified with the node's identity",
+    kinds = [entry[1] for entry in s.requests()[since:]]
+    c.check("9.2", "the hand-over is one Reticulum Resource on the link of the offer, with no request and no answer asked. Its "
+                   "data is the wanted items one after another, with no msgpack around them, each as hash (16) | stamp length (1) "
+                   "| stamp | item length (4, big-endian) | item. A post and a Distro message go with their 32-byte stamps, the "
+                   "Distro Sync message with its mark in front, the post without a stamp with stamp length 0. Each offer is "
+                   "followed by its hand-over, on a link identified with the node's identity",
             same(handed, [[X, post[1], post[0]], [club.address, message[1], message[0]], [club.address, sync[1], MARK + sync[0]],
-                          [X, None, free]]) and all(type(entry[2]) is bytes for entry in s.requests("/node/items"))
-            and all(entry[3] == node.hash for entry in s.requests()), [harness.brief(item) for item in handed])
+                          [X, None, free]]) and all(entry[3] == node.hash for entry in s.requests())
+            and len(kinds) % 2 == 0 and kinds[0::2] == ["/node/offer"] * (len(kinds) // 2) and kinds[1::2] == [HAND_OVER] * (len(kinds) // 2),
+            [harness.brief(item) for item in handed] + [kinds])
     c.check("9.1", "the node that is no peer was offered none of this: it is asked nothing", answering.quiet(0, 0) and v2.quiet(0, 0))
 
     # ---- 9.1 and 9.2: an item is offered to a peer once
@@ -4413,18 +4444,19 @@ def forms_run(rig, c, cleanup):
                    "what the hash is here: a Distro message under a hash that is only a channel subscription here (twice), and a "
                    "post under a Distro Address registered here", caller.ask("/node/offer", entries), [True, wanted])
     seen, since = len(sd.pushes), len(listed.requests())
-    answer = caller.ask("/node/items", b"".join(stock[id] for id in wanted))
+    told = caller.hand(b"".join(stock[id] for id in wanted))
     pushed = pushed_since(seen, 5)
-    c.check("9.3", "the five are handed over and pass, and the answer is [true]. They are fanned out: the device that holds its link "
-                   "is pushed the three posts under their channels and the two messages, the Distro Sync message without its mark. "
-                   "(One was offered as worth 255 and is worth 6: what the node asks is what counts)",
-            same(answer, [True])
+    c.check("9.3", "the five are handed over as one Resource on the link they were asked for on, and pass. Reticulum tells the "
+                   "peer that its Resource is complete, and the peer is told nothing else. They are fanned out: the device that "
+                   "holds its link is pushed the three posts under their channels and the two messages, the Distro Sync message "
+                   "without its mark. (One was offered as worth 255 and is worth 6: what the node asks is what counts)",
+            told == "complete"
             and same(sorted(pushed), sorted([["/channel/delivery", [X, least[0]]], ["/lxmf/delivery", m_least[0]],
                                              ["/channel/delivery", [X, strong[0]]], ["/lxmf/delivery", m_sync[0]],
-                                             ["/channel/delivery", [only_channel.address, p_channel[0]]]])), [answer, pushed])
+                                             ["/channel/delivery", [only_channel.address, p_channel[0]]]])), [told, pushed])
     again = caller.ask("/node/offer", entries)
-    c.check("9.2", "offered the same 15 again, the node wants none: it remembers the ids of the five now",
-            same(again, NOTHING_WANTED) and sd.quiet(seen + 5), again)
+    c.check("9.2", "offered the same 15 again, on the same link, which the node has left up, the node wants none: it remembers "
+                   "the ids of the five now", same(again, NOTHING_WANTED) and sd.quiet(seen + 5), again)
     passed_on = wait_offered(listed, 5, since)
     c.check("9.1", "an item is still to offer to every peer but the one that handed it over: the node offers the five to its listed "
                    "peer, and none of them to peer s, which handed them over",
@@ -4433,12 +4465,12 @@ def forms_run(rig, c, cleanup):
     # An item the node has never stored: no device was here for its channel when it was offered.
     sd.ask("/channel/subscribe", [Q, False])
     seen = len(sd.pushes)
-    answers = [caller.ask("/node/offer", entries), caller.ask("/node/items", stock[entries[2][1]])]
+    answers = [caller.ask("/node/offer", entries), caller.hand(stock[entries[2][1]])]
     pushed = pushed_since(seen, 1)
     c.check("9.2", "an item the node has never stored is remembered by no id, and is wanted as soon as a device is here for it. The "
                    "post in the channel nobody was here for has been offered twice and never asked for. The device subscribes to "
                    "that channel: offered the 15 once more, the node asks for that post alone, takes it in, and pushes it",
-            same(answers, [[True, [entries[2][1]]], [True]]) and same(pushed, [["/channel/delivery", [Q, nobody[0]]]]), [answers, pushed])
+            same(answers, [[True, [entries[2][1]]], "complete"]) and same(pushed, [["/channel/delivery", [Q, nobody[0]]]]), [answers, pushed])
 
     # ---- 9.1 and 9.2: an item a peer offers, and the node holds
     u = ScriptedNode(rig, "peer u")
@@ -4467,14 +4499,11 @@ def forms_run(rig, c, cleanup):
     wrong = {"nil": None, "a str": "what do you hold?", "entries of three, as today's nodes offer": [[X, os.urandom(16), 5]],
              "an id of 15 bytes": [[X, os.urandom(15), 5, False]], "a value that is no uint": [[X, os.urandom(16), -1, False]],
              "a kind that is no bool": [[X, os.urandom(16), 5, 0]], "one entry, not in a list": [X, os.urandom(16), 5, False]}
-    wrong_items = {"nil": None, "a list of items": [stock[wanted[0]]], "a str": "everything"}
     answers = {f"/node/offer with {name}": caller.ask("/node/offer", data) for name, data in wrong.items()}
-    answers.update({f"/node/items with {name}": caller.ask("/node/items", data) for name, data in wrong_items.items()})
-    after = [caller.ask("/node/offer", []), caller.ask("/node/items", b"")]
-    c.check("9.2", f"data of another form is refused [false, \"invalid\"]: /node/offer with {', '.join(wrong)}; /node/items with "
-                   f"{', '.join(wrong_items)}. No item failed its check there, so the caller is not held off: its next requests "
-                   "are answered", all_are(answers, [False, "invalid"]) and same(after, [NOTHING_WANTED, [True]]),
-            [others(answers, [False, "invalid"]), after])
+    after = caller.ask("/node/offer", [])
+    c.check("9.2", f"an offer whose data has another form is refused [false, \"invalid\"]: /node/offer with {', '.join(wrong)}. No "
+                   "item failed its check there, so the caller is not held off: its next offer is answered",
+            all_are(answers, [False, "invalid"]) and same(after, NOTHING_WANTED), [others(answers, [False, "invalid"]), after])
 
     # ---- 9.3: what does not pass, and the peer that handed it over
     def off_the_mark():
@@ -4498,9 +4527,11 @@ def forms_run(rig, c, cleanup):
     unasked = message_of(club, "handed over: a Distro message that was not asked for", 3)
     short = post_of(X, "handed over: a post with a stamp of 31 bytes", 4)
     elsewhere = post_of(X, "handed over: a post the node asked for on another link", 4)
+    spare = post_of(X, "handed over where the node asked for it: by a peer that is held off, and again when the hold is over", 4)
+    CUT, WRAPPED = object(), object()       # in place of an item: the hand-over ends in the middle of one; it is not laid out as one
     # Each: what the case is, the entry the peer offers for it (None: it offers none), the item as it is
-    # handed over (None: the hand-over ends in the middle of its last item), the ids that must not be in
-    # the store afterwards, and why the node says it does not pass.
+    # handed over, the ids that must not be in the store afterwards, why the node says it does not
+    # pass, and what the peer offers on another link of its own first, if anything.
     cases = [
         ("a post that was not asked for", None, record(X, extra[1], extra[0]), [post_id(X, extra[0])], "it was not asked for on this link"),
         ("a Distro message that was not asked for (for a Distro a device is registered under, its stamp worth what LXMF asks)",
@@ -4524,10 +4555,12 @@ def forms_run(rig, c, cleanup):
          "its stamp is not worth the 3 LXMF asks here"),
         ("a post the node asked for on another link of the same peer, which is still open: the peer offers it there, the node "
          "asks for it there, and it is handed over here", None, record(X, elsewhere[1], elsewhere[0]), [post_id(X, elsewhere[0])],
-         "it was not asked for on this link", [X, post_id(X, elsewhere[0]), 4, False]),
-        ("items that end in the middle of one: the last of two posts is three bytes short", None, None, [], None),
+         "it was not asked for on this link", [X, post_id(X, elsewhere[0]), 4, False], [X, post_id(X, spare[0]), 4, False]),
+        ("items that end in the middle of one: the last of two posts is three bytes short", None, CUT, [], None),
+        ("a post it was asked for with msgpack around it, as a bin, and not laid out as a hand-over is: the node finds no "
+         "whole item in it that it asked for", None, WRAPPED, [], None),
     ]
-    absent, present, held_off = [], [], []
+    absent, present, held_off = [post_id(X, unasked_for[0])], [], []
     for number, (what, entry, bad, bad_ids, why, *on_another_link) in enumerate(cases, 1):
         good = [post_of(X, f"handed over with case {number}: a good post, {place} it", 4) for place in ("before", "after")]
         peer = ScriptedNode(rig, f"the peer of case {number}")
@@ -4537,28 +4570,51 @@ def forms_run(rig, c, cleanup):
         session = peer.link(node)
         offer = [[X, post_id(X, good[0][0]), 4, False]] + ([entry] if entry else []) + [[X, post_id(X, good[1][0]), 4, False]]
         # What the node asks for on one link of a peer may not be handed to it on another.
-        there = not on_another_link or same(peer.link(node).ask("/node/offer", on_another_link), [True, [on_another_link[0][1]]])
+        other_link = peer.link(node) if on_another_link else None
+        there = other_link is None or same(other_link.ask("/node/offer", on_another_link), [True, [made[1] for made in on_another_link]])
         asked = session.ask("/node/offer", offer)
         seen = len(sd.pushes)
-        if bad is None:
+        if bad is CUT:
             data, kept = record(X, good[0][1], good[0][0]) + record(X, good[1][1], good[1][0])[:-3], good[:1]
-            bad_ids = [post_id(X, good[1][0])]
+            bad_ids, where = [post_id(X, good[1][0])], ", after a post that passes"
+        elif bad is WRAPPED:
+            whole = record(X, good[0][1], good[0][0])
+            data, kept = b"\xc4" + bytes([len(whole)]) + whole, []
+            bad_ids, where = [post_id(X, post[0]) for post in good], ""
         else:
-            data, kept = record(X, good[0][1], good[0][0]) + bad + record(X, good[1][1], good[1][0]), good
-        answer = session.ask("/node/items", data)
-        held_off.append([peer, session, time.time()])
+            data, kept, where = record(X, good[0][1], good[0][0]) + bad + record(X, good[1][1], good[1][0]), good, ", between two posts that pass"
+        told = session.hand(data)
+        summary = node.wait_lines(f"Peer {pretty(peer.address)} handed over ", 1, mark)
+        closed = session.wait_closed()
+        held_off.append([peer, time.time(), other_link])
         said = node.log_lines(f"An item that peer {pretty(peer.address)} handed over under", mark)
         pushed = pushed_since(seen, len(kept))
-        refused = [session.ask("/node/offer", []), session.ask("/node/items", b""), peer.link(node).ask("/node/offer", [])]
-        reason = (len(said) == 1 and f"did not pass: {why}. It is not stored" in said[0]) if why else (
-            not said and logs(node, f"Peer {pretty(peer.address)} handed over 1 item(s): 1 taken in, and the data ended in the middle "
-                                    f"of an item", mark))
-        c.check("9.3", f"a peer hands over, {'between two posts that pass' if bad else 'after a post that passes'}: {what}. It is not "
-                       "stored and not fanned out; the good ones are, and are kept. The answer is [false, \"invalid\"], and the "
-                       "node holds the peer off: both its requests are refused [false, \"throttled\"], on that link and on a new one",
-                same(asked, [True, [made[1] for made in offer]]) and there and same(answer, [False, "invalid"]) and reason
+        again = peer.link(node)
+        refused = again.ask("/node/offer", [])
+        # No Resource of a peer that is held off is accepted: on a new link, where the node has asked for
+        # nothing, and on the link where the node had asked that peer for an item before the hold.
+        unaccepted = [again.hand(its_record)] + ([other_link.hand(record(X, spare[1], spare[0]))] if other_link else [])
+        again.close()
+        if why:
+            reason = (len(said) == 1 and f"did not pass: {why}. It is not stored" in said[0] and len(summary) == 1
+                      and "handed over 3 item(s): 2 taken in, 1 did not pass. The link is closed" in summary[0])
+        elif bad is CUT:
+            reason = not said and len(summary) == 1 and ("handed over 1 item(s): 1 taken in, and the data ended in the middle of an "
+                                                         "item. The link is closed") in summary[0]
+        else:
+            reason = len(summary) == 1 and " 0 taken in, " in summary[0] and "The link is closed" in summary[0]
+        # UNDOCUMENTED attribute `Link.teardown_reason`: RNS has no getter for which end closed a link.
+        by_the_node = closed and session.link.teardown_reason == RNS.Link.DESTINATION_CLOSED
+        outcome = "It is not stored and not fanned out; the posts that pass are, and are kept" if kept else "Nothing of it is stored or fanned out"
+        c.check("9.3", f"a peer hands over{where}: {what}. {outcome}. Reticulum had told the peer that its Resource was complete, "
+                       "before the node looked inside. The node "
+                       "closes the link and holds the peer off: on a new link its offer is refused [false, \"throttled\"], and a "
+                       "Resource it sends there is not accepted"
+                       + (", and neither is one on the link where the node had asked it for an item before" if other_link else ""),
+                same(asked, [True, [made[1] for made in offer]]) and there and told == "complete" and by_the_node and reason
                 and same(sorted(pushed), sorted(["/channel/delivery", [X, post[0]]] for post in kept)) and sd.quiet(seen + len(kept))
-                and all_are(refused, THROTTLED), [asked, answer, tails(said), len(pushed), refused])
+                and same(refused, THROTTLED) and unaccepted == ["rejected"] * len(unaccepted),
+                [asked, told, closed, tails(said + summary), len(pushed), refused, unaccepted])
         absent += bad_ids
         present += [post_id(X, post[0]) for post in kept]
 
@@ -4571,19 +4627,21 @@ def forms_run(rig, c, cleanup):
     mark, seen = len(node.lines), len(sd.pushes)
     asked = caller.ask("/node/offer", offer)
     changed = [sd.ask("/distro/register", turning.registration(dev)), sd.ask("/distro/unregister", leaving.address)]
-    answer = caller.ask("/node/items", record(turning.address, turned[1], turned[0]) + record(X, behind[0][1], behind[0][0])
-                        + record(leaving.address, left[1], left[0]) + record(X, behind[1][1], behind[1][0]))
+    told = caller.hand(record(turning.address, turned[1], turned[0]) + record(X, behind[0][1], behind[0][0])
+                       + record(leaving.address, left[1], left[0]) + record(X, behind[1][1], behind[1][0]))
     pushed = pushed_since(seen, 2)
-    after = [caller.ask("/node/offer", []), caller.ask("/node/items", b"")]
+    summary = node.wait_lines(f"Peer {pretty(s.address)} handed over 4 item(s): 2 taken in", 1, mark)
+    after = caller.ask("/node/offer", [])
     said = node.log_lines("is left out: a device registered under that hash, or the last one left it, since the node asked", mark)
     c.check("9.3", "an item whose hash has changed its kind here since the node asked for it passes and is left out, with no fault of "
                    "the peer's. The node asks for a post in a channel that has a Distro's address for its hash, and for a message "
                    "for a Distro its device is registered under. Before they are handed over, the device registers under the first "
-                   "Distro and leaves the second. Both items are left out; the posts handed over behind each are taken and pushed; "
-                   "the answer is [true], and the peer is not held off: its next requests are answered",
-            same(asked, [True, [made[1] for made in offer]]) and all_are(changed, [True]) and same(answer, [True])
+                   "Distro and leaves the second. Both items are left out; the posts handed over behind each are taken and pushed. "
+                   "The node leaves the link up and does not hold the peer off: its next offer, on that link, is answered",
+            same(asked, [True, [made[1] for made in offer]]) and all_are(changed, [True]) and told == "complete"
             and same(sorted(pushed), sorted(["/channel/delivery", [X, post[0]]] for post in behind)) and sd.quiet(seen + 2)
-            and same(after, [NOTHING_WANTED, [True]]) and len(said) == 2, [asked, changed, answer, len(pushed), after, tails(said)])
+            and len(summary) == 1 and "The link is closed" not in summary[0] and same(after, NOTHING_WANTED) and len(said) == 2,
+            [asked, changed, told, len(pushed), after, tails(said + summary)])
     absent += [post_id(turning.address, turned[0]), message_id(left[0])]
     present += [post_id(X, post[0]) for post in behind]
 
@@ -4599,9 +4657,8 @@ def forms_run(rig, c, cleanup):
 
     # ---- 9.1: rounds and waits
     never, drops, t, waker = (ScriptedNode(rig, f"peer {name}") for name in ("that never answers", "that drops its link", "t", "that wakes"))
-    never.wants = None                  # the request is left unanswered
-    drops.takes = None
-    drops.on_request = lambda path, link: link.teardown() if path == "/node/items" else None
+    never.wants = None                  # the offer is left unanswered
+    drops.on_hand_over = lambda link: link.teardown()       # it closes its link as the hand-over begins to arrive
     t.wants = REFUSES
     mark = len(node.lines)
     for peer in (never, drops, t):
@@ -4611,7 +4668,7 @@ def forms_run(rig, c, cleanup):
     make(sd, X, one)
     its_entry = [X, post_id(X, one[0]), 5, False]
     dropped = node.wait_rounds(drops.address, 1, mark)[0]
-    drops.on_request, drops.takes = None, [True]        # from its next round on, this peer answers
+    drops.on_hand_over = None           # from its next round on, this peer takes what it is handed
     lines = node.wait_rounds(t.address, 2, mark, FAILED_WAIT + NETWORK_BOUND)
     at = node.when(f"A round with peer {pretty(t.address)} failed", mark)
     c.check("9.1", "a round fails when a request is refused, and what was not crossed off is still to offer. After the round that "
@@ -4620,12 +4677,14 @@ def forms_run(rig, c, cleanup):
             "/node/offer was refused: not_a_peer. The next one in 20 s" in lines[0] and "The next one in 40 s" in lines[1]
             and 19.5 <= at[1] - at[0] <= 22.0 and same([entry[2] for entry in t.requests("/node/offer")], [[its_entry]] * 2),
             tails(lines) + [f"{at[1] - at[0]:.1f} s apart"])
-    again = wait_handed(drops, 2)
-    c.check("9.1", "a round whose link closes before its answer (the peer closes it in place of answering /node/items) is ended by "
-                   "Reticulum's report that the link closed, and counts as failed. What was sent was not crossed off: 20 seconds "
-                   "later the node offers the post again, and hands it over a second time",
-            "failed: the link: the peer closed it. The next one in 20 s" in dropped and same(again[:2], [[X, one[1], one[0]]] * 2),
-            tails([dropped]) + [harness.brief(item) for item in again[:2]])
+    again = wait_handed(drops, 1)
+    kinds = [entry[1] for entry in drops.requests()]
+    c.check("9.1", "a round whose link closes in the middle of a hand-over (the peer closes it as the Resource begins to arrive) "
+                   "is ended by Reticulum's report that the Resource did not arrive, and counts as failed. What it held was not "
+                   "crossed off: 20 seconds later the node offers the post again, and hands it over whole. The peer has it once",
+            "failed: the hand-over of 1 item(s) did not arrive whole. The next one in 20 s" in dropped
+            and same(again, [[X, one[1], one[0]]]) and kinds == ["/node/offer", LOST, "/node/offer", HAND_OVER]
+            and same(drops.offered(), [its_entry] * 2), tails([dropped]) + [kinds] + [harness.brief(item) for item in again])
     t.wants = t.all_of
     t.announce()
     lines = node.wait_rounds(t.address, 3, mark)
@@ -4647,76 +4706,108 @@ def forms_run(rig, c, cleanup):
     def held_back(data):
         entered.set()
         release.wait(NETWORK_BOUND)
-        return [True]
-    t.takes = held_back
+        return t.all_of(data)
+    t.wants = held_back
     links, requests = len(t.links), len(t.requests())
     three, four = post_of(X, "the third post of the part on rounds", 5), post_of(X, "a post made while a round runs", 5)
     make(sd, X, three)
     if not entered.wait(NETWORK_BOUND):
-        raise TestFailure("the node did not hand the post to peer t within 5 s")
+        raise TestFailure("the node did not offer the post to peer t within 5 s")
     make(sd, X, four)
     waker.announce()                    # the node looks at its peers again, and a round with peer t is running
     node.wait_log(f"Node {pretty(waker.address)} announced itself (version 3): it is a peer now", NETWORK_BOUND, mark)
-    alone = t.quiet(requests + 2, 1.0) and len(t.links) == links + 1
+    alone = t.quiet(requests + 1, 1.0) and len(t.links) == links + 1
+    t.wants = t.all_of
     release.set()
-    t.takes = [True]
     lines = node.wait_rounds(t.address, 6, mark)
     c.check("9.1", "one round at a time with a peer, and what the node stores while a round runs goes with that round's next offer. "
-                   "The peer holds its answer to /node/items back for a while. A post is made meanwhile, and the node looks at its "
-                   "peers again (another node announces itself): it opens no second link to the peer. When the answer comes, the "
-                   "next offer on the same link holds the new post, and the round ends when nothing is left: 2 offers with 2 "
-                   "items, on one link",
+                   "The peer holds its answer to the offer back for a while. A post is made meanwhile, and the node looks at its "
+                   "peers again (another node announces itself): it opens no second link to the peer. When the answer has come "
+                   "and the first post is handed over, the next offer on the same link holds the new post, and the round ends "
+                   "when nothing is left: 2 offers with 2 items, on one link",
             alone and gave(lines[5]) == [2, 2, 2, 2] and len(t.links) == links + 1
-            and same([entry[1] for entry in t.requests()[requests:]], ["/node/offer", "/node/items"] * 2), [alone, tails(lines[5:])])
+            and same([entry[1:3] for entry in t.requests()[requests:]],
+                     [["/node/offer", [[X, post_id(X, three[0]), 5, False]]], [HAND_OVER, record(X, three[1], three[0])],
+                      ["/node/offer", [[X, post_id(X, four[0]), 5, False]]], [HAND_OVER, record(X, four[1], four[0])]]),
+            [alone, tails(lines[5:])])
     line = node.wait_rounds(never.address, 1, mark, 20.0)[0]
     took = node.when(f"A round with peer {pretty(never.address)} failed", mark)[0] - never.requests()[0][0]
     ends = time.time() + NETWORK_BOUND
     while never.links[0].status != RNS.Link.CLOSED and time.time() < ends:
         time.sleep(0.05)
-    c.check("9.1", "a round whose answer never comes is ended by Reticulum's own request timeout, with no timer of the node's: the "
-                   f"round counts as failed {took:.1f} s after the request arrived, and the node closes the link",
+    c.check("9.1", "a round whose offer is never answered is ended by Reticulum's own request timeout, with no timer of the node's: "
+                   f"the round counts as failed {took:.1f} s after the offer arrived, and the node closes the link",
             "/node/offer was not answered within Reticulum's request timeout. The next one in 20 s" in line and 10.0 <= took <= 14.0
             and never.links[0].status == RNS.Link.CLOSED, tails([line]) + [[link.status for link in never.links]])
     never.wants = NOTHING_WANTED
 
-    # ---- 9.2: what the answer to a hand-over does to what was sent
-    judge = ScriptedNode(rig, "peer that finds fault")
+    # ---- 9.2: what Reticulum reports of a hand-over decides what becomes of what was sent
+    judge = ScriptedNode(rig, "peer that does not take what it asks for")
     mark = len(node.lines)
     judge.announce()
     node.wait_log(f"Node {pretty(judge.address)} announced itself (version 3): it is a peer now", NETWORK_BOUND, mark)
-    judge.takes = [False, "invalid"]
-    faulted, put_off = post_of(X, "a post a peer answers invalid for", 5), post_of(X, "a post a peer refuses for now", 5)
-    make(sd, X, faulted)
-    lines = node.wait_rounds(judge.address, 1, mark)
-    judge.takes = [False, "throttled"]
+    judge.takes = False                 # it asks for the post, and does not accept the Resource
+    put_off = post_of(X, "a post a peer asks for and does not take", 5)
     make(sd, X, put_off)
+    lines = node.wait_rounds(judge.address, 1, mark)
+    judge.takes = None                  # it asks for it again, and says nothing to the Resource
     judge.announce()                    # ends the wait that follows the round which failed
-    lines = node.wait_rounds(judge.address, 2, mark)
-    judge.takes = [True]
+    lines = node.wait_rounds(judge.address, 2, mark, 3 * NETWORK_BOUND)     # Reticulum gives the Resource up by itself
+    silent_for = node.when(f"A round with peer {pretty(judge.address)} failed", mark)[1] - judge.requests("/node/offer")[1][0]
+    judge.takes = True                  # and the third time it accepts it
     judge.announce()
     lines = node.wait_rounds(judge.address, 3, mark)
-    c.check("9.2", "the answer to a hand-over decides what becomes of what was sent. A peer answers /node/items [false, \"invalid\"]: "
-                   "the round counts as failed, and the post is crossed off as on [true], for a peer is handed an item once. The "
-                   "next post is offered alone, and the peer refuses that hand-over [false, \"throttled\"]: the round fails, and "
-                   "the post is still to offer. At the peer's next announce the node offers it again and hands it over a second "
-                   "time; the post the peer found fault with is never offered again",
-            "/node/items was refused: invalid. The next one in 20 s" in lines[0]
-            and "/node/items was refused: throttled. The next one in 20 s" in lines[1] and gave(lines[2]) == [1, 1, 1, 1]
-            and same([entry[2] for entry in judge.requests("/node/offer")],
-                     [[[X, post_id(X, faulted[0]), 5, False]]] + [[[X, post_id(X, put_off[0]), 5, False]]] * 2)
-            and same(judge.handed(), [[X, faulted[1], faulted[0]]] + [[X, put_off[1], put_off[0]]] * 2),
-            tails(lines) + [harness.brief(judge.offered())])
+    quiet = judge.quiet(len(judge.requests()), 2.0)
+    c.check("9.2", "what Reticulum reports of a hand-over decides what becomes of what was sent. A peer asks for a post and does "
+                   "not accept the Resource: Reticulum tells the node at once, the round counts as failed, and the post is still "
+                   "to offer. At the peer's next announce the node offers it again; now the peer says nothing to the Resource, "
+                   f"and Reticulum gives it up by itself: the round counts as failed {silent_for:.1f} s after the offer arrived, "
+                   "with no timer of the node's, and the post is still to offer. The third time the peer accepts the Resource: "
+                   "Reticulum reports it complete, the round has worked, and the post is crossed off, whatever the peer makes of "
+                   "it. It is not offered again",
+            "failed: the hand-over of 1 item(s) was not accepted by the peer. The next one in 20 s" in lines[0]
+            and "failed: the hand-over of 1 item(s) did not arrive whole. The next one in 20 s" in lines[1]
+            and 4.0 <= silent_for <= 9.0 and gave(lines[2]) == [1, 1, 1, 1] and quiet
+            and same([entry[1:3] for entry in judge.requests()],
+                     [["/node/offer", [[X, post_id(X, put_off[0]), 5, False]]]] * 3 + [[HAND_OVER, record(X, put_off[1], put_off[0])]]),
+            tails(lines) + [round(silent_for, 1), harness.brief(judge.offered())])
 
     # ---- 9.3: the hold is 180 seconds
-    first_held, last_held = held_off[0][2], held_off[-1][2]
-    still = {peer.name: peer.link(node).ask("/node/offer", []) for peer, _, at in held_off if time.time() < at + HOLD_OFF - 10.0}
+    first_held, last_held = held_off[0][1], held_off[-1][1]
+    still = {peer.name: peer.link(node).ask("/node/offer", []) for peer, at, _ in held_off if time.time() < at + HOLD_OFF - 10.0}
+    # The node's own rounds toward the peers it holds off: the first post of the part on rounds was made
+    # at the node when each of them had just been held off, and each of them is up and takes what it is handed.
+    meanwhile = {peer.name: [round(when - at, 1) for when, path, data, _ in peer.requests()
+                             if path == HAND_OVER and record(X, one[1], one[0]) in data] for peer, at, _ in held_off}
+    after = sorted(seconds for times in meanwhile.values() for seconds in times) or [0.0]
+    c.check("9.3", "the hold stops the peer's offers and nothing else of the node's: its own rounds toward a peer it holds off go "
+                   f"on. A post was made at the node while it held the {len(held_off)} peers above off. The node offered it to "
+                   f"each of them on a link of its own and handed it to each, once, {after[0]:.0f} to {after[-1]:.0f} seconds after "
+                   f"that peer's hold began; and the offer of each of the {len(still)} that were asked after that, with more than "
+                   "10 seconds of their hold left, was still refused [false, \"throttled\"]",
+            bool(still) and all_are(still, THROTTLED)
+            and all(len(times) == 1 and 0.0 < times[0] < HOLD_OFF - 10.0 for times in meanwhile.values()),
+            [meanwhile, others(still, THROTTLED)])
     time.sleep(max(0.0, last_held + HOLD_OFF + 1.0 - time.time()))
-    free_again = {peer.name: [session.ask("/node/offer", []), session.ask("/node/items", b"")] for peer, session, _ in held_off}
+    free_again = {peer.name: peer.link(node).ask("/node/offer", []) for peer, _, _ in held_off}
+    # The link on which the node asked a peer for a post before it held that peer off is still up.
+    asked_on = next(link for _, _, link in held_off if link is not None)
+    mark, seen = len(node.lines), len(sd.pushes)
+    taken = asked_on.hand(record(X, spare[1], spare[0]))
+    pushed = pushed_since(seen, 1)
     c.check("9.3", f"a peer is held off for 180 seconds, as LXMF holds off a peer whose messages fail their stamps. "
                    f"{time.time() - first_held:.0f} seconds after the first of the {len(held_off)} peers above was held off, and 181 "
-                   f"after the last, both requests of each are answered again, on the link it was refused on. ({len(still)} of them, "
-                   "asked again when less than 170 seconds had passed, were still refused)",
-            all_are(free_again, [NOTHING_WANTED, [True]]) and all_are(still, THROTTLED), [others(free_again, [NOTHING_WANTED, [True]]), still])
+                   f"after the last, the offer of each is answered again. ({len(still)} of them, asked again when less than 170 "
+                   "seconds had passed, were still refused.) And a Resource is accepted again: the peer that was asked for a "
+                   "post on a link of its own before the hold, and whose Resource on that link was not accepted when the hold "
+                   "began, hands the post over there now, and the node takes it in and pushes it",
+            all_are(free_again, NOTHING_WANTED) and all_are(still, THROTTLED) and taken == "complete"
+            and same(pushed, [["/channel/delivery", [X, spare[0]]]]),
+            [others(free_again, NOTHING_WANTED), still, taken, len(pushed)])
+    present.append(post_id(X, spare[0]))
+    # The post is new at the node, which offers it to its other peers: those rounds end before the next part begins.
+    for peer in (u, s, listed, t):
+        node.wait_rounds(peer.address, 1, mark)
 
     # ---- 9.1 and 9.3: a restart
     h = ScriptedNode(rig, "a peer held off when the node is stopped")
@@ -4724,25 +4815,29 @@ def forms_run(rig, c, cleanup):
     h.announce()
     node.wait_log(f"Node {pretty(h.address)} announced itself (version 3): it is a peer now", NETWORK_BOUND, mark)
     session = h.link(node)
-    refused = [session.ask("/node/items", record(X, extra[1], extra[0])), session.ask("/node/offer", [])]
+    asked_for = post_of(X, "a post the node asks a peer for, which hands over another in its place", 4)
+    asked = session.ask("/node/offer", [[X, post_id(X, asked_for[0]), 4, False]])
+    told = session.hand(record(X, extra[1], extra[0]))
+    session.wait_closed()
+    refused = h.link(node).ask("/node/offer", [])
     kept_back = post_of(X, "a post that is still to offer a peer when the node is stopped", 5)
     u.wants = REFUSES
     mark = len(node.lines)
     make(sd, X, kept_back)
     for peer in (u, s, listed, t):
         node.wait_rounds(peer.address, 1, mark)
-    for open_session in (sd, sv, caller, session):
+    for open_session in (sd, sv, caller):
         open_session.close()
     requests = {peer: len(peer.requests()) for peer in (s, listed, t)}
     how = node.stop()
     owed = {name: node.rows("SELECT item FROM to_offer WHERE peer = ?", (peer.address,)) for name, peer in (("s", s), ("the listed peer", listed), ("t", t), ("u", u))}
     mark = len(node.lines)
     node.start()
-    answers = [h.link(node).ask("/node/offer", []), h.link(node).ask("/node/items", b"")]
-    c.check("9.3", "a restart ends the hold, as at an LXMF node: a peer that was refused [false, \"throttled\"] a moment before the "
-                   "node was stopped is answered when the node is up again",
-            same(refused, [[False, "invalid"], THROTTLED]) and how.endswith("terminated (0)") and same(answers, [NOTHING_WANTED, [True]]),
-            [refused, how, answers])
+    answer = h.link(node).ask("/node/offer", [])
+    c.check("9.3", "a restart ends the hold, as at an LXMF node: a peer that was asked for one post and handed over another, and "
+                   "was refused [false, \"throttled\"] a moment before the node was stopped, is answered when the node is up again",
+            same(asked, [True, [post_id(X, asked_for[0])]]) and told == "complete" and same(refused, THROTTLED)
+            and how.endswith("terminated (0)") and same(answer, NOTHING_WANTED), [asked, told, refused, how, answer])
     again = wait_offered(u, 1, len(u.requests()), FAILED_WAIT + NETWORK_BOUND)
     idle = all(peer.quiet(count, 0) for peer, count in requests.items())
     c.check("9.1", "what is still to offer each peer is kept over a restart, and nothing else comes back (looked up in the node's "
@@ -4836,10 +4931,15 @@ def forms_run(rig, c, cleanup):
     mark = len(node.lines)
     node.start()
     caller = early.link(node)
-    before = [caller.ask("/node/items", bytes(10)), caller.ask("/node/offer", []), caller.ask("/node/items", b"")]
+    wanted_now = post_of(X, "a post the node asks a peer for in that peer's last seconds as a peer", 4)
+    before = [caller.ask("/node/offer", [[X, post_id(X, wanted_now[0]), 4, False]]),
+              caller.hand(record(X, wanted_now[1], wanted_now[0])[:-3])]        # it ends in the middle of the item
+    caller.wait_closed()
+    caller = early.link(node)
+    before.append(caller.ask("/node/offer", []))
     left = now + short - time.time()
     time.sleep(max(left, 0.0) + 1.0)
-    after = [caller.ask("/node/offer", []), caller.ask("/node/items", b"")]
+    after = caller.ask("/node/offer", [])
     caller.close()
     gone = logs(node, f"Peer {pretty(early.address)} is forgotten: not heard for 14 days", mark)
     node.stop()
@@ -4849,10 +4949,10 @@ def forms_run(rig, c, cleanup):
                    "count from the last announce or the last round that worked",
             gone and known() == [False, True] and owed_to(early) == 0, [gone, known(), owed_to(early)])
     c.check("9.2", "the order of two refusals: a caller is asked whether it is a peer before whether it is held off. In its last 30 "
-                   "seconds as a peer that node hands over data that ends in the middle of an item: [false, \"invalid\"], and both "
-                   "its requests are refused [false, \"throttled\"]. When its 14 days have ended, with over two minutes of the hold "
-                   "left, both are refused [false, \"not_a_peer\"]",
-            left > 0 and before == [[False, "invalid"], THROTTLED, THROTTLED] and after == [[False, "not_a_peer"]] * 2,
+                   "seconds as a peer that node is asked for a post and hands over data that ends in the middle of it: the node "
+                   "closes the link, and its next offer is refused [false, \"throttled\"]. When its 14 days have ended, with over "
+                   "two minutes of the hold left, its offer is refused [false, \"not_a_peer\"]",
+            left > 0 and same(before, [[True, [post_id(X, wanted_now[0])]], "complete", THROTTLED]) and same(after, [False, "not_a_peer"]),
             [round(left, 1), before, after])
     mark = later(10.1)
     gone = logs(node, f"Peer {pretty(late.address)} is forgotten: not heard for 14 days", mark)
@@ -4901,13 +5001,13 @@ def forms_run(rig, c, cleanup):
     sd, caller = again(150 * DAY, ("remembered",))
     answers = [caller.ask("/node/offer", entries)]
     forgotten = [entries[at][1] for at in (0, 2, 3, 4, 6, 8, 10, 14)]
-    answers.append(caller.ask("/node/items", b"".join(stock[id] for id in forgotten if id in stock)) if same(answers[0], [True, forgotten]) else None)
-    pushed = sd.wait_pushes(6) if same(answers[1], [True]) else []
+    answers.append(caller.hand(b"".join(stock[id] for id in forgotten if id in stock)) if same(answers[0], [True, forgotten]) else None)
+    pushed = sd.wait_pushes(6) if answers[1] == "complete" else []
     c.check("10", "an id is forgotten 180 days after its item arrived, and the item is taken again then. The ids the node remembers "
                   "are made 180 days old, and it is started again: offered the 15, it wants eight, in the order offered: the six "
                   "it took from this peer before, and the two it held then, which a device had handed it. Handed the six the "
                   "peer has, it takes them in and pushes them",
-            same(answers[1], [True]) and len(pushed) == 6 and sd.quiet(6), [harness.brief(answers), len(pushed)])
+            answers[1] == "complete" and len(pushed) == 6 and sd.quiet(6), [harness.brief(answers), len(pushed)])
     for session in (sd, caller):
         session.close()
     the_end(node, c)
@@ -4950,7 +5050,7 @@ def offers_from(node, peer, mark=0):
 
 def taken_from(node, peer, mark=0):
     """How many items the node's log says it took in of what its peer handed it, from its line `mark`
-    on. A node says so of every /node/items it answers, at Reticulum's log level 6."""
+    on. A node says so of every hand-over it has taken in, at Reticulum's log level 6."""
     return sum(int(re.search(r"(\d+) taken in", line).group(1)) for line in node.log_lines(f"Peer {pretty(peer)} handed over ", mark))
 
 
@@ -5118,7 +5218,7 @@ def costs_run(rig, c, cleanup):
                    "of a post, and whose LXMF asks 13 less 13, wants both, takes them in and pushes them. The other two want "
                    "neither: not from that peer, and not from the third node, which offers them the two in its turn",
             same(answers, {"costs-dear": [NOTHING_WANTED, None], "costs-mid": [NOTHING_WANTED, None],
-                           "costs-free": [[True, [message_id(bare), post_id(C, plain)]], [True]]})
+                           "costs-free": [[True, [message_id(bare), post_id(C, plain)]], "complete"]})
             and same(pushed, sorted([message(bare), post(plain)])) and sx.quiet(3, 0) and sy.quiet(5, 0)
             and passed_on == [[2, 0, 0]] * 2, [answers, pushed, passed_on])
     for session in (sx, sy, sz, svx, svy):
@@ -5209,21 +5309,21 @@ def allowance_run(rig, c, cleanup):
     def held_back(data):
         entered.set()
         release.wait(NETWORK_BOUND)
-        return [True]
+        return listed.all_of(data)
 
     def while_held(first, more):
         """Make the post `first`, and the posts `more` while the scripted peer holds back its answer
-        to the hand-over of the first. Returns the line of the node's round with that peer, and
-        what the peer was asked in it."""
+        to the offer of the first. Returns the line of the node's round with that peer, and what
+        the peer was asked and handed in it."""
         entered.clear()
         release.clear()
-        listed.takes = held_back
+        listed.wants = held_back
         since, mark = len(listed.requests()), len(small.lines)
         publish_all(sd, B, [first])
         if not entered.wait(NETWORK_BOUND):
-            raise TestFailure("the node did not hand the post to its listed peer within 5 s")
+            raise TestFailure("the node did not offer the post to its listed peer within 5 s")
         publish_all(sd, B, more)
-        listed.takes = [True]
+        listed.wants = listed.all_of
         release.set()
         return small.wait_rounds(listed.address, 1, mark)[0], listed.requests()[since:]
 
@@ -5234,15 +5334,15 @@ def allowance_run(rig, c, cleanup):
     line, asked = while_held(b[0], b[1:])
     used += 4 * each
     c.check("9.2", f"an offer holds no more than one hand-over may carry, and the round goes on in its next turn. Four posts of 800 "
-                   f"bytes, {each} bytes each as /node/items lays them out, at a node whose hand-overs carry {ONE_HAND_OVER}. The "
-                   "peer holds its answer to the first hand-over back while the other three are made: the node's next offer on "
-                   "that link holds two of them, and the one after it the fourth. 3 offers with 4 items, on one link, each made "
-                   "with the node's identity",
+                   f"bytes, {each} bytes each as a hand-over lays them out, at a node whose hand-overs carry {ONE_HAND_OVER}. The "
+                   "peer holds its answer to the first offer back while the other three are made. When it has been handed the "
+                   "first, the node's next offer on that link holds two of them, which go in one Resource, and the one after it "
+                   "the fourth. 3 offers with 4 items, on one link, each made with the node's identity",
             gave(line) == [3, 4, 4, 4] and len(listed.links) == links + 1
             and same([entry[1:3] for entry in asked],
-                     [["/node/offer", [entry_of(B, b[0])]], ["/node/items", laid_out(B, b[0])],
-                      ["/node/offer", [entry_of(B, b[1]), entry_of(B, b[2])]], ["/node/items", laid_out(B, b[1]) + laid_out(B, b[2])],
-                      ["/node/offer", [entry_of(B, b[3])]], ["/node/items", laid_out(B, b[3])]])
+                     [["/node/offer", [entry_of(B, b[0])]], [HAND_OVER, laid_out(B, b[0])],
+                      ["/node/offer", [entry_of(B, b[1]), entry_of(B, b[2])]], [HAND_OVER, laid_out(B, b[1]) + laid_out(B, b[2])],
+                      ["/node/offer", [entry_of(B, b[3])]], [HAND_OVER, laid_out(B, b[3])]])
             and all(entry[3] == small.hash for entry in asked), tails([line]) + [[entry[1], len(entry[2])] for entry in asked])
 
     # ---- 9.2: an item that does not fit an offer, the ones after it, and one that would never go
@@ -5398,6 +5498,283 @@ def allowance_run(rig, c, cleanup):
     c.equal("9.1", "(looked up in the stopped nodes' stores) nothing is still to offer any peer: what a peer did not want is "
                    "crossed off like what it took, and so is the post that would never go",
             [node.rows("SELECT COUNT(*) FROM to_offer") for node in (small, beside)], [[(0,)]] * 2)
+
+
+# ==============================================================================
+# handover: a hand-over that is large, that is slow to check, or that breaks
+# (sections 9.1 to 9.3)
+# ==============================================================================
+
+MANY = 2000             # the posts of the hand-over that breaks: 2.1 MB, which Reticulum sends in three pieces
+SLOW = 2400             # the Distro messages of the hand-over that is slow to check: under a megabyte
+ANSWER_BOUND = 11.5     # stock Reticulum gives a request up when it has had no answer for 11.3 s (tests/stock.py)
+LINK_BOUND = 60.0       # how long a check gives Reticulum to give up a link whose line is dead
+
+
+def handover_run(rig, c, cleanup):
+    """Two nodes of this standard and a scripted peer:
+
+        a scripted peer -- the giver -- the relay -- the taker
+
+    The giver lists the taker and the scripted peer, the taker lists the giver, and each takes
+    only its listed peers. The taker listens, and the giver joins it through a relay of the rig's
+    (tests/device.py, Tap), which can have the line between the two go dead. What the giver is to
+    hand over in bulk is put into its store while it is stopped, through the store's own `put`:
+    it is then all still to offer when the giver starts, and goes in one hand-over.
+    """
+    sys.path.insert(0, harness.REPO)
+    from LXMF import LXStamper
+    from rfed import store as stores
+    from rfed.settings import Settings
+    M, P, E = channel("handover/m"), channel("handover/p"), channel("handover/e")
+    club, leaving = Distro(rig, "handover/club"), Distro(rig, "handover/a Distro its device leaves")
+    mute = ScriptedNode(rig, "a scripted peer that says nothing to a hand-over")
+    mute.takes = None
+    # Log level 6: a node says when a round begins, and what it is offered and handed.
+    taker = Node(rig, "handover-taker", listens=0, loglevel=6).make_identity()
+    tap = Tap(rig, taker)
+    cleanup(tap.stop)
+    giver = Node(rig, "handover-giver", joins=[tap], loglevel=6).make_identity()
+    taker.write_settings(SYNC.format(name="taker", node="", more=listing(giver.hash, only=True)))
+    giver.write_settings(SYNC.format(name="giver", node="", more=listing(taker.hash, mute.address, only=True)))
+    for node in (taker, giver):
+        cleanup(node.stop)
+        node.start()
+    rig.pace()      # the giver asks for the path to its listed scripted peer, and the rig's Reticulum answers with an announce
+    for asks, asked in ((taker, giver.hash), (giver, taker.hash), (giver, mute.address)):
+        asks.wait_log(f"Listed peer {pretty(asked)} is a node of this standard", NETWORK_BOUND)
+    writer, reader, leaver = Device("a device at the giver"), Device("a device at the taker"), Device("a device that leaves its Distro")
+    subscribe(reader, taker, P, E)
+    register(reader, taker, club)
+    register(leaver, taker, leaving)
+    with_taker, with_mute = f"A round with peer {pretty(taker.hash)} ", f"A round with peer {pretty(mute.address)} "
+    handed_over = f"Peer {pretty(giver.hash)} handed over "
+
+    def hand_in(session, hash, post):
+        if not same(publish(session, hash, post, need=4, bulk=True), [True]):
+            raise TestFailure(f"a post of {len(post)} bytes was not taken at the giver")
+
+    def stock_up(items):
+        """Put `items` into the stopped giver's store through the store's own `put`, in this order,
+        each as (kind, hash, item, stamp, what the store is told the stamp is worth, the item's
+        digest). Each is then still to offer to both of the giver's peers."""
+        store, now = stores.Store(os.path.join(giver.folder, "rfed.db"), Settings()), time.time()
+        with store:
+            for kind, hash, item, its_stamp, worth, digest in items:
+                store.put(digest[:16], kind, hash, item, its_stamp, worth, digest, now)
+        store.db.close()
+
+    # ---- 9.2: a peer that asks for items and then says nothing to the Resource
+    sw = subscribe(writer, giver, stay=True)
+    small, large = os.urandom(100_000), [os.urandom(990_000) for _ in range(3)]
+    ids = [post_id(M, post) for post in [small] + large]
+    sizes = [len(record(M, bytes(32), post)) for post in [small] + large]
+    mark = len(giver.lines)
+    hand_in(sw, M, small)
+    giver.wait_rounds(mute.address, 1, mark, 3 * NETWORK_BOUND)
+    for post in large:
+        hand_in(sw, M, post)
+    lines = giver.wait_rounds(mute.address, 2, mark, FAILED_WAIT + 3 * NETWORK_BOUND)
+    failed, offers = giver.when(with_mute + "failed", mark), mute.requests("/node/offer")
+    silent = [gave_up - offer[0] for gave_up, offer in zip(failed, offers)]
+    waited = offers[1][0] - failed[0] if len(offers) > 1 and failed else 0.0
+    unaccepted = len(mute.begun)
+    mute.takes = True
+    mute.announce()     # ends the wait that follows the second round which failed
+    lines = giver.wait_rounds(mute.address, 3, mark, 2 * NETWORK_BOUND)
+    handed, pieces = mute.handed(), len(mute.begun)
+    c.check("9.2", "a peer that asks for items and then says nothing to the Resource (a scripted peer whose link accepts none, "
+                   "which is Reticulum's own setting for a link). Reticulum alone ends the hand-over, with no timer of the "
+                   f"node's, and the round counts as failed: {', '.join(f'{took:.1f} s' for took in silent)} after the offer arrived, "
+                   f"for a hand-over of {sizes[0] / 1e6:.1f} MB and for one of {sum(sizes) / 1e6:.1f} MB, which Reticulum sends in "
+                   "three pieces. What was sent stays to offer: after the first the node waits 20 seconds and offers the post "
+                   "again, with three that were made meanwhile; after the second the peer announces itself, and takes what it is "
+                   "handed now. The four posts arrive in one hand-over of three pieces, each byte as it was made, with a stamp "
+                   "worth what the node asks",
+            len(silent) == 2 and "failed: the hand-over of 1 item(s) did not arrive whole. The next one in 20 s" in lines[0]
+            and "failed: the hand-over of 4 item(s) did not arrive whole. The next one in 40 s" in lines[1]
+            and gave(lines[2]) == [1, 4, 4, 4] and all(4.0 <= took <= 9.0 for took in silent) and 19.5 <= waited <= 22.0
+            and [[entry[1] for entry in offer[2]] for offer in mute.requests("/node/offer")] == [ids[:1], ids, ids]
+            and unaccepted == 0 and pieces == 3 and [[hash, item] for hash, _, item in handed] == [[M, post] for post in [small] + large]
+            and all(its_stamp is not None and stamp_value(M, item, its_stamp) >= 4 for _, its_stamp, item in handed),
+            tails(lines) + [silent, waited, sizes, unaccepted, pieces])
+    mute.wants = NOTHING_WANTED     # from here on the scripted peer takes nothing
+    sw.close()
+
+    # ---- 9.1 and 9.2: a hand-over of 2.1 MB between two nodes, and the line goes dead in the middle of it
+    at_rest((giver, taker), 1.0)
+    giver.stop()
+    many = []
+    for number in range(MANY):
+        body = (f"post {number} of {MANY} ".encode() + os.urandom(1000))[:1000]
+        its_stamp = stamp(P, body, at_least=4)
+        many.append((stores.POST, P, body, its_stamp, stamp_value(P, body, its_stamp), RNS.Identity.full_hash(P + body)))
+    stock_up(many)
+    size = sum(len(record(hash, its_stamp, item)) for _, hash, item, its_stamp, _, _ in many)
+    before = tap.settled()
+    went = tap.goes_dark(0, 1_500_000)
+    mark, taker_mark = len(giver.lines), len(taker.lines)
+    giver.start()
+    if not went.wait(2 * NETWORK_BOUND):
+        raise TestFailure(f"1.5 MB had not passed toward the taker 10 s after the giver's start: {tap.count()[0] - before[0]} bytes had")
+    passed = tap.count()[0] - before[0]
+    lines = giver.wait_rounds(taker.hash, 2, mark, LINK_BOUND)
+    lost = taker.wait_lines(f"A hand-over of peer {pretty(giver.hash)} did not arrive whole. Nothing of it is taken", 1, taker_mark, LINK_BOUND)
+    gave_up = [(giver.when(with_taker + "failed: the hand-over", mark) or [0.0])[0] - tap.dark_at,
+               (taker.when("did not arrive whole", taker_mark) or [0.0])[0] - tap.dark_at]
+    nothing_taken = not taker.log_lines(handed_over, taker_mark)
+    tap.light()
+    again = giver.wait_rounds(taker.hash, 3, mark, FAILED_WAIT + 2 * NETWORK_BOUND)[2]
+    taken = taker.wait_lines(handed_over, 1, taker_mark, 2 * NETWORK_BOUND)
+    begins = giver.when(with_taker + "begins", mark)
+    waited = begins[1] - tap.dark_at - gave_up[0] if len(begins) > 1 else 0.0
+    c.check("9.1", f"a hand-over that breaks is offered again after the wait, and is taken in once. {MANY} posts of 1,000 bytes are "
+                   "still to offer when a node starts: one offer, all of it wanted, and one hand-over of "
+                   f"{size / 1e6:.1f} MB, which Reticulum sends in three pieces. The line between the two nodes goes dead when "
+                   f"{passed / 1e6:.2f} MB have passed toward the node offered, in the second piece: the rig's relay passes "
+                   "nothing more in either direction, and tells neither node. Reticulum gives the link up by itself at both "
+                   f"ends: the offering node's round counts as failed {gave_up[0]:.1f} s after the line died, and the node "
+                   f"offered says {gave_up[1]:.1f} s after it that the hand-over did not arrive, and takes nothing of it, the "
+                   f"piece that had arrived included. The line comes back. {waited:.1f} s after its round failed, the offering "
+                   f"node offers the {MANY} again and hands them over, in one round, and the node offered takes in {MANY}",
+            "failed: no path to it is known" in lines[0]
+            and f"failed: the hand-over of {MANY} item(s) did not arrive whole. The next one in 20 s" in lines[1]
+            and len(lost) == 1 and nothing_taken and 1_400_000 <= passed <= 1_600_000 and all(0 < took < LINK_BOUND for took in gave_up)
+            and gave(again) == [1, MANY, MANY, MANY] and 19.5 <= waited <= 22.0
+            and len(taken) == 1 and f"handed over {MANY} item(s): {MANY} taken in" in taken[0]
+            and offers_from(taker, giver.hash, taker_mark) == [2, 2 * MANY, 2 * MANY],
+            tails(lines + [again] + lost + taken) + [passed, gave_up, waited])
+
+    # ---- 9.2 and 9.3: a hand-over the node offered checks for longer than Reticulum waits for an answer
+    def message_for(distro, text):
+        """A message for the Distro with a propagation stamp worth 3 or more, as `stock_up` takes it."""
+        message = writer.message_to(distro.identity, text)
+        digest = RNS.Identity.full_hash(message)
+        workblock = LXStamper.stamp_workblock(digest, expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
+        its_stamp, worth = None, 0
+        while worth < 3:
+            its_stamp = os.urandom(32)
+            worth = LXStamper.stamp_value(workblock, its_stamp)
+        return stores.MESSAGE, distro.address, message, its_stamp, worth, digest
+
+    at_rest((giver, taker), 1.0)
+    giver.stop()
+    slow = [message_for(club, f"message {number} for the Distro") for number in range(SLOW)]
+    left_out = message_for(leaving, "a message for a Distro whose one device leaves it while the hand-over is checked")
+    stock_up(slow[:-1] + [left_out] + slow[-1:])        # the message that will be left out has one behind it
+    size = sum(len(record(hash, its_stamp, item)) for _, hash, item, its_stamp, _, _ in slow + [left_out])
+    mark, taker_mark = len(giver.lines), len(taker.lines)
+    giver.start()
+    lines = giver.wait_rounds(taker.hash, 2, mark, 2 * NETWORK_BOUND)
+    worked_at = giver.when(with_taker + "worked: ", mark)
+    # The node offered is checking what it was handed. The one device registered under the second Distro leaves it now.
+    sl = leaver.hello(taker)[0]
+    left = sl.ask("/distro/unregister", leaving.address)
+    sl.close()
+    taken = taker.wait_lines(handed_over, 1, taker_mark, 60.0)      # the node's own work, and no wait for the network
+    taken_at = taker.when(handed_over, taker_mark)
+    checked_for = taken_at[0] - worked_at[0] if taken_at and worked_at else 0.0
+    begun = giver.log_lines(with_taker + "begins", mark)
+    c.check("9.2", "a hand-over that the node offered checks for longer than Reticulum waits for an answer is a round that works. "
+                   f"{SLOW} messages for a Distro and one for a second Distro, {size / 1e6:.2f} MB as a hand-over lays them out, "
+                   "are still to offer when a node starts: one offer, all of it wanted, and one Resource of one piece. Reticulum "
+                   "reports it complete: the round has worked, and every item is crossed off. The node offered then checks "
+                   f"{SLOW + 1} propagation stamps, and says {checked_for:.1f} s later what it took in. (Reticulum gives a "
+                   "request up when it has had no answer for 11.3 s: tests/stock.py.) The offering node begins no other round "
+                   "with it meanwhile, and nothing is offered twice",
+            "failed: no path to it is known" in lines[0] and gave(lines[1]) == [1, SLOW + 1, SLOW + 1, SLOW + 1] and size < 1_000_000
+            and checked_for > ANSWER_BOUND and len(taken) == 1 and len(begun) == 1
+            and offers_from(taker, giver.hash, taker_mark) == [1, SLOW + 1, SLOW + 1],
+            tails(lines + taken) + [size, checked_for, len(begun)])
+    out = taker.log_lines(f"An item under {pretty(leaving.address)} is left out", taker_mark)
+    c.check("9.3", "an item left out with no fault of the peer's, between two nodes. While the node offered checks that "
+                   "hand-over, the one device registered under the second Distro leaves it. The message for that Distro, the "
+                   f"last but one of the hand-over, passes and is left out; the one behind it is taken in: {SLOW} of the "
+                   f"{SLOW + 1}. The link is not closed for it and the offering node is not held off (its next offer, below, "
+                   "is answered)",
+            same(left, [True]) and len(out) == 1 and len(taken) == 1
+            and f"handed over {SLOW + 1} item(s): {SLOW} taken in" in taken[0] and "The link is closed" not in taken[0],
+            [left, tails(out + taken)])
+
+    # ---- 9.3: an item that does not pass, between two nodes
+    at_rest((giver, taker), 1.0)
+    giver.stop()
+    weak, good = b"a post whose stamp is worth 2, in a store that says it is worth 5", b"a post made after the one that did not pass"
+    weak_stamp = stamp(E, weak, exactly=2)
+    stock_up([(stores.POST, E, weak, weak_stamp, 5, RNS.Identity.full_hash(E + weak))])
+    mark, taker_mark = len(giver.lines), len(taker.lines)
+    giver.start()
+    lines = giver.wait_rounds(taker.hash, 2, mark, 2 * NETWORK_BOUND)
+    said = taker.wait_lines(f"An item that peer {pretty(giver.hash)} handed over under {pretty(E)} did not pass", 1, taker_mark)
+    summary = taker.wait_lines(handed_over, 1, taker_mark)
+    first = offers_from(taker, giver.hash, taker_mark)
+    sw = subscribe(writer, giver, stay=True)
+    mark = len(giver.lines)
+    hand_in(sw, E, good)
+    refused = giver.wait_rounds(taker.hash, 1, mark)
+    held = taker.wait_lines(f"/node/offer of peer {pretty(giver.hash)} is refused: it is held off", 1, taker_mark)
+    c.check("9.3", "an item that does not pass, between two nodes. A post whose stamp is worth 2 is in a node's store as worth 5 "
+                   "(the check put it there while the node was stopped). The node offers it as worth 5, its peer asks for it, "
+                   "and it is handed over: one item is in that offer, so the message left out above is not offered again. "
+                   "Reticulum reports the Resource complete: the offering node's round has worked, and the post is crossed "
+                   "off. Its peer finds the stamp worth 2 where a post needs 4, does not store the post, and holds the "
+                   "offering node off. A post made at the offering node next is refused [false, \"throttled\"], and that "
+                   "round fails",
+            "failed: no path to it is known" in lines[0] and gave(lines[1]) == [1, 1, 1, 1] and first == [1, 1, 1]
+            and len(said) == 1 and "did not pass: its stamp is worth 2, and a post needs 4 here. It is not stored" in said[0]
+            and len(summary) == 1 and ("handed over 1 item(s): 0 taken in, 1 did not pass. The link is closed, and for 180 s its "
+                                       "offers are refused and no Resource of its is accepted") in summary[0]
+            and "/node/offer was refused: throttled. The next one in 20 s" in refused[0] and len(held) == 1,
+            tails(lines + said + summary + refused) + [first])
+    sw.close()
+    tap.settled()       # nothing is on its way between the two nodes when the one that listens goes down
+    mark, taker_mark = len(giver.lines), len(taker.lines)
+    how = taker.stop()
+    taker.start()
+    # The stop cut the line between the two, and Reticulum at the offering node joins it again
+    # within seconds. A round that node tries before then fails like any other and is followed by
+    # its wait, so the rounds are read up to the first that worked. (In the rig one such round is
+    # tried each time: the restarted node's announce reaches the offering node through the rig's
+    # own Reticulum, which passes it on as the answer to a path request of two seconds before,
+    # and a link asked for by that way does not come up, since the rig's Reticulum carries none.)
+    giver.wait_log(f"A round with peer {pretty(taker.hash)} worked: ", 3 * FAILED_WAIT, mark)
+    again = giver.round_lines(taker.hash, mark)
+    tried = next(n for n, line in enumerate(again) if " worked: " in line)
+    taken = taker.wait_lines(handed_over, 1, taker_mark)
+    offers = taker.log_lines(f"Peer {pretty(giver.hash)} offers ", taker_mark)
+    c.check("9.3", "a restart of the node that holds a peer off ends the hold, and what was crossed off is not offered again. "
+                   "The node offered is stopped and started. The offering node's next offer that reaches it is answered, "
+                   f"not refused ({tried} round(s) it tried first failed with no offer made: the link did not come up): "
+                   "one item, the post made last, which its peer asks for and takes in. The post that did "
+                   "not pass is not in that offer: it was crossed off when Reticulum reported its Resource complete",
+            how.endswith("terminated (0)") and gave(again[tried]) == [1, 1, 1, 1]
+            and all(" failed: " in line and "/node/offer" not in line for line in again[:tried]) and len(offers) == 1
+            and "offers 1 item(s): 1 wanted" in offers[0] and len(taken) == 1 and "handed over 1 item(s): 1 taken in" in taken[0],
+            [how] + tails(again + offers + taken))
+    at_rest((giver, taker), 1.0)
+    # Everything the node offered wrote of hand-overs in the whole run, over its two starts.
+    whole = [line.split(" handed over ", 1)[1].split(". The link")[0].strip() for line in taker.log_lines(handed_over)]
+    broken = taker.log_lines(f"A hand-over of peer {pretty(giver.hash)} did not arrive whole")
+    c.check("9.3", "one hand-over is taken in once, however many pieces Reticulum sends it in. In the whole run the node "
+                   "offered was handed four hand-overs whole, the first of them in three pieces, and wrote once for each "
+                   f"what it took in: {MANY} of {MANY}, {SLOW} of {SLOW + 1}, none of 1 and 1 of 1. Of the one that broke it "
+                   "wrote once that it did not arrive",
+            whole == [f"{MANY} item(s): {MANY} taken in", f"{SLOW + 1} item(s): {SLOW} taken in",
+                      "1 item(s): 0 taken in, 1 did not pass", "1 item(s): 1 taken in"] and len(broken) == 1,
+            whole + tails(broken))
+    for node in (giver, taker):
+        the_end(node, c)
+    here = {name: taker.rows("SELECT COUNT(*) FROM items WHERE hash = ?", (hash,))[0][0]
+            for name, hash in (("m", M), ("p", P), ("club", club.address), ("leaving", leaving.address), ("e", E))}
+    c.check("9.3", "(looked up in the stopped nodes' stores) the node offered holds each item once and whole: the "
+                   f"{MANY} posts of the hand-over that broke, under the ids their bytes give; {SLOW} messages for the first "
+                   "Distro, and not the one that was left out; of the last channel the post that passed and not the one that "
+                   "did not; and none of the posts no device of its was here for. Nothing is still to offer at the offering node",
+            here == {"m": 0, "p": MANY, "club": SLOW, "leaving": 0, "e": 1}
+            and sorted(row[0] for row in taker.rows("SELECT id FROM items WHERE hash = ?", (P,))) == sorted(item[5][:16] for item in many)
+            and taker.rows("SELECT id FROM items WHERE hash = ?", (E,)) == [(post_id(E, good),)]
+            and not taker.rows("SELECT 1 FROM remembered WHERE id = ?", (post_id(E, weak),))
+            and giver.rows("SELECT COUNT(*) FROM to_offer") == [(0,)], [here, giver.rows("SELECT COUNT(*) FROM to_offer")])
 
 
 # ==============================================================================
@@ -5942,19 +6319,40 @@ def pieces_run(rig, c, cleanup):
     stamp_of, body = os.urandom(32), os.urandom(300)
     one = record(os.urandom(16), stamp_of, body)
     two = record(os.urandom(16), None, b"x")
-    whole = peers.laid_out(one + two)
-    parts = {"in the second item's hash": peers.laid_out((one + two)[:len(one) + 10]),
-             "after its stamp length": peers.laid_out((one + two)[:len(one) + 17]),
-             "in the first item": peers.laid_out(one[:-1]),
-             "in the first item's stamp": peers.laid_out(one[:30])}
-    c.check("9.3", "how the data of /node/items is read: item by item, and data that ends in the middle of an item gives the whole "
-                   "items before the cut and says that it was cut (the request is then answered as one with an item that did not "
-                   "pass, and the whole items are kept). No data gives no item, and is whole",
+
+    def read(data):
+        """What the node reads out of a hand-over: (its whole items, whether the data ended with one)."""
+        found = list(peers.items_in(io.BytesIO(data)))
+        return [item for item in found if item is not None], None not in found
+    whole = read(one + two)
+    parts = {"in the second item's hash": read((one + two)[:len(one) + 10]),
+             "after its stamp length": read((one + two)[:len(one) + 17]),
+             "in its length": read((one + two)[:len(one) + 19]),
+             "in the first item": read(one[:-1]),
+             "in the first item's stamp": read(one[:30])}
+    c.check("9.3", "how the data of a hand-over is read out of the file Reticulum hands the node: item by item, with no more than "
+                   "one item in memory, and data that ends in the middle of an item gives the whole items before the cut and "
+                   "says that it was cut (the hand-over then counts as one with an item that did not pass, and the whole items "
+                   "are kept). No data gives no item, and is whole",
             whole == ([(one[:16], stamp_of, body), (two[:16], b"", b"x")], True)
             and parts == {"in the second item's hash": ([(one[:16], stamp_of, body)], False),
                           "after its stamp length": ([(one[:16], stamp_of, body)], False),
+                          "in its length": ([(one[:16], stamp_of, body)], False),
                           "in the first item": ([], False), "in the first item's stamp": ([], False)}
-            and peers.laid_out(b"") == ([], True), {name: (len(found[0]), found[1]) for name, found in parts.items()})
+            and read(b"") == ([], True), {name: (len(found[0]), found[1]) for name, found in parts.items()})
+    import tempfile
+    import tracemalloc
+    with tempfile.TemporaryFile() as lying:
+        lying.write(one + two[:17] + b"\xff\xff\xff\xff" + b"x")
+        lying.flush()
+        tracemalloc.start()
+        found = list(peers.items_in(lying))
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    c.check("9.3", "an item's length is a peer's word. A hand-over whose second item says it is 4 GB long, with one byte behind "
+                   "that, gives the first item and says that the data was cut; the node reads nothing the file does not hold, and "
+                   "takes less than a megabyte of memory for it",
+            found == [(one[:16], stamp_of, body), None] and peak < 1_000_000, [len(found), peak])
     forms = {"an entry": [[one[:16], two[:16], 0, False]], "no entry": [], "a value of 255 and a Distro message": [[one[:16], two[:16], 255, True]]}
     not_forms = {"nil": None, "three fields": [[one[:16], two[:16], 0]], "five fields": [[one[:16], two[:16], 0, False, 1]],
                  "a hash of 15 bytes": [[one[:15], two[:16], 0, False]], "an id as a str": [[one[:16], "an id", 0, False]],
@@ -6051,6 +6449,92 @@ def pieces_run(rig, c, cleanup):
                    f"{stores.LOOKED_UP_AT_ONCE} in one transaction ({', '.join(map(str, looked_up))} here)",
             wanted == want and len(want) == 552 and len(looked_up) == 3 and max(looked_up) == stores.LOOKED_UP_AT_ONCE
             and sum(looked_up) == 1002, [len(wanted), len(want), looked_up])
+
+    # ---- 9.3: an error of the node's own while it takes a hand-over in, at its store alone
+    posts = [f"post {number} of a hand-over the node meets an error in".encode() for number in (1, 2, 3)]
+    stamps = [stamp(here, post, at_least=4) for post in posts]
+    post_ids = [post_id(here, post) for post in posts]
+    fanned, closed, said = [], [], []
+
+    def fanout(store, hash, id, digest, now):
+        fanned.append(id)
+        if len(fanned) == 2:
+            raise OSError("the check has the node's fan-out fail for the second item")
+        return []
+    held = types.SimpleNamespace(id=b"the link", peer=elsewhere, asked={id: (here, False) for id in post_ids},
+                                 link=types.SimpleNamespace(teardown=lambda: closed.append(True)))
+    node.channels = types.SimpleNamespace(fanout=fanout)
+    node.links.push, node.links.links, node.held_off = (lambda pushes, path, data: None), {held.id: held}, {}
+    node.take = lambda *args: peers.Peers.take(node, *args)
+    node.keep = lambda *args, **more: peers.Peers.keep(node, *args, **more)
+    node.take_in = lambda *args: peers.Peers.take_in(node, *args)
+    whole = types.SimpleNamespace(status=RNS.Resource.COMPLETE,
+                                  data=io.BytesIO(b"".join(record(here, its_stamp, post) for its_stamp, post in zip(stamps, posts))))
+    write = RNS.log
+    RNS.log = lambda message, level=RNS.LOG_NOTICE, *more, **named: said.append((level, str(message)))
+    try:
+        peers.Peers._arrived(node, held, whole)
+    finally:
+        RNS.log = write
+    errors = [message for level, message in said if level == RNS.LOG_ERROR]
+    with kept as store:
+        stored, remembered = [store.item(id) is not None for id in post_ids], [store.remembers(id) for id in post_ids]
+    c.check("9.3", "an error of the node's own while it takes a hand-over in, worked out at its store alone: three posts it "
+                   "asked for arrive in one hand-over, and the check has the node's fan-out fail for the second. Reticulum "
+                   "has told the peer by then that its Resource arrived, so nothing can be answered any more. The node "
+                   "writes its error, with the trace. The post it had stored stays stored; the one it failed on is not "
+                   "stored or remembered, and the one behind it is not looked at: those two are lost to the node from that "
+                   "peer, which has crossed them off. The peer is not held off and its link is not closed: the fault is not "
+                   "the peer's",
+            len(errors) == 1 and "The node met an error of its own while it took in what peer" in errors[0]
+            and "does not offer it again" in errors[0] and "Traceback" in errors[0] and "the node's fan-out fail" in errors[0]
+            and stored == [True, False, False] and remembered == [True, False, False] and fanned == post_ids[:2]
+            and not node.held_off and not closed, [[error[:160] for error in errors], stored, remembered, len(fanned), closed])
+
+    # ---- 9.2: which Resources that come with no request the node accepts, at its store alone
+    partner, began = os.urandom(16), time.time()
+    with kept as store:
+        store.add_peer(partner, began)
+    node.blocked = {}
+    node._forget = lambda store, now: peers.Peers._forget(node, store, now)
+    node._is = lambda store, address, old: peers.Peers._is(node, store, address, old)
+    node.knows = lambda address: peers.Peers.knows(node, address)
+    node.holds_off = lambda address: peers.Peers.holds_off(node, address)
+    advertisement = types.SimpleNamespace(get_data_size=lambda: 1234)
+
+    def asked_on(peer):
+        """What the node answers Reticulum for a Resource on a link where it last asked `peer` for items, and what it writes of it."""
+        del said[:]
+        RNS.log = lambda message, level=RNS.LOG_NOTICE, *more, **named: said.append((level, str(message)))
+        try:
+            accepted = peers.Peers._accepts(node, types.SimpleNamespace(peer=peer, link="a link of the check's"), advertisement)
+        finally:
+            RNS.log = write
+        return [accepted] + [("error: " if level == RNS.LOG_ERROR else "") + message.split(" is not accepted: ")[1]
+                             for level, message in said if " is not accepted: " in message]
+    nothing_asked = asked_on(None)
+    a_peer = asked_on(partner)
+    node.held_off[partner] = time.time() + 60.0
+    while_held = asked_on(partner)
+    node.held_off[partner] = time.time() - 1.0
+    hold_over = asked_on(partner)
+    with kept as store:
+        store.db.execute("UPDATE peers SET heard = ? WHERE address = ?", (began - 15 * 86400.0, partner))
+    forgotten, held_off = asked_on(partner), dict(node.held_off)
+    node.knows = lambda address: 1 / 0
+    own_error = asked_on(partner)
+    c.check("9.2", "which Resources that come with no request the node accepts, worked out at its store alone (Reticulum asks it "
+                   "for each piece): none on a link where it has asked for nothing; one on a link where it answered a peer's "
+                   "offer with ids; none while that peer is held off, and one again when the hold is over; none once that peer "
+                   "is no peer any more (not heard for 14 days with the link held open all that time, which no check over the "
+                   "network can wait for); and none when the node meets an error of its own while it is asked, which it "
+                   "writes. Each time the node says why, and nobody is held off for a Resource that is not accepted",
+            nothing_asked == [False, "the node has asked for nothing on this link"] and a_peer == [True]
+            and while_held == [False, f"peer {pretty(partner)} is held off"] and hold_over == [True]
+            and forgotten == [False, f"{pretty(partner)}, whose offer the node answered there, is no peer any more"]
+            and not held_off and len(own_error) == 2 and own_error[0] is False
+            and own_error[1].startswith("error: the node met an error of its own:") and "ZeroDivisionError" in own_error[1],
+            [nothing_asked, a_peer, while_held, hold_over, forgotten, held_off, [str(part)[:60] for part in own_error]])
 
 
 # ==============================================================================
@@ -6260,7 +6744,7 @@ def real_run(rig, c, cleanup):
                   "it over. The node takes it in and pushes it to its device. A caller at its old address is told four items: "
                   "its own two by this standard's ids, and the two it took from the real node by the ids the old-version nodes "
                   "gave. Each real node, in its next round, requests the new one and sends it to its own device",
-            same(answers, [[True, [post_id(X, p4)]], [True]]) and same(fourth, [["/channel/delivery", [X, p4]]])
+            same(answers, [[True, [post_id(X, p4)]], "complete"]) and same(fourth, [["/channel/delivery", [X, p4]]])
             and same(arrived, [[X + p4]] * 2) and sorted(told) == sorted([[X, p1_id], [X, r2], [X, s3], [X, post_id(X, p4)]]),
             [harness.brief(answers), len(fourth), [len(each) for each in arrived], [pair[1].hex() for pair in told or []]])
     c.check("9.1", "and the post that came from the scripted old-version node by way of real-1 was offered to the peer of this "
@@ -6373,7 +6857,8 @@ def real_run(rig, c, cleanup):
 
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
         "distros": distros_run, "limits": limits, "peers": peers_run, "wakes": wakes_run, "bounds": bounds_run,
-        "backup": backup_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "backup-sync": backup_sync_run, "old": old_run, "pieces": pieces_run, "real": real_run}
+        "backup": backup_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "handover": handover_run,
+        "backup-sync": backup_sync_run, "old": old_run, "pieces": pieces_run, "real": real_run}
 
 
 def body(args):

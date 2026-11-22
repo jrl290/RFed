@@ -248,21 +248,38 @@ class Node:
             self.old = RNS.Destination.hash(heard[2], "rfed", "node")       # its old address, `rfed.node` (section 11)
         return before
 
-    def _round_lines(self, peer, mark, old):
+    def _gather(self, mark, wanted):
+        """A look at the program's lines from line `mark` on, for a wait: each call looks at the lines
+        written since the call before, once, and gives every line so far that `wanted` says yes to.
+        (A wait that read all of them again at every new line held the reader up while a node wrote
+        thousands of lines, and the node, which then waits for its own output to be read, with it.)
+        Called with `self.wrote` held."""
+        found, seen = [], [mark]
+
+        def look():
+            new = self.lines[seen[0]:]
+            seen[0] += len(new)
+            found.extend(line for line in new if wanted(line))
+            return found
+        return look
+
+    @staticmethod
+    def _of_round(peer, old):
         about = f"A round with {'old-version node' if old else 'peer'} {RNS.prettyhexrep(peer)} "
-        return [line for line in self.lines[mark:] if about + "worked: " in line or about + "failed: " in line]
+        return lambda line: about + "worked: " in line or about + "failed: " in line
 
     def round_lines(self, peer, mark=0, old=False):
         """The lines the node has written, from line `mark` on, about the rounds with one peer that are over."""
         with self.wrote:
-            return self._round_lines(peer, mark, old)
+            return list(self._gather(mark, self._of_round(peer, old))())
 
     def wait_rounds(self, peer, count, mark=0, bound=NETWORK_BOUND, old=False):
         """The same, once there are `count` of them. `bound` is given by the wait the standard sets
         between two rounds (section 9.1), which the check names."""
+        look = self._gather(mark, self._of_round(peer, old))
         with self.wrote:
-            self.wrote.wait_for(lambda: len(self._round_lines(peer, mark, old)) >= count, bound)
-            lines = self._round_lines(peer, mark, old)
+            self.wrote.wait_for(lambda: len(look()) >= count, bound)
+            lines = list(look())
         if len(lines) < count:
             raise TestFailure(f"{self.name}: {len(lines)} round(s) with {RNS.prettyhexrep(peer)} were over within {bound:.1f} s, "
                               f"{count} were expected: {[line.strip()[-120:] for line in lines]}")
@@ -283,14 +300,10 @@ class Node:
 
     def wait_log(self, text, bound, mark=0):
         """The first line the program writes, from line `mark` on, that holds `text`."""
-        found = []
-
-        def look():
-            found[:] = [line for line in self.lines[mark:] if text in line][:1]
-            return found or self.proc.poll() is not None
+        look = self._gather(mark, lambda line: text in line)
         with self.wrote:
-            self.wrote.wait_for(look, bound)
-            look()
+            self.wrote.wait_for(lambda: look() or self.proc.poll() is not None, bound)
+            found = list(look())
         if not found:
             ended = f"it exited with {self.proc.returncode}" if self.proc.poll() is not None else "it is still running"
             raise TestFailure(f"{self.name} did not write \"{text}\" within {bound:.1f} s ({ended}); see {self.folder}")
@@ -308,11 +321,10 @@ class Node:
     def wait_lines(self, text, count, mark=0, bound=NETWORK_BOUND):
         """The lines the program has written, from line `mark` on, that hold `text`, once there are
         `count` of them; fewer when `bound` has passed first."""
-        def found():
-            return [line for line in self.lines[mark:] if text in line]
+        look = self._gather(mark, lambda line: text in line)
         with self.wrote:
-            self.wrote.wait_for(lambda: len(found()) >= count, bound)
-            return found()
+            self.wrote.wait_for(lambda: len(look()) >= count, bound)
+            return list(look())
 
     def learns_path(self, address, mark=0, bound=NETWORK_BOUND):
         """Wait until the node's Reticulum has taken in a path to `address`, from its line `mark` on.
@@ -608,6 +620,29 @@ class Session:
     def ask(self, path, data=None, bulk=False):
         return self.send(path, data).wait(bulk)
 
+    def hand(self, data, bulk=False, bound=NETWORK_BOUND):
+        """Send `data` as one Reticulum Resource on this link, with no request, as a node hands
+        items to a peer (section 9.2). Returns what Reticulum tells the sender of it: "complete",
+        "rejected" (the other end did not accept it) or "failed". The sender must be told within
+        `bound` seconds; a Resource that moves a lot of data (`bulk`) must keep moving instead."""
+        done, told = threading.Event(), []
+
+        def concluded(resource):
+            # The statuses other than COMPLETE: RNS does not document them.
+            told.append("complete" if resource.status == RNS.Resource.COMPLETE
+                        else "rejected" if resource.status == RNS.Resource.REJECTED else "failed")
+            done.set()
+        sent = time.time()
+        RNS.Resource(data, self.link, callback=concluded)
+        if bulk:
+            while not done.wait(1.0):
+                if self.link.no_data_for() > NETWORK_BOUND:
+                    raise TestFailure(f"{self.device.name}: a Resource of {len(data)} bytes stood still for more than 5 s")
+        elif not done.wait(bound):
+            raise TestFailure(f"{self.device.name}: the sender of a Resource of {len(data)} bytes was told nothing within {bound:g} s")
+        self.handing = time.time() - sent       # how long it took until the sender was told
+        return told[0]
+
     def pull(self, channel=None, bulk=False):
         """One page of a channel's posts, or with no channel of the Distro messages (section 5.4):
         (the answer, whether it arrived as a Resource)."""
@@ -768,14 +803,14 @@ def transient_id(message):
 # ---- a scripted node (sections 9 and 11) -----------------------------------------
 
 def record(hash, stamp, item):
-    """One item as the data of /node/items lays it out (section 9.2):
+    """One item as a hand-over lays it out (section 9.2):
     hash (16) | stamp length (1 byte) | stamp | item length (4 bytes, big-endian) | item"""
     stamp = stamp or b""
     return hash + bytes([len(stamp)]) + stamp + len(item).to_bytes(4, "big") + item
 
 
 def records(data):
-    """The items in the data of a /node/items, each as [hash, stamp or None, item]. It must hold whole items and nothing else."""
+    """The items in a hand-over, each as [hash, stamp or None, item]. It must hold whole items and nothing else."""
     found, at = [], 0
     while at < len(data):
         hash, size = data[at:at + 16], data[at + 16]
@@ -785,13 +820,13 @@ def records(data):
         found.append([hash, stamp or None, data[at + 4:at + 4 + length]])
         at += 4 + length
         if at > len(data) or len(hash) != 16 or len(stamp) != size:
-            raise TestFailure(f"the data of a /node/items, {len(data)} bytes, ends in the middle of an item")
+            raise TestFailure(f"a hand-over of {len(data)} bytes ends in the middle of an item")
     return found
 
 
 def entry(hash, stamp, item, distro):
     """The entry /node/offer has for an item (section 9.2): [hash, id, value, distro]. `item` is as
-    /node/items lays it out: a post, or a Distro message without its stamp, a Distro Sync message
+    a hand-over lays it out: a post, or a Distro message without its stamp, a Distro Sync message
     with its mark in front."""
     if distro:
         return [hash, RNS.Identity.full_hash(item)[:16], pn_stamp_value(item, stamp) if stamp else 0, True]
@@ -821,17 +856,24 @@ def is_integers(value, length=None):
             and (length is None or len(value) == length))
 
 
+HAND_OVER = "a hand-over"                # what a scripted node's list of requests calls a Resource it was handed whole
+LOST = "a hand-over that did not arrive"
+
+
 class ScriptedNode:
     """As much of a node as node peer sync sees of one, in the rig's own Reticulum (section 9).
 
-    It hosts a link address and answers the node's /node/offer and
-    /node/items there with what the script has put into `wants` and `takes`:
-    a value, a function of the request's data, or None to leave the request
-    unanswered. As it comes it wants everything it is offered and takes
-    whatever it is handed: [true, [every id of the offer]] and [true].
-    Everything asked of it is kept in `asked`, with the link address of the
-    identity the caller showed. `link` opens a link to the node under test,
-    as a peer's; on it the script offers and hands over in its turn (`give`).
+    It hosts a link address and answers the node's /node/offer there with
+    what the script has put into `wants`: a value, a function of the
+    request's data, or None to leave the request unanswered. As it comes it
+    wants everything it is offered: [true, [every id of the offer]]. What it
+    does with the Resource the node then hands it is in `takes`: True, it
+    accepts it; False, it does not (Reticulum rejects it); None, it says
+    nothing to it. Everything asked of it is kept in `asked`, with the link
+    address of the identity the caller showed, and so is every hand-over, in
+    the place where it began to arrive. `link` opens a link to the node under
+    test, as a peer's; on it the script offers and hands over in its turn
+    (`give`).
 
     With `old` it stands in for an old-version node (section 11): it hosts
     `rfed.node`, answers /rfed/offer and /rfed/get with what the script has
@@ -855,33 +897,67 @@ class ScriptedNode:
         self.destination.set_default_app_data(umsgpack.packb([name.encode("utf-8"), None, 2 if old else 3] + ([] if old else [True])))
         self.announced = 0                  # the second, in whole seconds, in which it last announced itself
         self.wants = self.all_of            # what it answers /node/offer with
-        self.takes = [True]                 # what it answers /node/items with
+        self.takes = True                   # what it does with a hand-over: accepts it, rejects it (False), says nothing (None)
         self.offer = []                     # an old-version node: what it answers /rfed/offer with
         self.items = []                     # an old-version node: what it answers /rfed/get with
-        self.asked = []                     # [when, path, data, the caller's link address or None] of every request
+        self.asked = []                     # [when, path, data, the caller's link address or None] of every request, and of every hand-over
+        self.arriving = {}                  # link -> the entry of the hand-over that is arriving on it
+        self.begun = []                     # when each piece of a Resource it accepted began to arrive
         self.arrived = threading.Condition()
         self.links = []                     # every link opened to it
         self.on_request = None              # called with (path, link) when a request arrives, before it is answered
+        self.on_hand_over = None            # called with (link) when a hand-over it accepted begins to arrive
         self.destination.set_link_established_callback(self._opened)
-        for path in ("/rfed/offer", "/rfed/get") if old else ("/node/offer", "/node/items"):
+        for path in ("/rfed/offer", "/rfed/get") if old else ("/node/offer",):
             self.destination.register_request_handler(path, self._asked, allow=RNS.Destination.ALLOW_ALL)
 
     def _opened(self, link):
+        link.set_resource_callback(lambda advertisement: self.takes is True)
+        link.set_resource_started_callback(lambda resource: self._begun(link))
+        link.set_resource_concluded_callback(lambda resource: self._handed(link, resource))
         with self.arrived:
             self.links.append(link)
             self.arrived.notify_all()
 
     def _asked(self, path, data, request_id, link_id, remote_identity, requested_at):
         caller = RNS.Destination.hash(remote_identity, "rfed", "link") if remote_identity is not None else None
+        link = next(link for link in self.links if link.link_id == link_id)
         with self.arrived:
             self.asked.append([time.time(), path, data, caller])
             self.arrived.notify_all()
         # As the script has it when the request arrives.
-        answer = {"/node/offer": self.wants, "/node/items": self.takes, "/rfed/offer": self.offer, "/rfed/get": self.items}[path]
+        answer = {"/node/offer": self.wants, "/rfed/offer": self.offer, "/rfed/get": self.items}[path]
+        # Reticulum's own setting for a link accepts no Resource and says nothing to its sender;
+        # with the other, it asks `takes` for each piece, and rejects what `takes` does not accept.
+        link.set_resource_strategy(RNS.Link.ACCEPT_NONE if self.takes is None else RNS.Link.ACCEPT_APP)
         if self.on_request is not None:
-            self.on_request(path, next(link for link in self.links if link.link_id == link_id))
+            self.on_request(path, link)
         time.sleep(DISTANCE)
         return answer(data) if callable(answer) else answer
+
+    def _begun(self, link):
+        """A Resource it accepted begins to arrive. Reticulum says so once for each piece of one
+        that comes in pieces: the first of them gives the hand-over its place among the requests."""
+        with self.arrived:
+            self.begun.append(time.time())
+            first = link not in self.arriving
+            if first:
+                identity = link.get_remote_identity()
+                caller = RNS.Destination.hash(identity, "rfed", "link") if identity is not None else None
+                self.arriving[link] = [time.time(), LOST, None, caller]
+                self.asked.append(self.arriving[link])
+        if first and self.on_hand_over is not None:
+            self.on_hand_over(link)
+
+    def _handed(self, link, resource):
+        """Reticulum has concluded the Resource: it hands over the whole of it as an open file, or
+        reports that it did not arrive."""
+        data = resource.data.read() if resource.status == RNS.Resource.COMPLETE else None
+        with self.arrived:
+            entry = self.arriving.pop(link)
+            if data is not None:
+                entry[1:3] = HAND_OVER, data
+            self.arrived.notify_all()
 
     def announce(self, version=3, app_data=None, path_response=False):
         """Announce the address. A node of this standard tells version 3 at position 2 (section 2);
@@ -903,22 +979,30 @@ class ScriptedNode:
         # node has not asked for.
         self.destination.announce(app_data=app_data, path_response=path_response)
 
+    def _of(self, path):
+        """The requests of `path` (all of them when it is None) and the hand-overs, as they stand.
+        A hand-over that is still arriving is in its place already, and is left out until it is whole."""
+        return [entry for entry in self.asked if path is None or entry[1] == path]
+
     def requests(self, path=None):
+        """Everything asked of it and handed to it so far. A hand-over that is arriving is waited for."""
         with self.arrived:
-            return [entry for entry in self.asked if path is None or entry[1] == path]
+            self.arrived.wait_for(lambda: not self.arriving, NETWORK_BOUND)
+            return self._of(path)
 
     def wait_asked(self, count, path=None, bound=NETWORK_BOUND):
-        """The requests made of it (of `path`, when one is given), once there are `count` of them."""
+        """The requests made of it and the hand-overs (of `path`, when one is given), once there are
+        `count` of them and none is still arriving."""
         with self.arrived:
-            if not self.arrived.wait_for(lambda: len([e for e in self.asked if path is None or e[1] == path]) >= count, bound):
-                raise TestFailure(f"{self.name}: {len(self.asked)} request(s) arrived ({[e[1] for e in self.asked]}), "
-                                  f"{count} of {path or 'any path'} were expected within {bound:.1f} s")
-            return [entry for entry in self.asked if path is None or entry[1] == path]
+            if not self.arrived.wait_for(lambda: len(self._of(path)) >= count and not self.arriving, bound):
+                raise TestFailure(f"{self.name}: {len(self.asked)} request(s) and hand-over(s) arrived ({[e[1] for e in self.asked]}), "
+                                  f"{count} of {path or 'any kind'} were expected within {bound:.1f} s")
+            return self._of(path)
 
     def quiet(self, count, within=QUIET, path=None):
-        """True when no request beyond the first `count` (of `path`) arrives within `within` seconds."""
+        """True when no request or hand-over beyond the first `count` (of `path`) arrives within `within` seconds."""
         with self.arrived:
-            return not self.arrived.wait_for(lambda: len([e for e in self.asked if path is None or e[1] == path]) > count, within)
+            return not self.arrived.wait_for(lambda: len(self._of(path)) > count, within)
 
     def offered(self, since=0, by=None):
         """Every entry it has been offered, in the order they came, from its request number `since`
@@ -930,7 +1014,7 @@ class ScriptedNode:
     def handed(self, since=0, by=None):
         """Every item it has been handed, as [hash, stamp or None, item], from its request number `since` on."""
         return [item for _, path, data, caller in self.requests()[since:]
-                if path == "/node/items" and by in (None, caller) for item in records(data)]
+                if path == HAND_OVER and by in (None, caller) for item in records(data)]
 
     def link(self, node, identify=True):
         """A link to the node under test, as a peer opens one: identified with this node's identity.
@@ -939,15 +1023,15 @@ class ScriptedNode:
 
     def give(self, session, items, bulk=False):
         """One turn of a round with the node under test, on a link of this node's: offer `items`,
-        each as (hash, stamp or None, item, distro), and hand over the ones the node wants.
-        Returns [the answer to /node/offer, the answer to /node/items or None when nothing was
-        wanted]."""
+        each as (hash, stamp or None, item, distro), and hand over the ones the node wants, as one
+        Resource. Returns [the answer to /node/offer, what Reticulum told the sender of the
+        Resource, or None when nothing was wanted]."""
         entries = [entry(*item) for item in items]
         wanted = session.ask("/node/offer", entries)
         if not (type(wanted) is list and len(wanted) == 2 and wanted[0] is True and wanted[1]):
             return [wanted, None]
         data = b"".join(record(hash, stamp, item) for (hash, stamp, item, _), made in zip(items, entries) if made[1] in wanted[1])
-        return [wanted, session.ask("/node/items", data, bulk)]
+        return [wanted, session.hand(data, bulk)]
 
 
 # ---- a relay that counts what passes between two nodes ---------------------------
@@ -962,7 +1046,20 @@ class Tap:
     Both of its ends are on 127.0.0.1. The rig runs no transport, so between two nodes joined
     through a tap there is no other way: what it counts is all that passes between them, whoever
     sends it: Reticulum, LXMF or the node.
+
+    A check can have the line between the two nodes go dead (`goes_dark`): from then on the tap
+    passes nothing on, in either direction, and says nothing to either node, as a radio link that
+    is lost. Both keep their connection to the tap, and whatever they send is gone. `light` ends it.
+    (The tap does not close the connections for that: stock RNS 1.5.2 takes a TCP interface whose
+    send fails out of use until Reticulum is restarted, and writes errors.)
+
+    A line that dies loses whole packets: no node is handed half of one. So the tap ends what it
+    passes, and begins again, between two packets. For that alone it looks at the bytes: Reticulum
+    begins and ends every packet on a TCP connection with one byte, FLAG, which it writes nowhere
+    inside a packet.
     """
+
+    FLAG = 0x7E
 
     def __init__(self, rig, node, name=None):
         self.name = name or f"{node.name}-counted"
@@ -974,6 +1071,10 @@ class Tap:
         self.lock = threading.Lock()
         self.held = []                  # every socket it holds
         self.stopping = False
+        self.dark = False               # whether the line is dead now
+        self.dark_after = None          # (direction, the count of that direction at which the line goes dead)
+        self.dark_at = None             # when the line last went dead
+        self.went_dark = threading.Event()
         self.server = socket.create_server(("127.0.0.1", self.listens))
         # The wait for a connection ends twice a second to see whether the tap is stopped: a
         # listener that is closed under a thread that waits on it may stay bound.
@@ -1003,16 +1104,54 @@ class Tap:
             threading.Thread(target=self._pass, args=(near, far, 0), daemon=True).start()
             threading.Thread(target=self._pass, args=(far, near, 1), daemon=True).start()
 
+    def _packet_ends(self, data, inside):
+        """Where a packet ends in `data`: the place behind each FLAG that closes one. `inside` says
+        whether the bytes before `data` ended inside a packet."""
+        ends, at = [], data.find(self.FLAG)
+        while at >= 0:
+            if inside:
+                ends.append(at + 1)
+            inside = not inside
+            at = data.find(self.FLAG, at + 1)
+        return ends
+
     def _pass(self, source, sink, direction):
+        passing = True          # whether this direction's bytes go through
+        inside = False          # whether the bytes read so far end inside a packet
         try:
             while True:
                 data = source.recv(65536)
                 if not data:
                     break
                 with self.lock:
-                    self.passed[direction] += len(data)
-                    self.pieces.append([time.time(), direction, len(data)])
-                sink.sendall(data)
+                    limit = self.dark_after
+                    here = (passing and not self.dark and limit is not None and limit[0] == direction
+                            and self.passed[direction] + len(data) >= limit[1])
+                    if here:
+                        self.dark_after, self.dark, self.dark_at = None, True, time.time()
+                        self.went_dark.set()
+                    if passing and not self.dark:
+                        send = data
+                    elif passing:
+                        # The line dies here: behind the last packet that ends in the piece with which
+                        # the count was reached, behind the first that ends in any other piece. A piece
+                        # in which no packet ends passes, and the packet's end comes with the next.
+                        ends = self._packet_ends(data, inside)
+                        cut = (ends[-1] if here else ends[0] if inside else 0) if ends or not (inside or here) else None
+                        send, passing = (data, True) if cut is None else (data[:cut], False)
+                    elif self.dark:
+                        send = b""
+                    else:
+                        # The line is back: from the next packet that begins.
+                        ends = self._packet_ends(data, inside)
+                        cut = 0 if not inside else ends[0] if ends else None
+                        send, passing = (b"", False) if cut is None else (data[cut:], True)
+                    inside ^= data.count(self.FLAG) % 2 == 1
+                    if send:
+                        self.passed[direction] += len(send)
+                        self.pieces.append([time.time(), direction, len(send)])
+                if send:
+                    sink.sendall(send)
         except OSError:
             pass
         self._close(source, sink)
@@ -1046,6 +1185,22 @@ class Tap:
                 break
             time.sleep(0.05)
         return self.count()
+
+    def goes_dark(self, direction, after):
+        """The line goes dead with the piece that brings what has passed in `direction` (0: toward
+        the node that listens) to `after` more bytes: behind the last whole packet of that piece,
+        and in the other direction behind the packet that is passing. Returns an Event that is set
+        at that moment."""
+        with self.lock:
+            self.went_dark = threading.Event()
+            self.dark_after = (direction, self.passed[direction] + after)
+            return self.went_dark
+
+    def light(self):
+        """The line is back, in each direction from the next packet that begins. What the nodes sent
+        meanwhile is lost."""
+        with self.lock:
+            self.dark = False
 
     def stop(self):
         self.stopping = True

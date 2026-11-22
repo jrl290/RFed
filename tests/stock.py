@@ -21,18 +21,27 @@ sends what a node would send. A check that fails there names rfed/wakes.py.
 The part after it tries what node peer sync leans on (section 9): an answer of
 megabytes sent as a Resource, what the asking end is told when such an answer
 fails on a link that stays up, and how a link to a host that no longer answers
-ends. Then the request of megabytes that a hand-over is (/node/items): that
-its data arrives whole, up to the 100 MB one hand-over may carry; and what the
-asking end is told when a request that left as a Resource is answered late,
-or never. That differs between a request Reticulum sends as one Resource and
-one it sends as more than one, and both are tried. A check that fails there
-names rfed/peers.py.
+ends. Then a request whose data needs a Resource, as a large /node/offer does:
+that its data arrives whole, and what the asking end is told when such a
+request is answered late, or never. That differs between a request Reticulum
+sends as one Resource and one it sends as more than one, and both are tried.
+
+The last part tries what a hand-over leans on (section 9.2): a Resource that
+comes with no request, sent from an open file, of 0.1 MB up to the 100 MB one
+hand-over may carry. That it arrives whole and the sender is told so; what the
+accepting end is asked, and how often; what the sender is told when the other
+end does not accept the Resource, says nothing to it, or closes the link in
+the middle of it; that the sender is told before the receiving program has
+looked at the data; and what Reticulum's own compression costs. A check that
+fails in these two parts names rfed/peers.py.
 """
 
 import argparse
+import hashlib
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 
@@ -214,11 +223,72 @@ def far_main(args):
         gone.accepts_links(False)       # a link request for it is left unanswered from now on
         return True
 
+    # ---- a Resource that comes with no request (section 9.2: a hand-over)
+    def resources(link, mode, seconds=0.0, piece=1):
+        """How the far end treats a Resource that comes with no request on that link, from now on:
+
+            accept   it accepts each, and reports what Reticulum then hands it
+            reject   it is asked, and says no
+            ignore   it is not asked: Reticulum's own setting for a link, which says nothing
+            close    it accepts, and closes the link as piece number `piece` of the Resource begins
+            slow     it accepts, and its own callback takes `seconds` before it looks at the data
+        """
+        its = links[bytes.fromhex(link)]
+
+        def advertised(advertisement):
+            # RNS documents four getters for what it hands this callback: the two sizes, the parts, and
+            # whether it is compressed. `get_segments` it has too. `i` (which piece of how many this
+            # advertisement is for) is an attribute RNS does not document.
+            events.emit("resource_advertised", link=its.link_id, accepted=mode != "reject", data_size=advertisement.get_data_size(),
+                        transfer_size=advertisement.get_transfer_size(), parts=advertisement.get_parts(),
+                        compressed=advertisement.is_compressed(), segments=advertisement.get_segments(), piece=advertisement.i)
+            return mode != "reject"
+
+        begun = [0]             # how many pieces have begun. The pieces themselves are not kept: each holds what it carried
+
+        def started(resource):
+            # Reticulum calls this once for each piece, when it has accepted that piece and before it asks for
+            # the piece's first parts. The link is closed inside the call, so that the piece is on its way and
+            # cannot be over first. (Closed between two pieces, with none on its way, Reticulum has no Resource
+            # to give up at this end, and tells the program nothing: seen when this check closed the link from
+            # a thread of its own.)
+            begun[0] += 1
+            if mode == "close" and begun[0] == piece:
+                events.emit("resource_closing", link=its.link_id, progress=resource.get_progress(), piece=begun[0])
+                its.teardown()
+
+        def concluded(resource):
+            called = time.time()
+            complete = resource.status == RNS.Resource.COMPLETE
+            if complete and mode == "slow":
+                events.emit("resource_in_hand", link=its.link_id)
+                time.sleep(seconds)
+            size = digest = None
+            if complete:
+                # What RNS's Filetransfer example reads: `data` is an open file. It is read a megabyte at a time.
+                hasher, size = hashlib.sha256(), 0
+                for chunk in iter(lambda: resource.data.read(1 << 20), b""):
+                    hasher.update(chunk)
+                    size += len(chunk)
+                digest = hasher.digest()
+            # `total_segments`: an attribute RNS does not document. A Resource that did not arrive has no
+            # `data` at all in RNS 1.5.2: reading it there raises AttributeError, which RNS logs as an error
+            # in this callback. So the status is looked at first, as RNS's Filetransfer example does.
+            events.emit("resource_concluded", link=its.link_id, complete=complete, status=resource.status, size=size, digest=digest,
+                        a_file=complete and hasattr(resource.data, "read"), has_data=hasattr(resource, "data"),
+                        segments=resource.total_segments, seconds=time.time() - called, thread=threading.get_ident())
+
+        its.set_resource_strategy(RNS.Link.ACCEPT_NONE if mode == "ignore" else RNS.Link.ACCEPT_APP)
+        its.set_resource_callback(advertised)
+        its.set_resource_started_callback(started)
+        its.set_resource_concluded_callback(concluded)
+        return True
+
     events.emit("ready", destination=destination.hash)
     harness.serve_commands(events, {"push": push, "teardown": teardown, "take_order": take_order,
                                     "open_gate": open_gate, "announce": announce, "path": path,
                                     "ask_path": ask_path, "packet": packet, "seal": seal, "limits": limits,
-                                    "announce_gone": announce_gone, "stop_answering": stop_answering})
+                                    "announce_gone": announce_gone, "stop_answering": stop_answering, "resources": resources})
     os._exit(0)
 
 
@@ -237,12 +307,16 @@ class Near:
             self.destination.register_request_handler(path, generator, allow=RNS.Destination.ALLOW_ALL)
         self.up = threading.Event()
         self.closed = threading.Event()
-        self.link = RNS.Link(self.destination, established_callback=lambda l: self.up.set(),
-                             closed_callback=lambda l: self.closed.set())
+        self.closed_at = None
+        self.link = RNS.Link(self.destination, established_callback=lambda l: self.up.set(), closed_callback=self._closed)
         if not self.up.wait(NETWORK_BOUND):
             raise TestFailure("the link to the far end did not come up within 5 s")
         if identity:
             self.link.identify(identity)
+
+    def _closed(self, link):
+        self.closed_at = time.time()
+        self.closed.set()
 
     def send(self, path, data=None):
         """Send a request; return (done event, result dict)."""
@@ -263,6 +337,34 @@ class Near:
         if not done.wait(bound):
             raise TestFailure(f"no answer to {path} within {bound} s")
         return result
+
+    def hand(self, size, **how):
+        """Send `size` random bytes as one Resource with no request, from an open file, as a node
+        hands items to a peer (rfed/peers.py). Returns (done event, what the sender was told).
+        `how` goes to RNS.Resource: nothing, or auto_compress=False."""
+        RNS = self.RNS
+        source, hasher, left = tempfile.TemporaryFile(), hashlib.sha256(), size
+        while left:
+            chunk = os.urandom(min(left, 1 << 20))
+            source.write(chunk)
+            hasher.update(chunk)
+            left -= len(chunk)
+        source.flush()
+        source.seek(0)
+        done, told = threading.Event(), {"digest": hasher.hexdigest(), "moved": [time.time()], "size": size}
+
+        def concluded(resource):
+            # `total_segments`, and the statuses other than COMPLETE: RNS does not document them.
+            told.update(complete=resource.status == RNS.Resource.COMPLETE, status=resource.status,
+                        rejected=resource.status == RNS.Resource.REJECTED, seconds=time.time() - told["moved"][0],
+                        at=time.time(), segments=resource.total_segments)
+            done.set()
+        RNS.Resource(source, self.link, callback=concluded, progress_callback=lambda resource: told["moved"].append(time.time()), **how)
+        return done, told
+
+    def far_treats(self, far, mode, **more):
+        """Tell the far end how to treat a Resource that comes with no request on this link."""
+        far.request("resources", link=self.link.link_id.hex(), mode=mode, **more)
 
 
 def body(args):
@@ -597,11 +699,12 @@ def body(args):
                      reported and link.status == RNS.Link.CLOSED and link.teardown_reason == RNS.Link.TIMEOUT,
                      f"reported closed after {took:.1f} s; status {link.status}, reason {getattr(link, 'teardown_reason', None)}")
 
-        # ---- 9.2: a request of megabytes
-        # A node hands its items to a peer as the data of the request /node/items (rfed/peers.py): up to 100 MB of it.
+        # ---- 9.2: a request whose data needs a Resource
+        # A node's /node/offer is a request (rfed/peers.py). One of more than a few hundred entries needs a
+        # Resource, and one of more than about 26,000 is over a megabyte.
         near = Near(RNS, far_hash)
         tried = []
-        for size, bound in ((100_000, 30.0), (3_000_000, 60.0), (30_000_000, 300.0), (100_000_000, 900.0)):
+        for size, bound in ((100_000, 30.0), (3_000_000, 60.0)):
             data = os.urandom(size)
             want = RNS.Identity.full_hash(data).hex()
             moved = [time.time()]
@@ -621,12 +724,12 @@ def body(args):
                           "seconds": round(result.get("seconds", 0), 2), "seconds_to_arrive": round(ev["seconds"], 2),
                           "segments": getattr(resource, "total_segments", None), "one_packet": receipt.packet_receipt is not None,
                           "moved": len(moved) - 2, "longest_silence": round(max(b - a for a, b in zip(moved, moved[1:])), 2)})
-        checks.check("9.2", "a request whose data needs a Resource (100 kB), and three larger than Reticulum sends in one piece "
-                            "(3 MB, 30 MB and 100 MB, the most one /node/items may carry): the data of each reaches the "
-                            "answering end whole, in one call of its handler, and the answer comes back. RNS sends such a "
-                            "request as segments of a megabyte, one Resource after another",
+        checks.check("9.2", "a request whose data needs a Resource (100 kB), as an offer of some thousand entries does, and one "
+                            "larger than Reticulum sends in one piece (3 MB): the data of each reaches the answering end whole, in "
+                            "one call of its handler, and the answer comes back. RNS sends the larger one as segments of a "
+                            "megabyte, one Resource after another",
                      all(t["whole"] and t["answer"] == [True, t["size"]] and not t["failed"] and not t["one_packet"] for t in tried)
-                     and [t["segments"] for t in tried] == [1, 3, 29, 96],
+                     and [t["segments"] for t in tried] == [1, 3],
                      "; ".join(f"{t['size'] / 1e6:g} MB{'' if t['whole'] else ' NOT WHOLE'}: {t['segments']} segment(s), there "
                                f"after {t['seconds_to_arrive']:g} s, answered after {t['seconds']:g} s, longest silence "
                                f"{t['longest_silence']:g} s" for t in tried))
@@ -649,8 +752,8 @@ def body(args):
         time.sleep(2.0)
         checks.check("9.1", f"an answer that takes {wait:g} s to make, to a request that left as a Resource: the asking end is told "
                             "that its request failed, at Reticulum's request timeout, and the answer that leaves later reaches "
-                            "no one. So a hand-over that a peer takes longer to check than Reticulum waits is a failed round for "
-                            "the node that handed it over",
+                            "no one. So an offer that a peer takes longer to answer than Reticulum waits is a failed round for "
+                            "the node that made it",
                      told and result.get("failed") is True and result["seconds"] < wait and "answer" not in result
                      and near.link.status == RNS.Link.ACTIVE,
                      f"told {'failed' if result.get('failed') else result.get('answer')!r} after {result.get('seconds', 0):.1f} s; "
@@ -679,9 +782,168 @@ def body(args):
         checks.check("9.1", f"and such a request that is never answered: in the {watched:g} seconds the check waits after it arrived, "
                             "more than three times Reticulum's request timeout, the asking end is told nothing, neither an answer "
                             "nor a failure, and its link stays up. While the link is up, nothing of Reticulum's ends a node's round "
-                            "then (reported as a point)",
+                            "then: that of an offer over a megabyte that is never answered (RFed.md section 9.1)",
                      not told and "failed" not in result and "answer" not in result and near.link.status == RNS.Link.ACTIVE,
                      f"{'told' if told else 'not told'}; request status {status}; link status {near.link.status}")
+        near.link.teardown()
+
+        # ---- 9.2: a hand-over: a Resource that comes with no request
+        # A node hands a peer the items it wants as one Resource on the link, from an open file (rfed/peers.py).
+        MB = 1_000_000
+
+        def handed_over(size, bound, **how):
+            """One Resource of `size` bytes on a link of its own, which the far end accepts: what both ends report."""
+            near = Near(RNS, far_hash)
+            link = near.link.link_id.hex()
+            near.far_treats(far, "accept")
+            done, told = near.hand(size, **how)
+            if not done.wait(bound):
+                raise TestFailure(f"the sender of a Resource of {size} bytes was told nothing within {bound:g} s")
+            got = far.wait_event("resource_concluded", bound, link=link)
+            asked = [far.wait_event("resource_advertised", NETWORK_BOUND, link=link) for _ in range(told["segments"])]
+            once = far.no_event("resource_advertised", 0.5, link=link) and far.no_event("resource_concluded", 0, link=link)
+            moved = told["moved"] + [told["at"]]
+            memory = [harness.own_memory(os.getpid()), harness.own_memory(far.proc.pid)]
+            near.link.teardown()
+            return {"size": size, "told": told, "got": got, "asked": asked, "once": once, "seconds": round(told["seconds"], 2),
+                    "memory": memory,
+                    "longest_silence": round(max(b - a for a, b in zip(moved, moved[1:])), 2),
+                    "whole": told["complete"] and got["complete"] and got["size"] == size and got["digest"] == told["digest"]}
+
+        def spoken(tried):
+            return (f"{tried['size'] / MB:g} MB{'' if tried['whole'] else ' NOT WHOLE'}: {tried['told']['segments']} piece(s), the sender "
+                    f"told after {tried['seconds']:g} s ({tried['size'] / MB / tried['told']['seconds']:.1f} MB/s), longest silence "
+                    f"{tried['longest_silence']:g} s")
+
+        tried = [handed_over(size, bound) for size, bound in ((100_000, 30.0), (3 * MB, 60.0), (30 * MB, 300.0), (100 * MB, 900.0))]
+        checks.check("9.2", "a Resource that comes with no request, sent from an open file: 0.1 MB, and three larger than Reticulum "
+                            "sends in one piece (3 MB, 30 MB and 100 MB, the most one hand-over may carry). Each reaches the other "
+                            "end whole, and the sender is told that it is complete. RNS sends the larger ones in pieces of a "
+                            "megabyte, one Resource after another on the link (3, 29 and 96), and tells the sender once, after "
+                            "the last",
+                     all(t["whole"] for t in tried) and [t["told"]["segments"] for t in tried] == [1, 3, 29, 96],
+                     "; ".join(spoken(t) for t in tried))
+        pieces = [[[a["piece"], a["segments"], a["data_size"], a["transfer_size"]] for a in t["asked"]] for t in tried]
+        checks.check("9.2", "what the accepting end is asked, and what it is handed. Reticulum asks its program once for each piece, "
+                            "in their order (1, 3, 29 and 96 times), and each time tells it the size of the whole Resource "
+                            "(get_data_size) and how many pieces there are. It hands the program the Resource once, after the "
+                            "last piece, as an open file that holds the whole of it",
+                     all(t["once"] and t["got"]["a_file"] and len(t["asked"]) == t["told"]["segments"]
+                         and [a["piece"] for a in t["asked"]] == list(range(1, t["told"]["segments"] + 1))
+                         and all(a["accepted"] and a["data_size"] == t["size"] and a["segments"] == t["told"]["segments"] for a in t["asked"])
+                         for t in tried),
+                     harness.brief([p[:3] + p[-1:] for p in pieces], 1200))
+
+        # ---- 9.2: Reticulum's own compression of a Resource
+        plain = [handed_over(size, bound, auto_compress=False) for size, bound in ((30 * MB, 300.0), (100 * MB, 900.0))]
+        compressed = [[a["compressed"] for a in t["asked"]] for t in tried]
+        checks.check("9.2", "the same 30 MB and 100 MB with Reticulum's compression turned off arrive whole too. What a node hands over "
+                            "is encrypted and does not get smaller: with compression left as it comes, no piece above went "
+                            "compressed. (RNS 1.5.2 tries to compress each piece of a Resource of up to 64 MiB, and none of a "
+                            "larger one)",
+                     all(t["whole"] for t in plain) and not any(any(c) for c in compressed),
+                     "; ".join(spoken(t) for t in plain))
+        checks.note("9.2", "what Reticulum's compression costs a hand-over that cannot shrink",
+                    "; ".join(f"{with_it['size'] / MB:g} MB: {with_it['seconds']:g} s with compression as it comes, {without['seconds']:g} s "
+                              f"with it turned off" for with_it, without in zip(tried[2:], plain)))
+        checks.note("9.2", "what a Resource costs the two programs in memory, with nothing of RFed's in either: each program's own "
+                           "memory in MB as macOS counts it (vmmap), as [now, the most it has been since the program started], "
+                           "read when the sender has been told and the receiver has been handed the Resource. In the order they "
+                           "were sent",
+                    "; ".join(f"{t['size'] / MB:g} MB{'' if how else ' with compression turned off'} at "
+                              f"{t['size'] / MB / t['told']['seconds']:.0f} MB/s: sender {t['memory'][0]}, receiver {t['memory'][1]}"
+                              for how, t in [(True, t) for t in tried] + [(False, t) for t in plain]))
+
+        # ---- 9.2: a Resource the other end does not accept
+        refused = []
+        for size in (100_000, 3 * MB):
+            near = Near(RNS, far_hash)
+            link = near.link.link_id.hex()
+            near.far_treats(far, "reject")
+            done, told = near.hand(size)
+            said = done.wait(NETWORK_BOUND)
+            asked = far.wait_event("resource_advertised", NETWORK_BOUND, link=link)
+            quiet = far.no_event("resource_advertised", 1.0, link=link) and far.no_event("resource_concluded", 0, link=link)
+            refused.append({"size": size, "said": said, "told": told, "asked": asked, "quiet": quiet, "link": near.link.status})
+            near.link.teardown()
+        checks.check("9.2", "a Resource the other end does not accept (its program is asked, and says no): Reticulum tells the sender "
+                            "at once, and the sender's callback is called with the Resource rejected. Tried at 0.1 MB and at 3 MB: "
+                            "of the larger one the first piece is refused, and no further piece is advertised. The link stays up, "
+                            "and the program that refused is handed nothing",
+                     all(r["said"] and not r["told"]["complete"] and r["told"]["rejected"] and r["told"]["seconds"] < 2.0 and r["quiet"]
+                         and r["asked"]["accepted"] is False and r["link"] == RNS.Link.ACTIVE for r in refused),
+                     "; ".join(f"{r['size'] / MB:g} MB: told status {r['told'].get('status')} after {r['told'].get('seconds', 0):.2f} s, "
+                               f"link status {r['link']}" for r in refused))
+
+        # ---- 9.1: a Resource the other end says nothing to
+        unanswered = []
+        for size in (100_000, 3 * MB):
+            near = Near(RNS, far_hash)      # a link the far end has set nothing for: Reticulum's own setting accepts no Resource, and says nothing
+            link = near.link.link_id.hex()
+            done, told = near.hand(size)
+            said = done.wait(60.0)
+            unanswered.append({"size": size, "said": said, "told": told, "link": near.link.status,
+                               "unasked": far.no_event("resource_advertised", 0, link=link)})
+            near.link.teardown()
+        checks.check("9.1", "a Resource the other end says nothing to (Reticulum's own setting for a link, where the program is not "
+                            "asked): Reticulum advertises it again, gives it up by itself, and tells the sender that it failed. "
+                            "Tried at 0.1 MB and at 3 MB. The link stays up. That is what ends a node's round when a peer that "
+                            "asked for items does not take them",
+                     all(u["said"] and not u["told"]["complete"] and not u["told"]["rejected"] and 2.0 < u["told"]["seconds"] < 30.0
+                         and u["unasked"] and u["link"] == RNS.Link.ACTIVE for u in unanswered),
+                     "; ".join(f"{u['size'] / MB:g} MB: told status {u['told'].get('status')} after {u['told'].get('seconds', 0):.1f} s, "
+                               f"link status {u['link']}" for u in unanswered))
+
+        # ---- 9.1: a link that closes in the middle of a Resource
+        near = Near(RNS, far_hash)
+        link = near.link.link_id.hex()
+        near.far_treats(far, "close", piece=10)
+        done, told = near.hand(30 * MB)
+        said = done.wait(120.0)
+        closing = far.wait_event("resource_closing", NETWORK_BOUND, link=link)
+        near.closed.wait(NETWORK_BOUND)
+        got = far.wait_event("resource_concluded", NETWORK_BOUND, link=link)
+        once = far.no_event("resource_concluded", 1.0, link=link)
+        after = told.get("at", 0) - closing["t"]
+        checks.check("9.1", "a link that closes in the middle of a Resource (the other end closes it as the tenth of the 29 pieces "
+                            "of 30 MB begins, with nine arrived): Reticulum tells the sender at once that the Resource failed, and "
+                            "then that the link closed. The receiving program is told once that the Resource did not arrive, and "
+                            "is handed nothing of it, the nine pieces that had arrived neither: the Resource it is given has no "
+                            "data to read",
+                     said and not told["complete"] and not told["rejected"] and after < 2.0 and near.closed_at is not None
+                     and told["at"] <= near.closed_at and not got["complete"] and got["size"] is None and not got["has_data"] and once
+                     and closing["piece"] == 10 and 0.25 < closing["progress"] < 0.4,
+                     f"closed at {closing['progress']:.2f} of the Resource; the sender was told status {told.get('status')} {after:.2f} s "
+                     f"later, and that the link closed {(near.closed_at or 0) - told.get('at', 0):.3f} s after that; the far end's "
+                     f"program was told status {got['status']}")
+
+        # ---- 9.3: the sender is told before the receiving program has looked at the data
+        slow = 15.0
+        near = Near(RNS, far_hash)
+        link = near.link.link_id.hex()
+        near.far_treats(far, "slow", seconds=slow)
+        done, told = near.hand(100_000)
+        said = done.wait(NETWORK_BOUND)
+        far.wait_event("resource_in_hand", NETWORK_BOUND, link=link)
+        echoed = near.ask("/echo", "a request while the callback runs")
+        again, told_again = near.hand(100_000)
+        said_again = again.wait(NETWORK_BOUND)
+        far.wait_event("resource_in_hand", NETWORK_BOUND, link=link)
+        early = far.no_event("resource_concluded", 0, link=link)
+        got = [far.wait_event("resource_concluded", slow + NETWORK_BOUND, link=link) for _ in range(2)]
+        checks.check("9.3", f"the sender is told that a Resource is complete though the receiving program's own callback takes {slow:g} "
+                            "seconds: Reticulum proves the Resource before it calls the program. So a node that hands items over "
+                            "is told so before the peer has checked them, however long the check takes. Reticulum calls that "
+                            "callback on a thread of its own: while it runs, a request on the same link is answered, and a second "
+                            "Resource on it is accepted, proven, and handed to the program on another thread",
+                     said and told["complete"] and told["seconds"] < NETWORK_BOUND and echoed.get("answer") == [True, "a request while the callback runs"]
+                     and echoed["seconds"] < NETWORK_BOUND and said_again and told_again["complete"] and told_again["seconds"] < NETWORK_BOUND
+                     and early and all(g["complete"] and g["seconds"] >= slow for g in got)
+                     and sorted(g["digest"] for g in got) == sorted([told["digest"], told_again["digest"]])
+                     and got[0]["thread"] != got[1]["thread"],
+                     f"the sender was told after {told.get('seconds', 0):.2f} s and {told_again.get('seconds', 0):.2f} s; the request "
+                     f"was answered after {echoed.get('seconds', 0):.2f} s; the far end's callbacks took "
+                     f"{', '.join(f'{g['seconds']:.1f}' for g in got)} s")
         near.link.teardown()
     return run_body
 

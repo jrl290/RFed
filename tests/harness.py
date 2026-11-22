@@ -271,6 +271,21 @@ def same(got, want):
     return got == want
 
 
+def own_memory(pid):
+    """What macOS counts as the memory of a process itself, in MB, as `vmmap --summary` tells it:
+    [now, the most it has been since the process started]. [None, None] where that cannot be read."""
+    try:
+        told = subprocess.run(["vmmap", "--summary", str(pid)], capture_output=True, text=True).stdout
+    except OSError:
+        return [None, None]
+    found = {}
+    for line in told.splitlines():
+        if line.startswith("Physical footprint"):
+            value = line.split(":")[1].strip()
+            found["peak" in line] = round(float(value[:-1]) * {"K": 1 / 1024, "M": 1.0, "G": 1024.0}[value[-1]])
+    return [found.get(False), found.get(True)]
+
+
 def brief(value, most=400):
     """A value for a check's detail, with long byte strings cut short."""
     if isinstance(value, (bytes, bytearray)) and len(value) > 24:
