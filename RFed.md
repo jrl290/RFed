@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace), but for the sync of section 9, which is to be rebuilt as James decided on 2026-11-20 (Appendix B, item 17). Of sections 6 and 7 it is the node's side: no push bridge and no app is built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace), but for one part of section 9.2: the node still hands items to a peer in a request that is answered, where the standard now has a Resource with no answer asked (Appendix B, the last block). Of sections 6 and 7 it is the node's side: no push bridge and no app is built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -22,7 +22,7 @@ changed.
 | RFed addresses of a node | 16, beside LXMF's | 1, beside LXMF's |
 | RFed addresses of a device | 2 | 1 |
 | Addresses of a push bridge | 4 (Apple), 3 (Google) | 1 |
-| Requests to a node | 21 on the link, 16 more on the old addresses | 17 |
+| Requests to a node | 21 on the link, 16 more on the old addresses | 16 |
 | Pushes from a node to a connected device | 4 names | 2 |
 | Other ways a node hands a device an item | 3 | none |
 | Ways to say who you are | 2 | 1 |
@@ -239,9 +239,10 @@ From the node to a device, on the device's link (§3.4):
 | `/channel/delivery` | `[bin(16) channel, bin post]` | `[true]` |
 | `/lxmf/delivery` | `bin`: one LXMF message, for the Device Address or for a Distro the device is registered under | `[true]` |
 
-From one node to another: `/node/offer` and `/node/items`. They need no
-hello. The calling node identifies, and is answered only when it is one of
-the answering node's peers; §9.2 has the rule and their forms.
+From one node to another: `/node/offer`. It needs no hello. The calling
+node identifies, and is answered only when it is one of the answering
+node's peers; §9.2 has the rule and the form. What the peer wants of an
+offer is then handed to it as a Resource, with no request (§9.2).
 
 ### 3.4 Live delivery and its proof
 
@@ -955,7 +956,9 @@ still to offer it.
 A listed address is the `rfed.link` address of a node of this standard, or
 the `rfed.node` address of an old-version node (§11). The node tells which
 by the identity Reticulum knows for the address. Until it knows one it
-asks the network for the path and does nothing else with the address.
+asks the network for the path and opens no link to the address. What it
+stores meanwhile it keeps as still to offer that address, and it drops
+that again if the address proves an old-version node's.
 
 For each peer a node keeps the ids of the items it has still to offer that
 peer, as LXMF keeps a peer's unhandled messages:
@@ -973,12 +976,19 @@ peer, as LXMF keeps a peer's unhandled messages:
         what was still to offer it is forgotten with it
 
 So a new peer is offered what the node stores from then on, and nothing
-from before. And what a peer has been offered once, it is not offered
-again (§9.2). A node therefore gets a channel's posts, and a Distro's
-messages, from the time one of its own devices subscribes or registers:
-what it turned down before does not come again. Today's node fetches what
-its peers hold, up to 30 days back, when the first of its devices
-subscribes.
+from before. And what a peer has turned down, or has been handed, it is
+not offered again (§9.2). A node therefore gets a channel's posts, and a
+Distro's messages, from the time one of its own devices subscribes or
+registers: what it turned down before does not come again. Today's node
+fetches what its peers hold, up to 30 days back, when the first of its
+devices subscribes.
+
+These rules cross an item off for a peer only once that peer has offered
+or handed it while the node holds it. So an item is now and then offered
+to a peer that has it: when two nodes that both hold it offer it to each
+other in the same moment, and when a node has asked two peers for it and
+stores the first copy before the second has come. The peer does not ask
+for it, and the offer costs one entry. LXMF's notes have both cases.
 
 While something is still to offer a peer, the node runs a round with it:
 
@@ -988,8 +998,11 @@ While something is still to offer a peer, the node runs a round with it:
         /node/offer    what is to offer, the oldest first
                        the peer answers with the ids it wants
                        what it does not want is crossed off
-        /node/items    the wanted items, when it wants any
-                       they are crossed off when the peer has answered
+        a hand-over    the wanted items, when it wants any, as one
+                       Reticulum Resource on the link, with no answer
+                       asked, as LXMF hands its messages to a peer
+                       they are crossed off when Reticulum reports the
+                       Resource complete
     close the link
 
 What the node stores while a round runs goes with that round's next
@@ -1000,30 +1013,35 @@ at its start begins its rounds at its start all the same, and is refused
 by the peers that do not list it until they hear it.
 
 A round fails when the link does not come up, when it closes before the
-round is done, and when a request fails or is refused. What was not
-crossed off is still to offer. After a failed round the node waits before
-its next round with that peer: 10 seconds, and twice as long after each
-further round that fails, up to an hour. A round that works ends the
-doubling. Any announce of the peer, also one that answers a path request,
-ends a wait that is longer than 10 seconds, and the doubling begins again
-from 10 seconds. So a node with no path to a peer asks the network for
-it, counts that round as failed, and is back with the peer when the
-answer comes, or at the end of a wait of 10 seconds. Reticulum does not
-answer every one of many path requests that reach it in the same moment:
-a node that asks for more than about ten at once is back with the rest of
-those peers a round later.
+round is done, when an offer fails or is refused, and when a hand-over
+does not complete. What was not crossed off is still to offer. After a
+failed round the node waits before its next round with that peer: 20
+seconds, and twice as long after each further round that fails, up to an
+hour. A round that works ends the doubling. Any announce of the peer,
+also one that answers a path request, ends the wait, and the doubling
+begins again from 20 seconds. So a node with no path to a peer asks the
+network for it, counts that round as failed, and is back with the peer
+when the answer comes, or at the end of a wait of 20 seconds. Reticulum
+does not answer every one of many path requests that reach it in the same
+moment: a node that asks for more than about ten at once is back with the
+rest of those peers a round later.
 
 No timer of the node's own ends a round. Reticulum does: a link that
-closes, a request that fails, or one that is not answered within
-Reticulum's own time. Reticulum tells an asking node nothing when an
-answer breaks off on a link that stays up. So a node whose answer to
-either request does not arrive closes the link, and that ends the asking
-node's round.
+closes, an offer that fails or is not answered within Reticulum's own
+time, and a Resource that Reticulum reports as not complete. Reticulum
+tells an asking node nothing when an answer too large for one packet
+breaks off on a link that stays up. The answering node is told, and it
+closes the link, which ends the asking node's round. When an answer of
+one packet is lost on the way, Reticulum's own time for the offer ends
+the round. Reticulum has no such time for an offer it sends in more than
+one piece, which an offer of more than about 26,000 entries is: when no
+answer to such an offer ever comes, the round stays open for as long as
+the link is up (Appendix B).
 
-### 9.2 The two requests
+### 9.2 The offer and the hand-over
 
 A node offers and hands its items only to its peers, as an LXMF
-propagation node does, and it answers the two requests only to a peer. The
+propagation node does, and it answers an offer only to a peer. The
 answering node takes the caller from the link's identity (§3.1) and works
 out the link address that identity gives (`rfed.link`, §2):
 
@@ -1072,44 +1090,59 @@ be a channel at one node and a Distro Address at another (§5). Without it
 a node would ask for items it cannot check, and would hold off (§9.3) a
 peer that passed them on in good faith.
 
-The offering node crosses off every entry the peer did not want: a peer
-is offered an item once. An id in the answer that the offer did not hold
-is passed over. The answering node crosses off, from what it has still to
-offer the caller, every item of the offer that it holds.
+The offering node crosses off every entry the peer did not want, and does
+not offer those again. An id in the answer that the offer did not hold is
+passed over, and one named twice counts once. An answer of another form
+ends the round as failed. The answering node crosses off, from what it
+has still to offer the caller, every item of the offer that it holds.
 
-`/node/items`. Data: one `bin` that holds the wanted items one after
-another, each as
+The hand-over. The offering node sends the wanted items as one Reticulum
+Resource on the same link, as LXMF hands its messages to a peer. No
+request carries it and no answer is asked: Reticulum tells the offering
+node whether the Resource arrived whole. Its data is the items one after
+another, with no msgpack around them, in the order the peer asked for
+them, each as
 
     hash (16) | stamp length (1 byte) | stamp | item length (4 bytes, big-endian) | item
 
 `item` is the post, or the Distro message without its stamp; a Distro
 Sync message has its mark in front (§5.5). `stamp` is the item's stamp (32
-bytes), or nothing (length 0) for an item that has none. Answer: `[true]`
-when every item passed the answering node's check (§9.3), and
-`[false, "invalid"]` when one did not. On either answer the offering node
-crosses off what it sent: a peer is handed an item once. Any other
-refusal leaves it still to offer.
+bytes), or nothing (length 0) for an item that has none. When Reticulum
+reports the Resource complete, the offering node crosses off what it
+sent: a peer is handed an item once, whatever its check then makes of it
+(§9.3). A Resource that does not complete, or that the peer does not
+accept, leaves what it held still to offer, and the round has failed
+(§9.1).
 
-A node hands over up to its limits (§10): 100 MB in one `/node/items`,
-and 1000 MB an hour to all nodes together. The limits count each item as
-the data lays it out, a megabyte being 1,000,000 bytes as LXMF counts its
+A node accepts such a Resource only on a link where it has asked for
+items: from a peer whose offer on that link it has answered with ids, and
+that it does not hold off (§9.3). It accepts no other Resource that comes
+without a request.
+
+A node hands over up to its limits (§10): 100 MB in one hand-over, and
+1000 MB an hour to all nodes together. The limits count each item as the
+data lays it out, a megabyte being 1,000,000 bytes as LXMF counts its
 own, and they count it when the data is made, whether or not it arrives.
 The hour is one for every node, the callers at `rfed.node` among them
 (§11). The first begins when the node starts, and each next one with the
 first hand-over 3600 seconds or more after the last began. An offer holds
 no more than the limits would let the node hand over if the peer wanted
 all of it: an item that does not fit is passed over for this offer, and
-the ones after it are still looked at. An item larger than one
-`/node/items` may carry is crossed off: it would never go. While the
-limits allow none of what is still to offer a peer, the node runs no
-round with it. What the hour did not allow goes once that hour is over.
+the ones after it are still looked at. An item larger than one hand-over
+may carry, or than a whole hour allows, is crossed off: it would never
+go. While the limits allow none of what is still to offer a peer, the
+node runs no round with it. What the hour did not allow goes once that
+hour is over. So does what a peer asked for and the hour no longer allows
+when the hand-over is made, another node having drawn on it meanwhile: it
+is left out of the hand-over, stays to offer, and is offered a second
+time.
 
 ### 9.3 Taking items in
 
-A node takes nothing on a peer's word. For each item handed to it, it
-makes the id itself and checks the stamp, as LXMF checks the stamp of
-every message a peer hands over. The entry it asked for the item by says
-what the item is:
+A node takes nothing on a peer's word. When Reticulum has given it a
+hand-over whole, it makes the id of each item itself and checks the
+stamp, as LXMF checks the stamp of every message a peer hands over. The
+entry it asked for the item by says what the item is:
 
     a post (distro false):
         id = first 16 bytes of SHA-256(hash | item)
@@ -1135,21 +1168,30 @@ says, or as §5.5 says when it carries the mark), never both. Two kinds of
 item pass and are still left out, with no fault of the peer's: one whose
 hash has become a Distro Address registered at the node, or has stopped
 being one, since the node asked for it (§5), and one larger than the
-node's whole storage (§10).
+node's whole storage (§10). The peer has handed them over, and does not
+offer them again.
 
 An item that does not pass is not stored. The others handed over with it
-are kept. The node then holds the peer off, as LXMF holds off a peer
-whose messages fail their stamps: for 180 seconds it refuses both of that
-peer's requests with `throttled`. A restart ends the hold, as at an LXMF
-node.
+are kept. The node then closes the link and holds the peer off, as LXMF
+does with a peer whose messages fail their stamps: for 180 seconds it
+refuses that peer's offers with `throttled` and accepts no Resource from
+it. A restart ends the hold, as at an LXMF node. The hold stops nothing
+else: the node's own rounds toward that peer go on. The peer meets the
+hold as a refused offer, and so as a failed round (§9.1).
 
 A stamp is 32 bytes or there is none: one of another length does not
 pass. An item that passes and whose id the node has come to remember
 meanwhile (§10) is not stored or fanned out a second time. Where the data
 ends in the middle of an item, the whole items before it are taken in,
-and the request is answered as one with an item that did not pass. An
+and the hand-over counts as one with an item that did not pass. An
 item's time at a node is when that node took it in: its 30 days, and a
 hello's `since` (§7.2), count from then.
+
+Reticulum tells the offering node that a Resource arrived before the
+node that got it has looked inside. So an error of that node's own, while
+it takes a hand-over in, costs it the items it had not stored yet: the
+peer has crossed them off. It is the same at an LXMF node. Such an item
+can still come from another peer.
 
 A node asks its own cost of every post that reaches it this way, whoever
 posted it and whatever the poster was asked. A post stamped for a node
@@ -1321,8 +1363,9 @@ node also does the following, and nothing else of the old protocol:
    before its bytes are written as integers (below), which makes the
    answer up to twice as large on the link. An item that does not fit is
    left out, and the ones after it are still looked at; it comes in a
-   later round, unless it is larger than one answer may carry. Where an
-   answer of the node's does not arrive, the node closes the link (§9.1).
+   later round, unless it is larger than one answer may carry. Where
+   Reticulum reports that an answer of the node's did not arrive, the
+   node closes the link (§9.1).
 3. It runs rounds with the old-version nodes whose `rfed.node` address
    its settings list, and with no other old-version node. One round:
 
@@ -1434,7 +1477,7 @@ old-version node is gone, this section and `rfed.node` go with it.
 | `/distro/pull` | changed | Answers `[true, [message, ...], more]`; was pairs with the Distro Address |
 | `/distro/list` | gone | No app calls it |
 | (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19: the message with a mark in front, and LXMF's stamp over both (§5.5) |
-| `/node/offer`, `/node/get` | changed | Now `/node/offer` and `/node/items`, decided 11-20: a node offers a peer what is new to that peer and hands over what the peer wants, where today a node asks its peer for the list of everything it holds and fetches from it (§9). Answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin`; today they are arrays of integers, a form kept only toward old-version nodes (§11). An offer tells of each item what its stamp is worth and whether it is a post or a Distro message. Each item comes with its stamp, and without its id, which the node that takes it makes itself; today an item comes with its id and no stamp (§9.2) |
+| `/node/offer`, `/node/get` | changed | Now `/node/offer` and a hand-over that needs no request, decided 11-20: a node offers a peer what is new to that peer and hands over what the peer wants as a Resource, as LXMF does, where today a node asks its peer for the list of everything it holds and fetches from it (§9). An offer is answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin`; today they are arrays of integers, a form kept only toward old-version nodes (§11). An offer tells of each item what its stamp is worth and whether it is a post or a Distro message. Each item comes with its stamp, and without its id, which the node that takes it makes itself; today an item comes with its id and no stamp (§9.2) |
 | An item a node has dropped, still offered by another node | changed | Not taken again: a node remembers an item's id for 180 days, as LXMF does (§10). Today's node takes it as new and hands it to its devices again |
 | A channel's posts from before the first device of a node subscribed | changed | Not fetched from a peer of this standard: a node gets what arrives from the time one of its devices subscribes, as every later subscriber at it does (§9.1). Today's node fetches what its peers hold of the channel, up to 30 days back, and hands it to that device. It still does so from a listed old-version node (§11) |
 | `/node/backup/push` | gone | The app arranges the backup |
@@ -1694,7 +1737,9 @@ otherwise.
   offered, offers only that, and opens no link when there is nothing.
   Taken from LXMF with it: a new peer is offered nothing from before;
   what a peer did not want is not offered to it again; a peer that hands
-  over an item that does not pass is held off for 180 seconds. Kept from
+  over an item that does not pass is held off for 180 seconds; and items
+  are handed over as a Resource with no answer asked, which was first
+  written as a request with an answer (the last block). Kept from
   RFed's own sync: who the peers are, the two limits (now on what a node
   hands over), the waits after a round that failed, and that a node asks
   only for what its own devices have, where an LXMF node takes
@@ -1706,8 +1751,8 @@ otherwise.
     A hash can be a channel at one node and a Distro Address at another,
     so without that anyone could hand one node a post that the next node
     asks for and cannot check, and get the first held off for it (§9.2);
-  - a node that is offered an item it holds does not offer it back
-    (§9.1);
+  - a node that is offered an item it holds does not offer it back, but
+    where two offers cross (§9.1);
   - toward a listed old-version node everything stays as it was built:
     a round every 10 seconds, the whole list, and a channel's last 30
     days fetched for a node's first subscriber (§11).
@@ -1980,8 +2025,9 @@ old-version nodes (§11). From that build:
   one computer.
 - The node has since taken three changes of that day: no stamp asked
   until the operator sets a cost (item 15), the remembered ids, and
-  nothing sent with `/rfed/offer`. It is still to take the sync of item
-  17, which replaces what was built of §9 between nodes of this standard.
+  nothing sent with `/rfed/offer`. It has since taken the sync of item 17
+  as well, which replaced what was built of §9 between nodes of this
+  standard (the last block).
 
 With those three changes in the node, sections 4.2, 5.3, 5.5, 8, 10 and
 11 were read against it place by place, on 2026-11-20 (the list is the
@@ -2015,3 +2061,71 @@ and §8. From that reading:
 - Left as it is: nothing bounds the ids a node remembers but what arrives
   in 180 days. At the Python node an id takes about 67 bytes: 12 MB for a
   node that takes 1,000 items a day.
+
+The sync of item 17 was built on 2026-11-20 as §9 then had it: an offer,
+and then the wanted items in a second request, `/node/items`, which the
+peer answered once it had checked them. Sections 9 to 11 were read
+against that build place by place (the list is the end of section 6 of
+the node's `REPORT.md`), and the writer ran its checks again on
+2026-11-22. From it:
+
+- The hand-over is now a Resource with no answer asked, as LXMF hands its
+  messages over (§9.1 to §9.3). The request with an answer was the
+  writer's and not LXMF's, and the build showed three things about it:
+  - a hand-over under about 1 MB that the peer needed more than about 11
+    seconds to check was a failed round, though all of it was taken in.
+    Reticulum gives such a request up after that time. About 1,600 Distro
+    messages were enough on the build's computer, and fewer would be on a
+    slower one;
+  - an answer of one packet that was back within about a millisecond was
+    dropped by stock Reticulum at the asking end, once in 24 runs between
+    nodes on one computer;
+  - a hand-over over about 1 MB that was never answered left the round
+    open for as long as the link was up, with a peer made to say nothing.
+    Stock Reticulum reports nothing for a request it sends in more than
+    one piece.
+
+  With a Resource the offering node waits for no answer, and Reticulum
+  reports by itself whether the transfer arrived. Items 10 and 17 decide
+  it: what is open between nodes is done as LXMF does it. Two things go
+  with the answer. The offering node is no longer told that an item did
+  not pass, which changed nothing in what it crosses off; it meets the
+  hold at its next offer, as at an LXMF node. And an error of the
+  answering node's own no longer leaves the items to offer (§9.3). The
+  node is still to take this change.
+- Where the standard was silent, or said otherwise, the build's reading
+  is now the standard's: the first wait after a failed round is 20
+  seconds and not 10 (the 10 seconds are those between two rounds with an
+  old-version node, and the first failure doubles them), so a peer's
+  announce ends every wait between nodes of this standard (§9.1); a
+  listed address whose kind is not known yet is kept as a peer, with no
+  link opened to it (§9.1); an item larger than either limit is crossed
+  off, and what the hour no longer allows when a hand-over is made is
+  offered a second time (§9.2); an answer of another form fails the round
+  (§9.2); the hold stops the peer's offers and its Resources, and nothing
+  else (§9.3); an answering node learns that its answer did not arrive
+  only where the answer was too large for one packet (§9.1, §11).
+- Left as it is: an item is now and then offered to a peer that has it,
+  where two offers cross (§9.1). It was seen between three nodes that
+  list each other, costs one entry of 39 bytes, and is the same between
+  LXMF nodes. So that a node does not offer back what it was offered, as
+  the reading of item 17 has it, holds where offers do not cross.
+- Left as it is: a node that is held off is back after about 300 seconds,
+  not 180. Its offers are refused, each is a failed round, and its waits
+  are 20, 40, 80 and 160 seconds. LXMF's offering side waits the 180
+  seconds once.
+- Left as it is: an offer of more than about 26,000 entries, which is
+  over 1 MB, leaves the round open while the link is up when no answer to
+  it ever comes (§9.1). It takes a peer at fault, or an answer of one
+  packet lost on a link that stays up, and was not seen between two
+  nodes.
+- Left as it is: an offer that fits one packet, answered within about a
+  millisecond, can lose its answer at the asking end in stock Reticulum.
+  The round then fails after about 12 seconds and the next begins 20
+  seconds later. Nothing is lost. It takes two nodes on one computer or
+  one local network.
+- Not tried: anything but TCP on one computer, so no slow link and no
+  loss; the turn of the hour, but with the hour made 15 seconds long; how
+  much memory a node takes at a hand-over of 100 MB, 34 MB being the
+  largest made between two nodes; with the old-version node itself,
+  anything but posts.
