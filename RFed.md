@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace), but for one part of section 9.2: the node still hands items to a peer in a request that is answered, where the standard now has a Resource with no answer asked (Appendix B, the last block). Of sections 6 and 7 it is the node's side: no push bridge and no app is built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 it is the node's side: no push bridge and no app is built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -1116,8 +1116,13 @@ accept, leaves what it held still to offer, and the round has failed
 
 A node accepts such a Resource only on a link where it has asked for
 items: from a peer whose offer on that link it has answered with ids, and
-that it does not hold off (§9.3). It accepts no other Resource that comes
-without a request.
+that it does not hold off (§9.3). Reticulum sends a Resource of more than
+about a megabyte in pieces and asks the node at each piece, so the rule
+is asked again at each. Having asked on a link, the node accepts every
+Resource that peer sends there while the link is up, and what it did not
+ask for there does not pass (§9.3). At an RFed address it accepts no
+other Resource that comes without a request. At `lxmf.propagation` LXMF's
+own rule holds (§8).
 
 A node hands over up to its limits (§10): 100 MB in one hand-over, and
 1000 MB an hour to all nodes together. The limits count each item as the
@@ -1172,12 +1177,13 @@ node's whole storage (§10). The peer has handed them over, and does not
 offer them again.
 
 An item that does not pass is not stored. The others handed over with it
-are kept. The node then closes the link and holds the peer off, as LXMF
-does with a peer whose messages fail their stamps: for 180 seconds it
-refuses that peer's offers with `throttled` and accepts no Resource from
-it. A restart ends the hold, as at an LXMF node. The hold stops nothing
-else: the node's own rounds toward that peer go on. The peer meets the
-hold as a refused offer, and so as a failed round (§9.1).
+are kept. When it has gone through the whole hand-over, the node closes
+the link and holds the peer off, as LXMF does with a peer whose messages
+fail their stamps: for 180 seconds it refuses that peer's offers with
+`throttled` and accepts no Resource from it, on any link. A restart ends
+the hold, as at an LXMF node. The hold stops nothing else: the node's own
+rounds toward that peer go on. The peer meets the hold as a refused
+offer, and so as a failed round (§9.1).
 
 A stamp is 32 bytes or there is none: one of another length does not
 pass. An item that passes and whose id the node has come to remember
@@ -1739,7 +1745,7 @@ otherwise.
   what a peer did not want is not offered to it again; a peer that hands
   over an item that does not pass is held off for 180 seconds; and items
   are handed over as a Resource with no answer asked, which was first
-  written as a request with an answer (the last block). Kept from
+  written as a request with an answer (the end of this appendix). Kept from
   RFed's own sync: who the peers are, the two limits (now on what a node
   hands over), the waits after a round that failed, and that a node asks
   only for what its own devices have, where an LXMF node takes
@@ -2027,7 +2033,7 @@ old-version nodes (§11). From that build:
   until the operator sets a cost (item 15), the remembered ids, and
   nothing sent with `/rfed/offer`. It has since taken the sync of item 17
   as well, which replaced what was built of §9 between nodes of this
-  standard (the last block).
+  standard (the end of this appendix).
 
 With those three changes in the node, sections 4.2, 5.3, 5.5, 8, 10 and
 11 were read against it place by place, on 2026-11-20 (the list is the
@@ -2092,7 +2098,7 @@ the node's `REPORT.md`), and the writer ran its checks again on
   not pass, which changed nothing in what it crosses off; it meets the
   hold at its next offer, as at an LXMF node. And an error of the
   answering node's own no longer leaves the items to offer (§9.3). The
-  node is still to take this change.
+  node took this change on 2026-11-22 (below).
 - Where the standard was silent, or said otherwise, the build's reading
   is now the standard's: the first wait after a failed round is 20
   seconds and not 10 (the 10 seconds are those between two rounds with an
@@ -2129,3 +2135,48 @@ the node's `REPORT.md`), and the writer ran its checks again on
   much memory a node takes at a hand-over of 100 MB, 34 MB being the
   largest made between two nodes; with the old-version node itself,
   anything but posts.
+
+The hand-over as a Resource was built on 2026-11-22, and sections 9 to 11
+were read against the node again (the end of section 6 of its
+`REPORT.md`). No place was found where the node does other than the text
+says, and the writer ran its checks again the same day. From it:
+
+- What the request could not do, the Resource does. A hand-over that the
+  peer then checked for 16 seconds was a round that worked, with 2,401
+  Distro messages in 0.67 MB: Reticulum tells the offering node that the
+  Resource arrived before the other node looks inside. With a peer made
+  to say nothing to the Resource, Reticulum gave it up and the round
+  failed about 5 seconds after its offer, at 0.1 MB and at 3.1 MB in
+  three pieces. With the line dead in the middle of a hand-over, the
+  round failed 15 seconds after, and the other node took nothing of it.
+  Each time the items were offered again after the wait and stored once.
+- Measured on the build's computer: 102 MB handed over in about a second,
+  each node holding one item of it in memory at a time. Reticulum's own
+  compression of a Resource is left as Reticulum has it, as LXMF leaves
+  it. On items that are encrypted it saves nothing, and it costs about
+  0.065 seconds a megabyte, at most about 4 seconds for a hand-over just
+  under 64 MiB: Reticulum compresses nothing larger.
+- The build's reading is now the standard's: having asked on a link, a
+  node accepts every Resource that peer sends there while the link is up,
+  and an item it did not ask for there does not pass (§9.2); the hold
+  begins when the node has gone through the whole hand-over, and is on
+  every link of that peer (§9.3); at `lxmf.propagation` LXMF's own rule
+  holds (§9.2).
+- Left as it is: nothing limits a hand-over at the node that takes it. A
+  node hands over at most 100 MB at once, but a peer at fault can send
+  more, and Reticulum writes all of it to the disk before the node sees
+  any of it. LXMF refuses a Resource larger than its sync limit when it
+  is advertised, and tells its peers that limit in its announce. A limit
+  here alone would close nothing: a node already takes in a request of
+  any size, from any caller (above).
+- Left as it is: a node accepts no Resource from a peer it holds off,
+  where LXMF looks at its throttle only when a peer offers. The two
+  differ only for a peer with a second link up when the hold begins.
+- Left as it is, as before: an answer of one packet can be lost at the
+  asking end, and `[true, []]` and the refusals are such answers. It was
+  not seen in this build: 79 of them passed between two nodes, none lost.
+- Not tried: a peer that accepts a hand-over and then stops in the middle
+  with its link up; a later piece that is not accepted, the peer having
+  been held off or forgotten after the first; a caller forgotten as a
+  peer while its link is up, which was read in the code only; and, as
+  before, anything but TCP on one computer.
