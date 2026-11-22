@@ -21,10 +21,13 @@ It was built in five stages, and all five are here:
   Nodes of this standard sync the way LXMF propagation nodes do. A node
   keeps, for each peer, what it has still to offer that peer. While there is
   something, it opens one link, offers it (`/node/offer`), hands over what
-  the peer wants (`/node/items`), and closes the link. A peer is offered an
-  item once. With nothing new, no link is opened and nothing passes between
-  two nodes. Each node checks every item it is handed for itself, and holds
-  a peer off for 180 seconds when one does not pass. Its peers are the nodes
+  the peer wants as one Reticulum Resource with no request, as LXMF hands
+  its messages over, and closes the link. What it handed over is crossed off
+  when Reticulum reports the Resource complete, so a peer is offered an item
+  once. With nothing new, no link is opened and nothing passes between two
+  nodes. Each node checks every item it is handed for itself; when one does
+  not pass it keeps the others, closes the link and holds the peer off for
+  180 seconds. Its peers are the nodes
   its settings list and the nodes whose announce it has heard. For
   old-version nodes it also holds the address `rfed.node`, answers their two
   sync requests there, and syncs with the ones its settings list in their
@@ -69,7 +72,7 @@ Each part of the standard is in one place, and each rule names its section.
 | `rfed/distros.py` | Section 5: registering, the Distro's announce, catching a message and the Distro Fanout, pulling, Distro Sync |
 | `rfed/wakes.py` | Section 6: the alias and the relays, when a node wakes a device, and the wake |
 | `rfed/propagation.py` | Section 8: the LXMF propagation node, its two requests on the device's link, and what RFed does when LXMF takes in a message |
-| `rfed/peers.py` | Section 9: the peers and what is still to offer each, the rounds and their waits, the two requests and their limits, and taking items in |
+| `rfed/peers.py` | Section 9: the peers and what is still to offer each, the rounds and their waits, the offer and the hand-over with their limits, and taking items in |
 | `rfed/old.py` | Section 11: the address `rfed.node`, the two old requests in both directions, the round with an old-version node, and the ids old-version nodes give |
 | `rfed/__main__.py` | The program: `python -m rfed` |
 
@@ -179,17 +182,18 @@ a stock LXMF propagation node (`peer.py`), a stand-in for a push bridge that
 speaks section 6.4 and sends nothing to Apple or Google (`bridge.py`), and the
 stock RNS behaviour the node leans on, tried by itself (`stock.py`). For node
 peer sync the scripted device's file also holds a scripted peer, which
-answers the node's two requests as a check sets it and hands items over
-itself, and a relay that counts every byte between two nodes; the nodes of a
-run are joined to each other. For section 11 one run starts the
+answers the node's offers as a check sets it, takes or refuses the Resources
+it is handed and hands items over itself, and a relay that counts every byte
+between two nodes and can let the line go dead; the nodes of a run are
+joined to each other. For section 11 one run starts the
 real old-version node, the program RFed-rust builds, with its own data folder
 under the run's folder and interfaces on 127.0.0.1 alone; where it is not
 built, that run's first check fails and the rest of the run is left out.
 
-    python tests/run.py          # every check, about nineteen minutes
+    python tests/run.py          # every check, about twenty-one minutes
     python tests/run.py --only main small
     python tests/stock.py        # the stock RNS behaviour the node leans on
-    python tests/measure.py      # not a check: the bytes between two nodes in step, how fast a node takes items in, a hand-over answered late or never, and a large offer
+    python tests/measure.py      # not a check: the bytes between two nodes in step, how fast a node takes items in, a hand-over that is checked for long, the largest hand-over and what it costs both nodes in memory, and a large offer
 
 All of them start Reticulum instances that reach only 127.0.0.1, and stop
 every one of them when they end. In this workspace they are run on the M5,

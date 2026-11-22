@@ -1,21 +1,25 @@
-# Stages 1 to 5 of the RFed node in Python, with node peer sync rebuilt as LXMF syncs: report
+# Stages 1 to 5 of the RFed node in Python, with items handed to a peer as a Resource: report
 
 Stage 1 was written on 2026-11-19. Stages 2 to 5, the three changes that
 followed stage 5, and the rebuild of node peer sync were written on
-2026-11-20. The rebuild's last runs are of that day. This report was closed
-on 2026-11-22, and nothing was run or changed in between.
+2026-11-20. The hand-over as a Resource was written on 2026-11-22, and its
+last runs are of that day.
 
 Built from the standard `RFed-spec-next/RFed.md`, branch `next-protocol`.
-The node as it stands is built from commit `11ca036`. That commit rewrote
-section 9: nodes of this standard now sync the way LXMF propagation nodes
-do, each offering a peer what is new to that peer, once (James on
-2026-11-20: "Yes, as LXMF does"; the standard's Appendix B, item 17). Node
-peer sync between nodes of this standard was rebuilt for it. The way stage
-5 first built it, a round every 10 seconds with the whole list, now runs
-toward old-version nodes only (section 11). Section 1 tells what is built
-under "Stage 5", section 3 has what was measured under "Stage 5", and the
-places where the code and sections 9 to 11 part are points 147 to 171 of
-section 6.
+The node as it stands is built from commit `c6b3398`. That commit revised
+section 9: what a peer wants of an offer is handed to it as a Reticulum
+Resource with no answer asked, as LXMF hands its messages over, and the
+request `/node/items` is gone. The commit before it, `11ca036`, had
+rewritten section 9 so that nodes of this standard sync the way LXMF
+propagation nodes do, each offering a peer what is new to that peer, once
+(James on 2026-11-20: "Yes, as LXMF does"; the standard's Appendix B, item
+17), and node peer sync between nodes of this standard was rebuilt for it.
+The way stage 5 first built it, a round every 10 seconds with the whole
+list, now runs toward old-version nodes only (section 11). Section 1 tells
+what is built under "Stage 5", and section 3 has what was measured under
+"Stage 5". The places where the code and sections 9 to 11 part are in
+section 6: points 147 to 171 for the rebuild, and points 172 to 192 for the
+hand-over as a Resource, which also say what is not proven.
 
 Before that the node was built from `161a818`, which took in the findings
 of stage 5 and settled its open points. Three of its decisions changed the
@@ -180,14 +184,20 @@ either (stage 5, point 1).
 
 ### Stage 5
 
-Built first, and replaced: a round with every peer each 10 seconds, in which
-the peer listed every item it stores (`/node/offer`) and the node fetched
-what it wanted (`/node/get`). That way now runs toward old-version nodes
-only (section 11).
+Built first, and replaced, twice. First a round with every peer each 10
+seconds, in which the peer listed every item it stores (`/node/offer`) and
+the node fetched what it wanted (`/node/get`): that way now runs toward
+old-version nodes only (section 11). Then, with the rounds of today, the
+items a peer wanted were handed over as the data of a request,
+`/node/items`, which the peer answered `[true]` or `[false, "invalid"]`:
+that request is gone.
 
-Built now, between nodes of this standard, from the standard at `11ca036`:
-node peer sync the way LXMF propagation nodes sync. James answered "Yes, as
-LXMF does" on 2026-11-20 (the standard's Appendix B, item 17).
+Built now, between nodes of this standard, from the standard at `c6b3398`:
+node peer sync the way LXMF propagation nodes sync, with the items handed
+over as a Reticulum Resource that asks no answer, as LXMF hands its messages
+over. James answered "Yes, as LXMF does" on 2026-11-20 (the standard's
+Appendix B, item 17), and his rule of 2026-11-19 is that anything open
+between nodes is done as standard LXMF Propagation does it.
 
 - **Section 9.1, the peers.** As before. A node's peers are the nodes its
   settings list (`[peering] static_peers`) and the nodes whose link announce,
@@ -208,26 +218,44 @@ LXMF does" on 2026-11-20 (the standard's Appendix B, item 17).
   stores from then on, and nothing from before.
 - **Section 9.1, the rounds.** The node runs a round with a peer only while
   something is to offer it: one link to the peer's `rfed.link`, the node's
-  identity shown, `/node/offer` and `/node/items` in turns until nothing is
-  left to offer, and the link closed. What the node stores while a round
-  runs goes in that round's next turn, on the same link. With nothing to
-  offer no link is opened, and nothing of node peer sync passes between two
-  nodes. A round that fails leaves what was not crossed off still to offer,
-  and the next round waits: 20 seconds after the first that fails, twice as
-  long after each further one, up to an hour. An announce of the peer ends a
-  wait that still runs, and the doubling begins again; so does a round that
-  works. After a round that worked there is no wait.
-- **Section 9.2, the two requests.** They are answered only to a peer.
-  `/node/offer` carries `[[hash, id, value, distro], ...]`, the oldest item
-  first, and is answered `[true, [the ids wanted]]`. `/node/items` carries
-  one `bin` with the items one after another, each as
-  `hash (16) | stamp length (1) | stamp | item length (4) | item`, a Distro
-  Sync message with its mark in front, and is answered `[true]`, or
-  `[false, "invalid"]` when an item did not pass. `/node/get` is gone. The
-  refusals, in the standard's order: no identity on the link `no_identity`,
-  an identity that gives no peer's address `not_a_peer`, a peer that is held
-  off `throttled`, data of another form `invalid`, an error of the node's
-  own `failed`.
+  identity shown, an offer (`/node/offer`) and the hand-over of what the
+  peer wants of it, in turns until nothing is left to offer, and the link
+  closed. What the node stores while a round runs goes in that round's next
+  turn, on the same link. With nothing to offer no link is opened, and
+  nothing of node peer sync passes between two nodes. A round that fails
+  leaves what was not crossed off still to offer, and the next round waits:
+  20 seconds after the first that fails, twice as long after each further
+  one, up to an hour. An announce of the peer ends a wait that still runs,
+  and the doubling begins again; so does a round that works. After a round
+  that worked there is no wait.
+- **Section 9.2, the offer.** `/node/offer` is the one request of node peer
+  sync, and it is answered only to a peer. It carries `[[hash, id, value,
+  distro], ...]`, the oldest item first, and is answered `[true, [the ids
+  wanted]]`. `/node/get` and `/node/items` are gone. The refusals, in the
+  standard's order: no identity on the link `no_identity`, an identity that
+  gives no peer's address `not_a_peer`, a peer that is held off `throttled`,
+  data of another form `invalid`, an error of the node's own `failed`.
+- **Section 9.2, the hand-over.** When the answer names ids, the offering
+  node sends the items wanted as one Reticulum Resource on the same link,
+  with no request and no answer. Its data is the items one after another in
+  the order asked, each as `hash (16) | stamp length (1) | stamp | item
+  length (4) | item`, a Distro Sync message with its mark in front, and no
+  msgpack around them. The node writes them to a file as it reads them from
+  its store, one item in memory at a time, and gives Reticulum the file. It
+  crosses off what it sent when Reticulum reports the Resource complete, as
+  LXMF's `LXMPeer` marks its messages handled then. A Resource the peer does
+  not accept, or one that does not arrive whole, is a failed round: what it
+  held stays to offer, and the wait is the one after any failed round. The
+  node sets no timer of its own on a hand-over: Reticulum ends one that gets
+  no further.
+- **Section 9.2, accepting a hand-over.** Reticulum asks the node whether it
+  accepts a Resource that comes with no request, once for each piece of one
+  it sends in several. The node accepts it only on a link where it has asked
+  for items: from a peer whose offer on that link it answered with ids,
+  which is still a peer, and which it does not hold off. Every other is
+  rejected, which Reticulum tells its sender at once. Nobody is held off for
+  a Resource that was not accepted. This holds on every link at `rfed.link`,
+  a device's too.
 - **What a node wants of an offer.** An entry whose id it does not remember;
   whose hash is, with `distro` false, a channel one of its devices
   subscribes to and no Distro Address registered here, or with `distro`
@@ -237,26 +265,37 @@ LXMF does" on 2026-11-20 (the standard's Appendix B, item 17).
   here. A silent registration counts like an active one. Every id a peer
   offers is crossed off for that peer: it has the item.
 - **Section 9.3, taking items in.** The node takes nothing on a peer's word.
-  Each item is checked as the kind the wanted entry gave it. The node makes
-  the id itself and takes only an id it asked for on this link; it checks
-  the stamp itself; and a Distro message must begin with the Distro Address
-  it came under. What passes is stored with its stamp and fanned out
-  through the place every item comes through, so a device is pushed, queued
-  and woken for it as for an item a device handed in. An item that does not
-  pass is not stored, the others of the hand-over are kept, the answer is
-  `[false, "invalid"]`, and for 180 seconds both of that peer's requests are
-  refused with `throttled`. The hold is kept in memory only, so a restart
+  Reticulum hands it the whole Resource as a file, once, however many pieces
+  it came in, and the node reads it item by item. Each item is checked as
+  the kind the wanted entry gave it. The node makes the id itself and takes
+  only an id it asked for on this link; it checks the stamp itself; and a
+  Distro message must begin with the Distro Address it came under. What
+  passes is stored with its stamp and fanned out through the place every
+  item comes through, so a device is pushed, queued and woken for it as for
+  an item a device handed in. An item that does not pass is not stored, and
+  the others of the hand-over are kept. The node then closes the link and
+  holds the peer off for 180 seconds, as LXMF tears the link down and
+  throttles the peer: its offers are refused `throttled`, and no Resource of
+  its is accepted on any link. The hold stops nothing else: the node's own
+  rounds toward that peer go on. It is kept in memory only, so a restart
   ends it. Two kinds of item are left out with no fault of the peer's, and
-  the answer stays `[true]`: one whose hash has changed its kind at the node
-  since the node asked, and one larger than the node's whole storage.
-- **Section 9.2, what a node hands over.** One `/node/items` carries up to
+  then the link stays up and nobody is held off: one whose hash has changed
+  its kind at the node since the node asked, and one larger than the node's
+  whole storage. By the time the node looks inside a hand-over, Reticulum
+  has told the peer that its Resource arrived, so the peer has crossed off
+  every item of it and offers none of them again, whatever the node made of
+  them. An error of the node's own while it takes a hand-over in can be
+  answered to nobody: the node writes it to its log, and what it had not
+  stored of that hand-over is lost to it from that peer, as at an LXMF node.
+- **Section 9.2, what a node hands over.** One hand-over carries up to
   `channel_transfer_limit_mb` (100 MB), and all hand-overs of an hour
   together up to `channel_sync_limit_mb` (1000 MB). The answers on
   `rfed.node` draw on the same hour. An offer names no more than those
   limits would let the node hand over if the peer wanted all of it. What
   does not fit stays to offer and goes in a later turn, or once the hour is
-  over. An item larger than one `/node/items` may carry is crossed off and
-  never offered.
+  over. An item larger than one hand-over may carry is crossed off and never
+  offered. Nothing limits a hand-over at the node that accepts it: the
+  limits are the sender's.
 - **Section 11, old-version nodes.** As before. The node holds `rfed.node`
   under its identity and announces it with the old app_data, each time it
   announces itself. There it answers `/rfed/offer` and `/rfed/get` in
@@ -339,7 +378,7 @@ the rebuild (point 170).
 | `rfed/distros.py` | Section 5, in the standard's own order: 5.1 to 5.5 |
 | `rfed/wakes.py` | Section 6: the relays (6.2), the table of 6.1, and the wake (6.3) |
 | `rfed/propagation.py` | Section 8: LXMF's router, the two requests on the device's link, and the three cases |
-| `rfed/peers.py` | Section 9, in the standard's own order: 9.1 the peers and the rounds, 9.2 the two requests, 9.3 taking items in |
+| `rfed/peers.py` | Section 9, in the standard's own order: 9.1 the peers and the rounds, 9.2 the offer and the hand-over, 9.3 taking items in |
 | `rfed/old.py` | Section 11: the old address and its announce, the three old requests, the rounds with old-version nodes, and the old form of a byte string |
 
 What node peer sync uses is in one place each, for a post and for a Distro
@@ -424,19 +463,22 @@ message:
   announce and a round's end wake it. No round holds the store's lock while
   it waits for the network, none runs on the thread of a request the node
   is answering, and no timer of the node's ends one.
-- A hand-over is the data of a request, `/node/items`, which Reticulum sends
-  as one packet, one Resource, or several Resources, by its size. The node
-  reads the items one at a time from its store, and holds the whole
-  hand-over in memory once before it hands it to Reticulum. The answer to
-  `/node/offer` that names ids, and the answers at the old address, leave
-  as a Reticulum Resource the node makes itself, without compression.
+- A hand-over is one Reticulum Resource the node makes itself, with no
+  request around it. The node reads the items one at a time from its store
+  and writes them to a temporary file, so it holds one item in memory, and
+  gives Reticulum the open file. Reticulum sends it in pieces of about a
+  megabyte, and whether it compresses them is left to Reticulum, as LXMF
+  leaves it. A hand-over the node is given comes from Reticulum as an open
+  file too, and is read item by item. The answer to `/node/offer` that names
+  ids, and the answers at the old address, leave as a Reticulum Resource the
+  node makes itself, without compression.
 - What a stamp is worth is worked out once, when the item arrives, and kept
   with the item. So an offer reads a few small columns of each item still
   to offer the peer, and no item's body.
 - The bytes that the hand-overs of an hour have carried are counted in
   memory. A node that is started again begins a new hour. The hold on a
-  peer whose item did not pass, and what the node asked a peer for on a
-  link, are in memory too.
+  peer whose item did not pass, what the node asked a peer for on a link,
+  and which peer it asked there, are in memory too.
 - An id that an old-version node gave to an item is kept in a table of its
   own, beside the item's own id among the ids the node remembers. It is
   forgotten with that id, 180 days after the item arrived, so it outlives
@@ -468,15 +510,20 @@ around the node as strangers would, with nothing of RFed's code in them:
 For section 9 three more things stand around the node. A scripted peer
 (`ScriptedNode` in `tests/device.py`) is as much of a node as node peer sync
 sees of one: it hosts a link address in the checks' own Reticulum and
-announces it. It answers `/node/offer` and `/node/items` as the check has
-set it: which ids it wants, and `[true]`, a refusal, or no answer at all.
-And it offers and hands over itself, on a link of its own to the node, so a
-check can hand over exactly the items it means to, the wrong ones among
-them. Real nodes are joined to each other: a node can listen for other
-nodes of the run, which join it by a TCP connection of their own, so that
-chains can be made in which two nodes never hear each other. And a relay of
-the rig's (`Tap` in `tests/device.py`) can stand in that connection and
-count every byte that passes each way between two nodes.
+announces it. It answers `/node/offer` as the check has set it: which ids
+it wants, a refusal, or no answer at all. With the Resource it is then
+handed it does what the check has set: it accepts it, does not accept it,
+says nothing to it, or closes its link as it begins to arrive. And it
+offers and hands over itself, on a link of its own to the node, so a check
+can hand over exactly the items it means to, the wrong ones among them, and
+can send a Resource where the node has asked for nothing. Real nodes are
+joined to each other: a node can listen for other nodes of the run, which
+join it by a TCP connection of their own, so that chains can be made in
+which two nodes never hear each other. And a relay of the rig's (`Tap` in
+`tests/device.py`) can stand in that connection and count every byte that
+passes each way between two nodes. A check can have it pass nothing more
+from a given byte on, in both directions and without a word to either node:
+that is a line that goes dead.
 
 For section 11 there are two stand-ins and the real thing. The scripted peer
 can stand in for an old-version node: it then hosts `rfed.node` and speaks
@@ -486,11 +533,12 @@ node itself, the program RFed-rust built on the M5, with a data folder of
 its own under the run's folder and interfaces on 127.0.0.1 alone.
 
 `tests/measure.py` is not a check. It measures the bytes between two nodes
-in step, for this build and for an earlier one that it runs from a folder
-of its own; how fast a node takes in what a peer hands it; what two nodes
-do with a hand-over that is answered late, or never; what a large offer
-costs; and what working out what a node wants costs when it remembers
-600,000 ids (section 3, stage 5, points 3 to 5).
+in step, for this build and for an earlier one that it runs from a folder of
+its own; how fast a node takes in what a peer hands it; what a hand-over
+does to the round when the peer needs long to check it; what the largest
+hand-over costs two nodes in time and in memory; what a large offer costs;
+and what working out what a node wants costs when it remembers 600,000 ids
+(section 3, stage 5, points 3 to 5).
 
 For section 6 the scripted device has an alias. It can host its wake address
 (section 6.5), and it can register a token at the stand-in bridge. It opens
@@ -517,9 +565,79 @@ How to run them (on the M5, from this folder on the M1):
 old-version node built at `RFed-rust/target/release/rfed`; nothing of that
 checkout is changed.
 
-Results on the M5 on 2026-11-20, with Python 3.13.16 and stock rns 1.5.2 and
-lxmf 1.1.1, on the code of commit `44eb7e7`. Every check was run three times
+Results on the M5 on 2026-11-22, with Python 3.13.16 and stock rns 1.5.2 and
+lxmf 1.1.1, on the code of commit `cb52115`. Every check was run three times
 in a row, `tests/stock.py` after each run of `tests/run.py`:
+
+| | Passed | Failed | Time |
+|---|---|---|---|
+| `tests/run.py`, first run | 835 | 0 | 1242.7 s |
+| `tests/stock.py` after it | 39 | 0 | 208.5 s |
+| `tests/run.py`, second run | 835 | 0 | 1242.8 s |
+| `tests/stock.py` after it | 39 | 0 | 208.4 s |
+| `tests/run.py`, third run | 835 | 0 | 1243.4 s |
+| `tests/stock.py` after it | 39 | 0 | 208.4 s |
+
+The three runs name the same 835 checks, and the three of `tests/stock.py`
+the same 39. Four checks name a number that a run measures or counts, and
+those differ from run to run: the seconds after which a round with no answer
+ends (11.3, 12.3 and 11.9); the megabytes that had passed when the line went
+dead (1.52, 1.53 and 1.52); the seconds a node needed to check 2,401
+propagation stamps (16.2, 16.2 and 16.6); and one check of the triangle,
+whose count depends on the order its three nodes fall into (below, under how
+the checks of sections 9 and 11 are made).
+
+The code is that of commit `cb52115`: the checksums of the 20 Python files
+under `rfed/` and `tests/` on the M5, taken before the runs and after them,
+are that commit's. The node's part of the hand-over as a Resource is commit
+`63a20ba`, and the checks are `104eda5`; `cb52115` changed wording only
+(next paragraph).
+
+**These three runs were the second attempt.** The first was stopped by hand
+eight minutes into its first run, with nothing failed: one check's text and
+three comments still spoke of a hand-over as answered. They were corrected
+(`cb52115`), and the three runs began again. Before the attempts each run
+was made by itself until it passed, and the node was broken on purpose in 24
+ways (below).
+
+Before this build there were 817 checks. 785 of them are there as they were:
+783 word for word, and 2 that differ only in a number they count (how many
+ids of items that did not pass are looked up in the stopped store, and how
+many answers the devices were given). 32 say the same rule as the node keeps
+it now. 18 are new. No check went whole: each check that named
+`/node/items`, or an answer to a hand-over, is there as a check of the
+hand-over.
+
+**The 32 checks that changed** are in the runs `defaults`, `small`, `step`,
+`forms`, `allowance` and `pieces`. Where a check had "the answer is
+`[true]`" it has "Reticulum reports the Resource complete". Where a caller
+was refused both requests, its offer is refused and its Resource is not
+accepted. Where an item that does not pass was answered `[false, "invalid"]`
+with the peer held off, the node closes the link and holds the peer off (the
+ten ways of the build before, each with its check). Where a peer closed its
+link in place of answering, it closes it as the Resource begins to arrive.
+Three things those checks tried went with the request:
+
+| What a check tried | What is there now |
+|---|---|
+| A hand-over of nothing is answered `[true]` | Nothing: a node sends no Resource when nothing is wanted. The offer answered `[true, []]` ends that turn of the round (`forms`, `sync`) |
+| `/node/items` with data that is no `bin` (nil, a list of items, a str) is refused `invalid`, and the caller is not held off | The data of a Resource is bytes whatever the peer sends. Bytes that are not laid out as a hand-over are read as one that ends in the middle of an item, or as items that were not asked for, and the peer is held off: a hand-over cut three bytes short, and a post with msgpack around it (`forms`) |
+| The peer's answer decides what becomes of what was sent: crossed off on `[true]` and on `[false, "invalid"]`, still to offer on any other refusal | What Reticulum reports decides: crossed off when the Resource is complete, whatever the peer makes of the items; still to offer when it is not accepted, when nothing is said to it, when the link closes and when the line goes dead (`forms`, `handover`) |
+
+The 18 new checks: 1 of section 9.1, 4 of 9.2 and 9 of 9.3, and 4 about the
+two programs of the `handover` run. Of 9.1: a hand-over that breaks when the
+line goes dead. Of 9.2: `/node/items` has no answer; a peer that says
+nothing to the Resource; a hand-over the peer checks for longer than
+Reticulum waits for an answer; and which Resources the node accepts, on its
+own code. Of 9.3: a post with msgpack around it, the eleventh way an item
+does not pass; the hold stopping nothing else of the node's; between two
+real nodes, an item left out with no fault, an item that does not pass, a
+restart that ends the hold, every hand-over taken in once, and the stores
+afterwards; an item's length, which is a peer's word; and an error of the
+node's own while it takes a hand-over in.
+
+**The build before this one,** node peer sync rebuilt as LXMF syncs, was run
+the same way on 2026-11-20, on the code of commit `44eb7e7`:
 
 | | Passed | Failed | Time |
 |---|---|---|---|
@@ -530,19 +648,21 @@ in a row, `tests/stock.py` after each run of `tests/run.py`:
 | `tests/run.py`, third run | 817 | 0 | 1109.3 s |
 | `tests/stock.py` after it | 32 | 0 | 169.1 s |
 
-The three runs name the same 817 checks, and the three of `tests/stock.py`
-the same 32. Three checks name a number that a run measures or counts, and
-those differ from run to run: the seconds after which a round with no
-answer ends (11.7, 11.3 and 11.7), and the two checks of the triangle,
-whose counts depend on the order its three nodes fall into (below, under
-how the checks of sections 9 and 11 are made).
+Its three runs named the same 817 checks, and the three of `tests/stock.py`
+the same 32. Three checks named a number that a run measures or counts, and
+those differed from run to run: the seconds after which a round with no
+answer ends (11.7, 11.3 and 11.7), and the two checks of the triangle, whose
+counts depend on the order its three nodes fall into (below, under how the
+checks of sections 9 and 11 are made).
 
-The code is that of commit `44eb7e7`: the checksums of the 20 Python files
+The code was that of commit `44eb7e7`: the checksums of the 20 Python files
 under `rfed/` and `tests/` on the M5, taken before the runs and after them,
-are that commit's. The node's part of the rebuild is commit `360c0fc`. The
-checks are `c35f140`, `2d02b9a` and `44eb7e7`.
+were that commit's. The node's part of the rebuild is commit `360c0fc`. The
+checks are `c35f140`, `2d02b9a` and `44eb7e7`. The session that writes the
+standard ran that build's last commit, `142af82`, once more on the M5 on
+2026-11-22: 817 of 817, and 32 of 32.
 
-**These three runs were the third attempt.**
+**Those three runs were the third attempt.**
 
 - The first attempt ran the checks of `c35f140` and was stopped after its
   first run, in which 814 checks passed and 2 failed. Both faults were the
@@ -562,19 +682,20 @@ checks are `c35f140`, `2d02b9a` and `44eb7e7`.
   (`44eb7e7`), and nothing else was changed.
 - The third attempt is the table above.
 
-Before the rebuild there were 778 checks. 697 of them are there as they
-were: 695 word for word, and 2 that differ only in a number they measure
+Before the rebuild there were 778 checks. 697 of them were kept as they
+were: 695 word for word, and 2 that differed only in a number they measure
 or count (the seconds after which a round with no answer ends, and how many
-answers the devices were given). 64 say the same rule as the node keeps it
-now: `/node/items` where it was `/node/get`, a hand-over where it was an
-answer, an item that does not pass answered `invalid` with its peer held
-off where its round used to count as failed, and counts that moved with the
-items a run makes. 17 went, and 56 are new.
+answers the devices were given). 64 said the same rule as the node kept it
+then: `/node/items` where it was `/node/get`, a hand-over where it was an
+answer, an item that does not pass answered `invalid` with its peer held off
+where its round used to count as failed, and counts that moved with the
+items a run makes. 17 went, and 56 were new.
 
-**The 17 checks that went.** Each tried the round of every 10 seconds
-between nodes of this standard, the list of everything in every offer, or
-`/node/get`. The old way still runs toward old-version nodes, so for each
-the table says where its rule is checked on that side:
+**The 17 checks that went with the rebuild.** Each tried the round of every
+10 seconds between nodes of this standard, the list of everything in every
+offer, or `/node/get`. The old way still runs toward old-version nodes, so
+for each the table says where its rule was checked on that side. The middle
+column names the checks as that build had them:
 
 | The check that went | Between nodes of this standard, in its place | Toward old-version nodes |
 |---|---|---|
@@ -593,10 +714,10 @@ the table says where its rule is checked on that side:
 | All peers draw on the one hour: a peer is handed nothing the hour has no room for, and its round works | an item that fits what the hour has left still goes, and what the hour did not allow goes once that hour is over (`allowance`) | a new check: a caller at the old address is held to the same hour (`allowance`) |
 | The node says each time what it leaves out, and why | said within the checks of the `allowance` run that leave something out | the same |
 
-The 56 new checks: 22 of section 9.1, 12 of 9.2, 9 of 9.3, 2 of section 9
-and 4 of section 11. The other 7 are about the programs themselves: the two
-nodes of the `step` run, one more node in the `small` run, and one more
-stop of a node in `sync`.
+The 56 new checks of the rebuild: 22 of section 9.1, 12 of 9.2, 9 of 9.3, 2
+of section 9 and 4 of section 11. The other 7 are about the programs
+themselves: the two nodes of the `step` run, one more node in the `small`
+run, and one more stop of a node in `sync`.
 
 The 778 had come from stage 5's 741 like this: 718 as they were, and 23
 that said what the node no longer did after the three changes at `161a818`
@@ -606,55 +727,62 @@ place. Of stage 4's 594 checks, 581 are still there word for word.
 
 The checks, by the section each one proves:
 
-| Section | Stage 1 | Stage 2 | Stage 3 | Stage 4 | Stage 5, as first built | After `161a818` | Now |
-|---|---|---|---|---|---|---|---|
-| 2, the address and the announce | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
-| 3.1, opening the link | 11 | 11 | 11 | 11 | 11 | 11 | 11 |
-| 3.2, the hello | 16 | 27 | 34 | 46 | 46 | 47 | 47 |
-| 3.3, requests | 8 | 8 | 7 | 7 | 7 | 7 | 7 |
-| 3.4, live delivery | 13 | 17 | 17 | 18 | 18 | 18 | 18 |
-| 3.5, pulling | 16 | 20 | 21 | 21 | 21 | 21 | 21 |
-| 3.6, forget me | 11 | 17 | 18 | 18 | 18 | 18 | 18 |
-| 4.1, subscribing | 8 | 9 | 9 | 9 | 9 | 9 | 9 |
-| 4.2, posting | 22 | 24 | 24 | 25 | 25 | 26 | 26 |
-| 4.3, Channel Fanout | 5 | 5 | 5 | 6 | 6 | 6 | 6 |
-| 4.4, pulling a channel | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
-| 5.1, registering under a Distro |  | 11 | 11 | 11 | 11 | 11 | 11 |
-| 5.2, the Distro's announce |  | 20 | 20 | 22 | 22 | 22 | 22 |
-| 5.3, catching a message, and the Distro Fanout |  | 11 | 11 | 11 | 11 | 11 | 11 |
-| 5.4, pulling Distro messages |  | 10 | 10 | 10 | 10 | 10 | 10 |
-| 5.5, Distro Sync, and its two bounds for a wake |  | 21 | 28 | 28 | 28 | 28 | 28 |
-| 6.1, when a node wakes a device |  |  | 28 | 29 | 29 | 29 | 29 |
-| 6.2, the alias and the relays |  |  | 16 | 16 | 16 | 16 | 16 |
-| 6.3, the wake |  |  | 18 | 18 | 18 | 18 | 18 |
-| 6.4, the stand-in bridge speaking as a bridge would |  |  | 8 | 8 | 8 | 8 | 8 |
-| 7, a home node and a backup node with node peer sync between them |  |  |  |  | 1 | 1 | 1 |
-| 7.1, the registration's state, and a node that takes no backup registrations |  |  |  | 19 | 21 | 21 | 21 |
-| 7.2, what a node does for a silent registration, and the hello with `since` |  |  |  | 35 | 37 | 37 | 37 |
-| 7.3, the app's side, as the scripted device plays it |  |  |  | 8 | 9 | 9 | 9 |
-| 8, the LXMF propagation node |  | 43 | 44 | 45 | 45 | 45 | 45 |
-| 9, an item's way from a device at one node to a device at another |  |  |  |  | 8 | 8 | 8 |
-| 9.1, the peers, what is still to offer, the rounds and their waits |  |  |  |  | 23 | 23 | 42 |
-| 9.2, the two requests, what a node wants, and the two limits |  |  |  |  | 27 | 31 | 32 |
-| 9.3, taking items in |  |  |  |  | 13 | 14 | 24 |
-| 10, lifetimes, limits, settings, the two tiers and the remembered ids | 25 | 45 | 55 | 85 | 87 | 104 | 102 |
-| 11, old-version nodes |  |  |  |  | 37 | 44 | 48 |
-| The program itself: it stops when it is told to, it closes its links, it wrote no error and broke the 5-second rule nowhere | 25 | 53 | 67 | 78 | 109 | 115 | 122 |
-| All | 170 | 362 | 472 | 594 | 741 | 778 | 817 |
+| Section | Stage 1 | Stage 2 | Stage 3 | Stage 4 | Stage 5, as first built | After `161a818` | After the rebuild | Now |
+|---|---|---|---|---|---|---|---|---|
+| 2, the address and the announce | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
+| 3.1, opening the link | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 |
+| 3.2, the hello | 16 | 27 | 34 | 46 | 46 | 47 | 47 | 47 |
+| 3.3, requests | 8 | 8 | 7 | 7 | 7 | 7 | 7 | 7 |
+| 3.4, live delivery | 13 | 17 | 17 | 18 | 18 | 18 | 18 | 18 |
+| 3.5, pulling | 16 | 20 | 21 | 21 | 21 | 21 | 21 | 21 |
+| 3.6, forget me | 11 | 17 | 18 | 18 | 18 | 18 | 18 | 18 |
+| 4.1, subscribing | 8 | 9 | 9 | 9 | 9 | 9 | 9 | 9 |
+| 4.2, posting | 22 | 24 | 24 | 25 | 25 | 26 | 26 | 26 |
+| 4.3, Channel Fanout | 5 | 5 | 5 | 6 | 6 | 6 | 6 | 6 |
+| 4.4, pulling a channel | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 |
+| 5.1, registering under a Distro |  | 11 | 11 | 11 | 11 | 11 | 11 | 11 |
+| 5.2, the Distro's announce |  | 20 | 20 | 22 | 22 | 22 | 22 | 22 |
+| 5.3, catching a message, and the Distro Fanout |  | 11 | 11 | 11 | 11 | 11 | 11 | 11 |
+| 5.4, pulling Distro messages |  | 10 | 10 | 10 | 10 | 10 | 10 | 10 |
+| 5.5, Distro Sync, and its two bounds for a wake |  | 21 | 28 | 28 | 28 | 28 | 28 | 28 |
+| 6.1, when a node wakes a device |  |  | 28 | 29 | 29 | 29 | 29 | 29 |
+| 6.2, the alias and the relays |  |  | 16 | 16 | 16 | 16 | 16 | 16 |
+| 6.3, the wake |  |  | 18 | 18 | 18 | 18 | 18 | 18 |
+| 6.4, the stand-in bridge speaking as a bridge would |  |  | 8 | 8 | 8 | 8 | 8 | 8 |
+| 7, a home node and a backup node with node peer sync between them |  |  |  |  | 1 | 1 | 1 | 1 |
+| 7.1, the registration's state, and a node that takes no backup registrations |  |  |  | 19 | 21 | 21 | 21 | 21 |
+| 7.2, what a node does for a silent registration, and the hello with `since` |  |  |  | 35 | 37 | 37 | 37 | 37 |
+| 7.3, the app's side, as the scripted device plays it |  |  |  | 8 | 9 | 9 | 9 | 9 |
+| 8, the LXMF propagation node |  | 43 | 44 | 45 | 45 | 45 | 45 | 45 |
+| 9, an item's way from a device at one node to a device at another |  |  |  |  | 8 | 8 | 8 | 8 |
+| 9.1, the peers, what is still to offer, the rounds and their waits |  |  |  |  | 23 | 23 | 42 | 43 |
+| 9.2, the offer and the hand-over, what a node wants, and the two limits |  |  |  |  | 27 | 31 | 32 | 36 |
+| 9.3, taking items in |  |  |  |  | 13 | 14 | 24 | 33 |
+| 10, lifetimes, limits, settings, the two tiers and the remembered ids | 25 | 45 | 55 | 85 | 87 | 104 | 102 | 102 |
+| 11, old-version nodes |  |  |  |  | 37 | 44 | 48 | 48 |
+| The program itself: it stops when it is told to, it closes its links, it wrote no error and broke the 5-second rule nowhere | 25 | 53 | 67 | 78 | 109 | 115 | 122 | 126 |
+| All | 170 | 362 | 472 | 594 | 741 | 778 | 817 | 835 |
 
 The folders of these runs are on the M5 under `tests/runs/`:
-`rfed-20261120-171201`, `rfed-20261120-173320` and `rfed-20261120-175438`,
-and `stock-20261120-173031`, `stock-20261120-175150` and
-`stock-20261120-181307`.
-Each holds `result.json` with every check, each node's output and each
-node's stores. The first run of the second attempt is in
-`rfed-20261120-164430`, and the run with the lost answer of point 171 in
-`rfed-20261120-163803`. Nothing of this work is left running on the M5,
-the old-version node included.
+`rfed-20261122-171107`, `rfed-20261122-173518` and `rfed-20261122-175929`,
+and `stock-20261122-173149`, `stock-20261122-175601` and
+`stock-20261122-182013`. Each holds `result.json` with every check, each
+node's output and each node's stores. The measurements of this build are in
+`measure-20261122-160423` (the largest hand-over and the memory of both
+nodes), `measure-20261122-163553` (what taking in costs) and
+`measure-20261122-164959` (a hand-over that is checked for long). The three
+runs of the build before are in `rfed-20261120-171201`,
+`rfed-20261120-173320` and `rfed-20261120-175438`, with
+`stock-20261120-173031`, `stock-20261120-175150` and
+`stock-20261120-181307`; the first run of that build's second attempt is in
+`rfed-20261120-164430`, and its run with the lost answer of point 171 in
+`rfed-20261120-163803`. Nothing of this work is left running on the M5, the
+old-version node included.
 
-The checks are twenty-two runs, one after the other. Each has a node or more
-of its own, the real program with its own settings. The last nine are stage
-5's, and `step` came with the rebuild:
+The checks are twenty-three runs, one after the other. Each has a node or
+more of its own, the real program with its own settings. The last ten are
+stage 5's; `step` came with the rebuild, and `handover` with the hand-over
+as a Resource:
 
 | Run | Its node | What it checks |
 |---|---|---|
@@ -673,12 +801,13 @@ of its own, the real program with its own settings. The last nine are stage
 | `vip` | two nodes that list two VIP devices: one with the two tiers set apart, and one whose VIP tier asks no stamp, which is then started again with a VIP tier left at its defaults | section 10: each of the six settings for a VIP device and a default device side by side; position 6 as a number, as 0 and as nil; a cost set for the default tier alone asks the VIP devices none; the queue's limits at a hello with `since`; what the node stores for a VIP's post |
 | `sync` | three nodes in a chain, a - b - c. No node runs Reticulum's transport, so a and c never hear each other. b lists a; c lists no one and no one lists c; b announces every 6 seconds; the stand-in bridge beside b | section 9 between real nodes: a listed peer that has never announced, and peers found by their announces; no link opened while nothing is to offer; a post, a Distro message and a Distro Sync message made at a reaching the devices of b; what sync brings pushed, queued and woken for as section 6.1 says, straight and through the bridge, and kept for a silent device; an item offered to a peer once and not offered back; what a node turned down not coming again when a device subscribes later; the kind an entry tells, with a hash that is a Distro Address at one node and a channel at the other; a new peer offered nothing from before; three nodes in a line, each post with each device once; a round with a peer that has stopped, while another peer is served; the peers, a running wait and what is still to offer kept over a restart; the announce that ends a wait |
 | `step` | two nodes that list each other, joined through a relay of the rig's that counts every byte between them; a device on each | one item, stored at one node, with a subscribed device of the other in one round, and the bytes that round took; then 240 seconds with nothing new: no round begun, and not one byte through the relay in either direction; then an item each way again, to show the two were not cut off |
-| `forms` | one node (a post costs 6 less 2, LXMF asks 13 less 10, one VIP device), scripted peers, one of them listed, and a listed address nothing answers for | sections 9.1 to 9.3 request by request: who is answered; the forms of both requests and both answers; an item offered once, and an id the offer did not hold passed over; what a node wants of an offer of 15 entries, and what a hash that is a channel and a Distro Address at once counts as; an item to offer to every peer but the one that handed it over, and what a peer offers crossed off; what is taken in and fanned out; ten hand-overs with an item that does not pass, each with the good items kept, the answer `invalid` and both requests refused `throttled`; the 180 seconds by the clock, and a restart that ends the hold; an item whose hash changed its kind left out with no fault; what each answer to a hand-over does to what was sent; a refused request, a link that closes before its answer, a request never answered; the doubling wait up to an hour and the announce that ends it; one round at a time, with what is stored meanwhile going on the same link; what is still to offer kept over a restart; an announce that answers a path request; a peer forgotten after 14 days, with what was still to offer it, and refused `not_a_peer` then though it is still held off; an item the node has let go of wanted from no peer, and taken again once its id is forgotten |
+| `forms` | one node (a post costs 6 less 2, LXMF asks 13 less 10, one VIP device), scripted peers, one of them listed, and a listed address nothing answers for | sections 9.1 to 9.3 step by step: who is answered, and whose Resource is accepted; the forms of the offer, of its answer and of the hand-over; `/node/items` no longer answered; an item offered once, and an id the offer did not hold passed over; what a node wants of an offer of 15 entries, and what a hash that is a channel and a Distro Address at once counts as; an item to offer to every peer but the one that handed it over, and what a peer offers crossed off; what is taken in and fanned out; eleven hand-overs with an item that does not pass, each with the good items kept, the link closed by the node, the peer's offers refused `throttled` and its Resources not accepted; the node's own rounds toward the peers it holds off; the 180 seconds by the clock, and a restart that ends the hold; an item whose hash changed its kind left out with no fault; what Reticulum's report of a hand-over does to what was sent, for a Resource that is not accepted, one that nothing is said to, and one whose link closes in the middle; a refused offer, and an offer never answered; the doubling wait up to an hour and the announce that ends it; one round at a time, with what is stored meanwhile going on the same link; what is still to offer kept over a restart; an announce that answers a path request; a peer forgotten after 14 days, with what was still to offer it, and refused `not_a_peer` then though it is still held off; an item the node has let go of wanted from no peer, and taken again once its id is forgotten |
 | `costs` | three nodes that list each other and ask different costs: of a post 16 less 3, 8, and none; of a VIP's post 8 less 2 and none; LXMF 13 less 5, 13 less 10 and 13 less 13 | sections 9.2 and 9.3 between real nodes in a triangle: each node wants and takes only what is worth its own cost; a VIP's post stops where more is asked; LXMF's cost decides for Distro messages; an item with no stamp passes only where the cost is 0; no node offers a peer what that peer has handed it; an item two nodes take from the third is offered between those two once, or twice where their offers cross, and comes back to the third in an offer only where one of the two took it from the other first; then nothing moves; what each node keeps as an item's worth |
 | `allowance` | a node that takes only its listed peers, whose hand-overs carry 2000 bytes and 7100 in an hour; a node beside it; scripted peers; then the same node with its hour made 15 seconds long | `from_static_only`; the two limits of 9.2: an offer held to what one hand-over may carry, with the round going on in its next turn; an item that does not fit passed over and the ones after it still looked at; an item larger than one hand-over crossed off; one hour for all peers and for the callers at the old address with them; an item that fits what the hour has left going at once; a new hour after a restart; one answer at the old address held to what one hand-over may carry, with an item that does not fit left out and the ones after it still looked at; what the hour did not allow going once that hour is over; what the node says in its log |
+| `handover` | two nodes joined through a relay of the rig's, one of which has items to hand to the other; a scripted peer whose link takes no Resource | the hand-over between real nodes: a peer that asks for items and says nothing to the Resource, at 0.1 MB and at 3.1 MB; 2,000 posts in one hand-over of three pieces, with the line going dead in the middle of the second, offered again after the wait and taken in once; 2,401 Distro messages that the node offered checks for longer than Reticulum waits for an answer, as a round that works; an item left out with no fault of the peer's; a post that does not pass, crossed off by the node that handed it over, which is held off, and a restart that ends the hold; each hand-over taken in once; each item in the store once |
 | `backup-sync` | a home node and a backup node that list each other | section 7 with node peer sync: what is made at the home node arrives at the backup node for a silent registration and is kept; the hello with `since` after the home node stops; pushes and wakes for what sync brings once the registration is active; silent again |
 | `old` | a node that lists a scripted old-version node and an address that is neither kind of node's; three more nodes of this standard beside it, one of which lists the node's old address; an old-version node that is not listed | section 11 against the stand-in: the old address and its announce; rounds with the listed old-version node and with no other; the two old requests in both directions, every byte string an array of integers; the ids, and what is named by which; an item from an old-version node worth 0 and passing on only to a node that asks no cost; `/rfed/backup/push`; a node of this standard listed by its old address; what the node has let go of not coming back from an old-version node, under the id that node gave or under one the node has never seen; the ids an old-version node gave forgotten with their items' own; the 10 seconds between rounds, which now run toward old-version nodes only; an item taken from an old-version node offered to the node's peers, and nothing noted as to offer to an old-version node; a channel's earlier posts still coming from a listed old-version node |
-| `pieces` | no node: parts of the node's own code, called directly | the turn of the hour at its real length, which no check can wait for; the old form of a byte string for every kind of byte, and what is not read as one; the header the node writes itself; what is read as an offer; data of `/node/items`, and an answer of `/rfed/get`, that end in the middle of an item; the version an announce tells; the ids the node remembers, second by second at the store alone; what a node wants of 1,108 offered entries, looked up 400 at a time |
+| `pieces` | no node: parts of the node's own code, called directly | the turn of the hour at its real length, which no check can wait for; the old form of a byte string for every kind of byte, and what is not read as one; the header the node writes itself; what is read as an offer; a hand-over, and an answer of `/rfed/get`, that end in the middle of an item; which Resources the node accepts, the branch for a peer that has been forgotten among them; an error of the node's own while it takes a hand-over in; the version an announce tells; the ids the node remembers, second by second at the store alone; what a node wants of 1,108 offered entries, looked up 400 at a time |
 | `real` | two real old-version nodes, each with a device of the old protocol, a node of this standard between them that lists the first, and a scripted peer of this standard | section 11 against the real program (below); rounds with it that send the empty list; old and new together: a post taken from the real node offered to the peer of this standard, once, and a post that peer hands over fetched by both real nodes; an item the node has let go of not coming back from the real node |
 
 The table of section 6.1 is checked row by row for one device with one
@@ -753,15 +882,28 @@ as an active one does, and what is not renewed ends at the same times.
   whether it is held off.
 - **Every kind of item that does not pass is handed over between two posts
   that do.** A scripted peer offers the three, is asked for them, and hands
-  them over in one `/node/items`. The check sees the answer `[false,
-  "invalid"]`; that the bad one is not stored under any id and not fanned
-  out, and the other two are; and that both the peer's requests are then
-  refused `throttled`, on that link and on a new one. Each of the ten cases
-  has a scripted peer of its own, since a peer that is held off cannot hand
-  over the next case. 181 seconds after the last of them was held off, both
-  requests of each are answered again; those asked again before 170 seconds
-  were still refused. And a peer that is held off a moment before the node
-  is stopped is answered when the node is up again.
+  them over as one Resource. The check sees that Reticulum tells the peer
+  "complete"; that the bad one is stored under no id and not fanned out, and
+  the other two are; that the node closes the link, which the peer sees as
+  closed by the other end; and that the peer's offer on a new link is then
+  refused `throttled` and a Resource it sends there is not accepted. Each of
+  the eleven cases has a scripted peer of its own, since a peer that is held
+  off cannot hand over the next case. A post made at the node while the
+  eleven are held off is offered and handed to each of them: the node's own
+  rounds go on. 181 seconds after the last of them was held off, the offer
+  of each is answered again; those asked again before 170 seconds were still
+  refused. And a peer that is held off a moment before the node is stopped
+  is answered when the node is up again.
+- **What Reticulum reports of a hand-over is brought about, not waited
+  for.** A scripted peer does not accept the Resource, says nothing to it,
+  or closes its link as it begins to arrive; and between two real nodes the
+  rig's relay lets the line go dead at a byte the check names, in the middle
+  of the second of three pieces. The checks read how the offering node's
+  round ended, when, and that what the hand-over held was offered again and
+  stored once.
+- **A slow check is made with real work.** The node offered is handed 2,401
+  Distro messages, whose propagation stamps it checks one by one with LXMF's
+  own call: about 17 seconds on the M5, with no sleep in any program.
 - **Who was offered what is read from both ends.** A scripted peer keeps
   every request it was sent, so a check reads each offer entry by entry and
   each hand-over item by item. A real node says at the end of each round
@@ -849,9 +991,61 @@ five elements and says 2 (the one on the M5 is older and says 1, with the
 same sync code); and its announce ending a wait, which it did not do in the
 rig (point 104).
 
-**The checks were tried against a node broken on purpose.** For the rebuilt
-node peer sync the node's code was changed in 33 ways, one at a time, in a
-copy on the M5, and the runs concerned were run against each copy:
+**The checks were tried against a node broken on purpose.** For the
+hand-over as a Resource the node's code was changed in 24 ways, one at a
+time, in a copy on the M5, and the runs concerned were run against each
+copy:
+
+| The break | Runs | Checks that failed |
+|---|---|---|
+| What is handed over is crossed off when it is sent, not when Reticulum reports it complete | `handover`, `forms` | 1 in `forms`, and both runs stopped, waiting for a round that did not come |
+| A Resource that did not arrive whole, or was not accepted, counts as handed over | `handover`, `forms` | 1 in `forms`, and both runs stopped the same way |
+| What was handed over is not crossed off | `sync`, `handover` | 5 in `sync`, and `handover` stopped |
+| A Resource is accepted on a link where the node answered an offer with no ids | `forms` | 1, and the run stopped there |
+| A Resource of a peer that is held off is accepted | `forms` | 1, and the run stopped later |
+| An item that does not pass does not hold the peer off | `forms`, `handover` | 12: 11 and 1, and both runs stopped |
+| After an item that does not pass the link stays open | `forms` | 11 |
+| An item that does not pass ends the taking-in: the items behind it are not looked at | `forms` | the run stopped: the post behind the first such item was not pushed to its device |
+| Data that ends in the middle of an item is taken as a whole hand-over | `forms` | 4 |
+| An item larger than the node's whole storage counts as one that did not pass | `small` | the run stopped: the node had closed the link, and the peer's next offer could not be sent on it |
+| An item whose hash has changed its kind since the node asked for it holds the peer off | `handover`, `forms` | 2 in `forms`, and `handover` stopped |
+| The hold lasts 18 seconds | `forms` | 1 |
+| The hold is kept over a restart | `forms`, `handover` | 1 in `forms`, and `handover` stopped |
+| The hold also stops the node's own rounds toward that peer | `forms` | 1, once its check was written |
+| A Resource the node does not accept holds its sender off | `forms` | 2, and the run stopped there |
+| A hand-over holds the items in another order than the peer asked for them | `forms`, `allowance` | 2: 1 and 1 |
+| What the node stores while a round runs waits for a round of its own | `forms` | 1 |
+| An error of the node's own while it takes a hand-over in closes the link and holds the peer off | `pieces` | 2 |
+| An item the node did not ask for on the link is taken in when its stamp is enough | `forms` | 6, and the run stopped there |
+| `/node/items` is answered `[true]` again | `forms` | 1 |
+| The node hands over an id the peer asks for though the offer did not hold it | `forms` | 1 |
+| A hand-over that failed counts as a round that worked, with no wait after it | `handover` | 2 |
+| Every Resource that comes with no request is accepted | `forms` | 14, and the run stopped there |
+| A hand-over is taken in twice | `handover`, `forms` | 2: 1 and 1, the one in `handover` once its check was written |
+
+Two of the 24 were first missed, and a check was written for each:
+
+- **The hold stopping the node's own rounds.** Nothing checked that a node
+  goes on offering to a peer it holds off. The `forms` run now makes a post
+  at the node while its scripted peers are held off, and reads at each of
+  them that it was offered the post and handed it while its own offers were
+  still refused.
+- **A hand-over taken in twice.** One check of `forms` noticed it and none
+  of `handover`, whose checks read what the node wrote right after its first
+  line of a hand-over. The `handover` run now reads every such line of its
+  whole run.
+
+A third, `/node/items` answered again, was badly written the first time: the
+handler it added could not be called, so the run failed for the error the
+node wrote and not for the answer. Written right, it was noticed by the
+check that the request has no answer.
+
+The counts are those of the first run of each break, but for those three.
+The copies and the script that made them are gone from the M5.
+
+For the rebuilt node peer sync, the build before this one, the node's code
+was changed in 33 ways, one at a time, in a copy on the M5, and the runs
+concerned were run against each copy:
 
 | The break | Runs | Checks that failed |
 |---|---|---|
@@ -1372,11 +1566,13 @@ and settings.
 
 ### Stage 5
 
-Stage 5 was built twice. These are the points of the build that stands: node
-peer sync between nodes of this standard as LXMF propagation nodes sync, and
-today's way toward old-version nodes only. Where a point of the first build
-still holds it is carried over here, and what the first build measured of
-the 10-second round is in point 4, as the "before".
+Stage 5 was built three times. These are the points of the build that
+stands: node peer sync between nodes of this standard as LXMF propagation
+nodes sync, with the items handed over as a Resource, and today's way toward
+old-version nodes only. Where a point of an earlier build still holds it is
+carried over here. What the first build measured of the 10-second round is
+in point 4, as the "before", and what the second met with a hand-over that
+was a request is told in point 3.
 
 **1. Each place where sections 9 to 11 are silent, and what decided it.**
 Section 9 says that where it leaves something open, a node does as a
@@ -1398,6 +1594,10 @@ Taken from LXMF 1.1.1, between nodes of this standard:
   seconds, read in `LXMF/LXMPeer.py` and `LXMRouter.py` for how it behaves.
 - What is still to offer a peer is kept per peer and over a restart, as LXMF
   keeps a peer's unhandled messages.
+- What a peer wants is handed to it as a Resource with no request, and is
+  crossed off when Reticulum reports the Resource complete. After an item
+  that does not pass, the link is closed. LXMF does both with its messages,
+  read in the same two files for how it behaves.
 
 Not taken from LXMF, by the standard's own Appendix B: its two limits on the
 peers it finds by itself (heard within 4 hops, 20 at most).
@@ -1410,10 +1610,10 @@ nothing of it checked (point 98); the forms at the old address; and why
 `/rfed/backup/push` must be answered `true`.
 
 Where the text leaves something open and the node had to do one thing, the
-choice is a point of section 6 (147 to 171). Where LXMF has an answer the
-point says so (153, 159, 164 and 165). For most it has none, because LXMF
-hands its messages over as a Resource and asks for no answer to it: they
-are about the answer to a hand-over, the limits, and the wait.
+choice is a point of section 6 (147 to 171 for the rebuild, 186 to 192 for
+the hand-over as a Resource). Where LXMF has an answer the point says so
+(153, 164, 165, 186, 187 and 189). For most of the others it has none: they
+are about the limits and the wait, which LXMF does not have in this form.
 
 **2. What a node keeps about its peers, and what a restart keeps.** Two
 tables of the node's store. `peers` has one row for a peer:
@@ -1456,51 +1656,67 @@ listed is dropped; a node of this standard that is no longer listed stays
 while its announce still counts, unless the node takes its listed peers
 alone.
 
-**3. The large request.** The brief asks whether a request whose data needs
-a Resource, and one larger than Reticulum sends in one piece, arrives whole
-at the answering node on stock RNS 1.5.2. It does. Tried in `tests/stock.py`
-with no RFed code in between, over TCP on 127.0.0.1: requests with 0.1 MB, 3
-MB, 30 MB and 100 MB of data, the last being the most one `/node/items` may
-carry. Each reached the answering end whole, in one call of its handler, and
-the answer came back. RNS sent them as 1, 3, 29 and 96 Resources of a
-megabyte, one after another on the link.
+**3. The large hand-over, and the large offer.** The brief asks whether a
+Resource that comes with no request arrives whole on stock RNS 1.5.2 at 0.1,
+3, 30 and 100 MB, what the sender is told when it does not, and what a slow
+check at the accepting end does to it. Tried in `tests/stock.py` with no
+RFed code in between, over TCP on 127.0.0.1 (section 6, point 185), and then
+between nodes.
 
-Trying it showed something the standard does not have. **What Reticulum
-does with a request that is answered late, or never, depends on whether the
-request left as one Resource or as more than one** (under or over about a
-megabyte). Both are tried in `tests/stock.py`, and both were then seen
-between nodes (`tests/measure.py`, on the M5 on 2026-11-20):
+- **It arrives whole at every size.** RNS sends a Resource of a megabyte or
+  more in pieces of a megabyte: 3, 29 and 96 of them for 3, 30 and 100 MB.
+  On one machine 100 MB took 0.8 seconds. Between two real nodes the most
+  one hand-over may carry, 101 posts of 990,000 bytes, went with 2 more in
+  one round of 1.0 second (`tests/measure.py --only largest`).
+- **Reticulum tells the sender the outcome in every case tried:** rejected,
+  at once, when the other end does not accept the Resource; failed, about 5
+  seconds later, when the other end says nothing to it; failed, at once,
+  when the link closes in the middle; and by the link's own end, 15 seconds
+  later in the rig, when the line goes dead. The table is in section 6,
+  point 173.
+- **A slow check does nothing to the round.** Reticulum proves a Resource to
+  its sender before it hands it to the accepting program. `tests/measure.py
+  --only late`, between two real nodes on this build: 93,307 posts of 300
+  bytes, 30 MB as one hand-over, were still to offer when the offering node
+  started. Its round worked 5.9 seconds after it began, and all 93,307 were
+  crossed off. The node offered said 16.8 seconds after that what it had
+  taken in: all of them. Afterwards nothing was still to offer, the node
+  offered held each post once, and neither node wrote anything of the
+  5-second rule.
+- **What checking costs** on the M5: a post with no stamp 0.15 to 0.17 ms, a
+  post with a stamp 0.24 to 0.26 ms, and a message for a Distro with its
+  propagation stamp 6.7 to 6.9 ms, which is LXMF's own check (1,000 and
+  10,000 posts of 300 bytes, 200 and 1,000 messages, each lot handed over by
+  a scripted peer as one Resource; `tests/measure.py --only taking`). Each
+  time runs from Reticulum's word to the peer that its Resource is complete
+  to the node's line of what it took in. So 10,000 stamped posts are checked
+  in 2.6 seconds and 1,000 Distro messages in 6.9, and about 1,600 Distro
+  messages take as long as Reticulum waits for an answer to a request.
+
+The build before this one handed items over as the data of a request, and
+met two things there that are gone with it. A hand-over under about a
+megabyte that the peer checked for more than 11 seconds was a failed round,
+though the peer took all of it in: seen with 1,800 Distro messages. And a
+hand-over over about a megabyte that was never answered left the round open
+for as long as the link was up: seen still open after 900 seconds. Both came
+from what Reticulum does with a request, and that still holds for the one
+request node peer sync has left.
+
+**What Reticulum does with a request that is answered late, or never,
+depends on whether the request left as one Resource or as more than one**
+(under or over about a megabyte). Tried in `tests/stock.py`. It touches
+`/node/offer` alone now, whose data is over a megabyte from about 26,000
+entries on:
 
 | | A request in one packet or one Resource (under about 1 MB) | A request in more than one Resource (over about 1 MB) |
 |---|---|---|
-| Never answered | Reticulum tells the asking end that the request failed, about 11 seconds after it was delivered. A node's round ends there: seen 11.3 s after a hand-over of 642 kB arrived at a peer that says nothing. | Reticulum tells the asking end nothing while the link is up. A node's round stays open: seen still open 900 s after a hand-over of 1.28 MB arrived at a peer that says nothing. |
-| Answered after more than Reticulum's time | The asking end has been told "failed" by then, and the answer reaches no one. | The answer is taken whenever it comes: seen after 27.7 s. |
+| Never answered | Reticulum tells the asking end that the request failed, about 11 seconds after it was delivered. A node's round ends there. | Reticulum tells the asking end nothing while the link is up. A node's round stays open. |
+| Answered after more than Reticulum's time | The asking end has been told "failed" by then, and the answer reaches no one. | The answer is taken whenever it comes. |
 
-Two things follow for `/node/items`, and neither is fixed here, because the
-fix is a choice the standard has to make (points 147 and 148):
-
-- **A hand-over under about 1 MB that takes the peer more than about 11
-  seconds to check is a failed round, though the peer takes all of it in.**
-  Checking is cheap for posts and dear for Distro messages, whose stamp is
-  LXMF's own check: 0.15 ms for a post with no stamp, 0.25 ms for a stamped
-  post, 6.8 ms for a Distro message, on the M5. So about 1,600 Distro
-  messages in one hand-over are the most that fit Reticulum's time there,
-  and fewer on a slower machine. Seen between two real nodes with 1,800
-  Distro messages (0.85 MB): the offering node's round failed after 11.5
-  seconds, the peer had all 1,800 in after 12.4, and 20 seconds later the
-  next round offered the 1,800 again, the peer wanted none, and the round
-  worked. Nothing was lost, nothing was handed over twice, and no device was
-  handed anything twice. The cost is one failed round and its wait.
-- **A hand-over over about 1 MB that is never answered leaves the round
-  open, and the node says nothing.** The node runs one round at a time with
-  a peer, so nothing more is offered to that peer until the link closes or
-  the node is started again. A node of this standard always answers; the
-  case is a peer at fault, or an answer lost on the way: the answer is one
-  packet, and Reticulum sends a packet once. A hand-over over about 1 MB
-  that takes long to check is not a failed round: 106,000 posts (34 MB)
-  went from one real node to another in one round of 26.9 seconds, 20.4 of
-  them the peer's checking, which the offering node logged as a silence
-  under DESIGN_PRINCIPLES section 1.
+A node of this standard answers an offer of 100,000 entries in under a
+second (point 5), so either case needs a peer at fault, or an answer of one
+packet lost on the way. The standard says so now, in 9.1 (section 6, point
+147).
 
 **4. The bytes between two nodes in step, before this stage and after it.**
 Two nodes that list each other, joined through a relay of the rig's that
@@ -1530,9 +1746,11 @@ hours apart by default.
 peer, and no longer with what the peer stores.
 
 - **One item.** One post of 25 bytes, from the moment it is stored: one
-  link, one `/node/offer`, one `/node/items`, the link closed. 536 to 542
-  bytes went toward the offering node and 1,025 to 1,029 toward the other,
-  about 1.6 kB in all, in each of the three rounds the `step` run counts.
+  link, one `/node/offer`, one hand-over, the link closed. 637 to 646 bytes
+  went toward the offering node and 1,173 to 1,198 toward the other, about
+  1.8 kB in all, in each of the three rounds the `step` run counts. With the
+  request of the build before it was about 1.6 kB: a Resource is advertised,
+  asked for and proven in packets of its own.
 - **An entry of an offer is 39 bytes, and an id in its answer 18.**
 - **Building an offer** reads every item still to offer that peer, without
   its body, with the store's lock held: 11 ms for 10,000, 164 ms for
@@ -1545,14 +1763,13 @@ peer, and no longer with what the peer stores.
 - **Over Reticulum**, a scripted peer's offer of 100,000 entries (3.9 MB)
   was answered with 100,000 ids after 0.7 seconds, and one of 300,000
   entries (11.7 MB) after 2.3 seconds.
-- **Taking in** is 0.15 ms for a post with no stamp, 0.25 ms for a stamped
-  post and 6.8 ms for a Distro message (point 3).
-
-Not measured in this build: the memory of a node that hands over, or takes
-in, 100 MB in one `/node/items`. The first build measured an answer of 100
-MB at about 250 MB of memory for the node that made it. A hand-over is made
-the same way, whole in memory once, and is then the data of a request, which
-RNS packs once more.
+- **Taking in** is what checking costs (point 3).
+- **Memory.** The node holds one item of a hand-over in memory at either
+  end. What the two programs take while 102 MB pass is in section 6, point
+  182: the offering node goes from 27 MB to between 54 and 62, and the node
+  offered to between 105 and 114, which is stock Reticulum's own. The first
+  build made an answer of 100 MB whole in memory, at about 250 MB for the
+  node that made it.
 
 **6. How the hour of the hourly limit is counted.**
 
@@ -1562,8 +1779,9 @@ RNS packs once more.
   hand-over that is made 3600 seconds or more after it began, at that
   moment. So it is a fixed hour, not the last 60 minutes.
 - It is kept in memory. A node that is started again begins a new hour.
-- A hand-over counts when the node gathers it, with all its bytes as
-  `/node/items` lays them out. It still counts when it then does not arrive.
+- A hand-over counts when the node gathers it, with all its bytes as the
+  Resource's data lays them out. It still counts when it then does not
+  arrive.
 - An offer names no more than the two limits would let the node hand over
   if the peer wanted all of it. An item that does not fit is passed over,
   and the ones after it are still looked at.
@@ -1589,35 +1807,46 @@ ends by something Reticulum itself reports:
 | No path to the peer is known | Nothing is sent. The round is noted as failed, and the network is asked for the path. | "no path to it is known" |
 | The peer has stopped, and the node still has its path | Reticulum gives up the link it tried to open, and reports it closed. | about 12 s after the round began: "the link: it timed out" |
 | The peer closes its link in the middle | Reticulum reports the link closed. | at once: "the link: the peer closed it" |
-| A request is refused | The refusal is the answer. | "/node/offer was refused: not_a_peer", "/node/items was refused: throttled" |
-| A request that left in one packet is never answered | The packet's own receipt times out at Reticulum's request timeout. The node then closes the link. | about 12 s after the request arrived |
-| A request that left as one Resource is never answered, or is answered too late | RNS reports the request as failed, at the same timeout. | 11.3 s after it arrived (`tests/measure.py`); and in `tests/stock.py` |
-| A request that left as more than one Resource is never answered | Nothing. The round stays open while the link is up. | still open after 900 s (`tests/measure.py`); and in `tests/stock.py` |
-| An answer of one packet is back before Reticulum has noted the request | Reticulum drops the answer. For the asking node the request was never answered, and the round ends as in the row for one packet above. | the drop is tried in `tests/stock.py`; between two real nodes it was seen once, and that run was stopped before the round ended (point 171) |
+| An offer is refused | The refusal is the answer. | "/node/offer was refused: not_a_peer", "/node/offer was refused: throttled" |
+| An offer that left in one packet is never answered | The packet's own receipt times out at Reticulum's request timeout. The node then closes the link. | about 12 s after the offer arrived |
+| An offer that left as one Resource is never answered, or is answered too late | RNS reports the request as failed, at the same timeout. | in `tests/stock.py` |
+| An offer that left as more than one Resource is never answered | Nothing. The round stays open while the link is up. | in `tests/stock.py` |
+| The peer does not accept the hand-over | Reticulum reports the Resource rejected, at once. | "the hand-over of 1 item(s) was not accepted by the peer" |
+| The peer says nothing to the hand-over | Reticulum advertises the Resource again, gives it up, and reports it failed. | about 5 s after the offer arrived: "the hand-over of 1 item(s) did not arrive whole" |
+| The link closes in the middle of a hand-over | Reticulum reports the Resource failed, and then the link closed. | at once |
+| The line goes dead in the middle of a hand-over | Reticulum gives the link up by itself, and reports the Resource failed. | 15 s after the line died, in the rig |
+| An answer of one packet is back before Reticulum has noted the request | Reticulum drops the answer. For the asking node the offer was never answered, and the round ends as in the row for one packet above. | the drop is tried in `tests/stock.py`; between two real nodes it was seen once, in the build before, for the answer a hand-over then had (point 171) |
 | The peer's answer, a Resource, breaks off on a link that stays up | Reticulum tells the asking program nothing. So the answering node closes the link when its answer does not arrive, and the asking node's round ends by that. | the first half tried with stock RNS alone; the node's own closing is in the code and no check makes an answer break off |
 
-Only the answer to `/node/offer` that names ids is a Resource now. `[true,
-[]]`, `[true]` and every refusal leave as one packet, and Reticulum reports
-nothing about whether a packet arrived, so the answering node cannot know
-that one of those was lost (point 149).
+Only the answer to `/node/offer` that names ids is a Resource. `[true, []]`
+and every refusal leave as one packet, and Reticulum reports nothing about
+whether a packet arrived, so the answering node cannot know that one of
+those was lost (point 149). A hand-over has no answer.
 
 **8. Whether anything of 9 to 11 cannot be met on stock RNS 1.5.2 and LXMF
 1.1.1, or only through a call they do not document.** One thing cannot: a
-round with a hand-over over about 1 MB that is never answered is not ended
-by Reticulum (point 3 above, and point 147). Everything else can be met.
-The calls that are not documented are in section 5; the ones node peer sync
-uses:
+round whose offer is over about 1 MB and is never answered is not ended by
+Reticulum (point 3 above, and point 147). Everything else can be met. The
+hand-over itself needs no call that is not documented: a Resource made from
+an open file with its two callbacks, a link's resource strategy and its
+callbacks for a Resource that is advertised and one that has concluded,
+and the four things Reticulum tells of an advertised Resource are all in
+RNS's reference. The calls that are not documented are in section 5; the
+ones node peer sync uses:
 
 - **What a propagation stamp is worth.** `LXStamper.validate_pn_stamp`, as
   before.
 - **The answer to `/node/offer` as one Resource, and its outcome.** The two
   arguments `request_id` and `is_response` of `RNS.Resource`, as for a
   pulled page. The answers at the old address use them too.
-- **Ending a round whose one-packet request is never answered.**
+- **Ending a round whose one-packet offer is never answered.**
   `RequestReceipt.packet_receipt`, as for a push.
-- **Following a request on its way out, for the 5-second watch.**
+- **Following an offer on its way out, for the 5-second watch.**
   `RequestReceipt.resource` and `Resource.progress_callback`, as for a push.
   They only feed a log line.
+- **Telling a hand-over the peer did not accept from one that broke.**
+  `Resource.REJECTED`. RNS documents `COMPLETE` and no other status. It
+  only words a log line: the round has failed either way.
 - `Link.teardown_reason` is read only to word a log line.
 
 Two facts about stock RNS that the first build met still hold, both tried in
@@ -1626,7 +1855,8 @@ megabyte, one Resource after another, and tells both ends once, after the
 last; and an answer that is back before `Link.request` has noted its request
 is dropped by the asking side, which is why the rig's scripted peers wait
 0.05 seconds before they answer. Real nodes do not wait, and in one run of
-the triangle a node's `[true]` was dropped this way (point 171).
+the triangle, in the build before, a node's `[true]` to a hand-over was
+dropped this way (point 171). A hand-over has no answer now.
 
 One fact about stock LXMF that this build met: LXMF announces a node's
 propagation node 20 seconds after it is switched on. Between two nodes that
@@ -1928,11 +2158,16 @@ uses four of the earlier ones in new places: the table names each place.
 The three changes at `161a818` add no call into RNS or LXMF, documented or
 not: the remembered ids are the node's own store, and the other two are a
 default and the data of a request the node already made.
-The rebuild of node peer sync adds none either. It follows a round's
-requests on their way out with the two calls a push is followed with
-(`RequestReceipt.resource` and `Resource.progress_callback`), and it no
-longer sends items as an answer's Resource: a hand-over is the data of a
-request, which `Link.request` documents. The table names each place.
+The rebuild of node peer sync added none either. It follows a round's offer
+on its way out with the two calls a push is followed with
+(`RequestReceipt.resource` and `Resource.progress_callback`). The hand-over
+as a Resource adds one, the constant `Resource.REJECTED`, which only words a
+log line. A hand-over itself is made and taken with documented calls alone:
+`RNS.Resource` with an open file, `callback` and `progress_callback`; a
+link's `set_resource_strategy` with `ACCEPT_APP`, `set_resource_callback`
+and `set_resource_concluded_callback`; `get_data_size` of a Resource that is
+advertised; and `status` and `data` of one that has concluded, as RNS's
+Filetransfer example reads them. The table names each place.
 Hearing announces (`RNS.Transport.register_announce_handler` with
 `aspect_filter` and `receive_path_responses`), a link out with
 `Link.identify`, `RNS.Link` with its two callbacks, and `Link.request` with
@@ -1947,12 +2182,13 @@ and `Packet.send`).
 | `Link.link_id` (attribute) | `link.py`, `link_id()`, which `peers.py` and `old.py` use too | RNS hands a request handler the link's id and nothing else, and has no getter for a link's id. The node needs it to find the link a request came on. |
 | `RNS.Resource(..., request_id=, is_response=)` (two arguments) | `link.py`, `Links.page`; `peers.py`, `send` | Section 3.5 wants a page sent as a Resource whatever its size, and its proof. RNS itself sends a small answer as a plain packet and reports no proof of it. With these two arguments the node's own Resource is the answer to the request, as RNS does for a large answer. Node peer sync sends the answer to `/node/offer` that names ids, and the answers at the old address, the same way: without compression, and so that the node learns whether its answer arrived (section 3, stage 5, point 7). |
 | `RequestReceipt.packet_receipt` (attribute) | `link.py`, `Links._push`; `peers.py`, `Round.ask` | RNS 1.5.2 never reports "failed" for a request that left in one packet and is not answered. The packet's own receipt does time out, at Reticulum's request timeout, and setting its timeout callback is documented. This is how the node learns "no answer within Reticulum's own request timeout" (section 3.4), and how a round ends whose request is never answered (section 9.1). |
-| `RequestReceipt.resource` (attribute) and `Resource.progress_callback()` (method) | `link.py`, `Links._push`; `peers.py`, `Round.ask` | For a push too large for a packet, and for a round's `/node/offer` or `/node/items` that is. RNS documents no way to follow a request on its way out, and the 5-second rule needs to see that it keeps moving. In a round they only feed a log line. |
+| `RequestReceipt.resource` (attribute) and `Resource.progress_callback()` (method) | `link.py`, `Links._push`; `peers.py`, `Round.ask` | For a push too large for a packet, and for a round's `/node/offer` that is. RNS documents no way to follow a request on its way out, and the 5-second rule needs to see that it keeps moving. In a round they only feed a log line. |
 | `Link.rtt` (attribute) | `link.py`, `Links.fast` | The 5-second rule does not hold on a low data rate link (round trip over 1 second). RNS has no getter for a link's round trip. |
 | `LXStamper.stamp_workblock`, `LXStamper.stamp_value` | `channels.py`, `stamp_value` | LXMF documents no stamper calls at all. The standard names these two (section 4.2). |
 | `LXMRouter.lxmf_propagation` (method: extended in a subclass, and called) | `propagation.py`, `Router` and `Propagation._upload` | The one place every message passes on its way into LXMF's store. LXMF has no callback there, and no entry that takes a message which arrived on another link (point 2 of section 3 above). Since stage 5 the node also keeps the `stamp_value` LXMF hands it there: what the stamp of a message LXMF took in is worth (section 9.2). |
 | `LXStamper.validate_pn_stamp` | `propagation.py`, `Propagation._upload`; `distros.py`, `Distros._sync`; `peers.py`, `Peers.take` | LXMF documents no stamper calls. The standard names this one (sections 5.5 and 9.3). Its third answer is what the stamp is worth, which section 9.2 has a node tell its peers; LXMF has no other call that says it. |
 | `Link.teardown_reason` (attribute) | `peers.py`, `Round._down` | RNS has no getter for why a link closed. The node reads it only to say in its log whether a round's link timed out or the peer closed it. The round ends the same either way. |
+| `Resource.REJECTED` (constant) | `peers.py`, `Offering._handed` | RNS documents `Resource.COMPLETE` and no other status. Reticulum sets this one when the other end does not accept a Resource, and RNS has no documented way to tell that from a Resource that broke on its way. The node reads it only to say in its log which of the two ended a hand-over. The round has failed either way, and what the hand-over held stays to offer. |
 | `LXMRouter.message_get_request` (method) | `propagation.py`, `Propagation._lxmf_get` | LXMF's own handler for `/get`. There is no other way to give a device LXMF's `/get` on RFed's link without copying it. It also gives position 5 of the hello: the length of the list `/get` would give the caller. |
 | `LXMRouter.client_propagation_messages_received` (attribute) | `propagation.py`, `Propagation._upload` | LXMF's own count of what clients uploaded, which its upload handler adds to. Kept right so that LXMF's statistics stay true. |
 | `RNS.Transport.interfaces` (list), an interface's `OUT`, `online` and `mode`, and the arguments `packet_type`, `context_flag` and `attached_interface` of `RNS.Packet` | `distros.py`, `Distros.send_on` | Section 5.2 has the node send on an announce it did not sign. RNS documents one way to announce, `Destination.announce`, and it signs with the private key of an address the program answers at. The node holds no Distro's key. A plain announce packet is stopped inside RNS when the address is neither local nor known by a path; a packet with its interface named passes. So the node sends one on each interface RNS would announce a local address on. |
@@ -1989,13 +2225,20 @@ How an RNS or LXMF update that changes one of these would show:
   Reticulum gives. What a stamp is worth is tried through the node by the
   `forms`, `costs` and `old` runs, where a scripted peer is told each item's
   value and the stamps are made to be worth exactly so much.
-- For the rebuild, `tests/stock.py` tries what a hand-over leans on, now
-  that it is the data of a request: requests of 0.1, 3, 30 and 100 MB
-  arriving whole in one call of the handler; an answer that comes after
-  Reticulum's request timeout, to a request of one Resource (the asking end
-  has been told "failed", and is not handed it) and to one of two Resources
-  (it is handed it); and a request of two Resources that is never answered
-  (the asking end is told nothing).
+- For the rebuild, `tests/stock.py` tried what a hand-over leaned on while
+  it was the data of a request. What stays of that is what an offer leans
+  on: requests of 100 kB and 3 MB arriving whole in one call of the handler;
+  an answer that comes after Reticulum's request timeout, to a request of
+  one Resource (the asking end has been told "failed", and is not handed it)
+  and to one of two Resources (it is handed it); and a request of two
+  Resources that is never answered (the asking end is told nothing).
+- For the hand-over as a Resource, `tests/stock.py` tries a Resource that
+  comes with no request: 0.1, 3, 30 and 100 MB arriving whole from an open
+  file; what the accepting end is asked and handed; one the other end does
+  not accept, one it says nothing to, and one whose link closes in the
+  middle, each with what the sender is told; and the sender told complete
+  though the receiving program's callback takes 15 seconds (section 6, point
+  185).
 
 In the checks, the scripted device makes and weighs its stamps with the same
 LXStamper calls, and `tests/peer.py` reads three attributes of LXMF's router
@@ -2029,6 +2272,20 @@ program's memory as it starts it, and changes no file of the program
 (section 3, stage 5, point 6). `tests/stock.py` follows its large requests
 with `RequestReceipt.resource`, `Resource.progress_callback` and
 `Resource.total_segments`, as before.
+
+The checks of the hand-over as a Resource use three more things RNS does
+not document for a program's use. The scripted peer and `tests/stock.py`
+read the statuses of a Resource other than `COMPLETE`, to say what a sender
+was told: rejected, or failed. `tests/stock.py` reads `i` of a Resource
+that is advertised, which piece of how many it is. And `tests/run.py` reads
+`Link.teardown_reason`, to see that it was the node that closed a link.
+Three things of the rig's own are new as well. Its relay between two nodes
+can stop passing bytes at a byte a check names, in both directions and
+without a word to either node. `tests/harness.py` reads a program's memory
+with macOS's `vmmap`. And the rig's waits on a node's log now look at each
+line once: before, a wait read every line again at each new one, which
+held a node up while it wrote thousands of lines (found when taking in
+10,000 posts measured 4.3 seconds where it takes 1.7).
 
 ## 6. Where the standard could not be met as written, or had to be read one way
 
@@ -3150,7 +3407,10 @@ for anything the code cannot do as written, and for what the text leaves
 open, with the choice that was made. Where LXMF has an answer the node does
 as stock LXMF 1.1.1 does, and the point says so. Nothing in `RFed-spec-next`
 was edited. The points of stage 5's first build that this build replaced are
-named at the end.
+named at the end. These points were written for the build before the one
+that stands, whose hand-over was the request `/node/items`. They are left
+as they were written. Points 147 to 149, 154, 159, 160, 164, 166 and 171
+are changed or gone since, and the part after this one says how.
 
 **Could not be done as written on stock RNS**
 
@@ -3450,43 +3710,425 @@ the 10-second round between nodes of this standard, which is gone:
   costs when every round sends the whole list) are the "before" of point 4
   there now.
 
+### The hand-over as a Resource: sections 9 to 11 at `c6b3398`, read against the node
+
+The brief for this stage: hand items to a peer as LXMF does, as a Reticulum
+Resource with no answer asked, and take `/node/items` away (the standard's
+section 9, revised at `c6b3398`). It asked for nine groups of checks, for
+five points to be settled by trying, and for every place where the code and
+sections 9 to 11 differ or the text leaves something open. Where LXMF has an
+answer the node does as stock LXMF 1.1.1 does, and the point says so.
+Nothing in `RFed-spec-next` was edited. The points of the build before that
+this one replaced are named at the end.
+
+**Built first, and replaced.** The build before this one (`44eb7e7`) handed
+the items a peer wanted over as the data of a request, `/node/items`, and
+crossed them off on the peer's answer, `[true]` or `[false, "invalid"]`.
+That request, its handler and its three answers are gone; the rest of node
+peer sync, and everything toward old-version nodes, is as it was built.
+
+**What is now true of the hand-over**
+
+172. **The hand-over is one Reticulum Resource on the link of the offer,
+    with no request and no answer.** When `/node/offer` is answered with
+    ids, the offering node sends the items wanted as one Resource: the bytes
+    `/node/items` carried without the msgpack around them, the items one
+    after another in the order asked (`Offering._wanted` in
+    `rfed/peers.py`). LXMF's `LXMPeer` hands its messages over the same way.
+    Checked:
+    - byte by byte, by a scripted peer that is handed a post, a Distro
+      message and a Distro Sync message with their stamps and a post with
+      none, and reads the data against the layout (`forms`);
+    - between two real nodes with one item (the rounds of the `step`,
+      `sync`, `costs` and `backup-sync` runs), with 2,000 posts in one
+      hand-over of 2.1 MB, which Reticulum sent in three pieces, and with
+      2,401 Distro messages in one of 0.67 MB, one piece (`handover`);
+    - with the most one hand-over may carry (`tests/measure.py`): 103 posts
+      of 990,000 bytes, 102 MB, went in one round of 1.0 second as a
+      hand-over of 101 posts and one of 2.
+
+    Each arrived whole, was stored once and was crossed off: the checks read
+    the stores of the stopped nodes.
+173. **What was handed over is crossed off when Reticulum reports the
+    Resource complete** (`Offering._handed`), as `LXMPeer` marks its
+    messages handled when its Resource concludes, and by nothing else. A
+    Resource that does not complete, or that the peer does not accept, is a
+    failed round: what it held stays to offer, and the wait is the one after
+    any failed round. Reticulum reports each of these by itself, and the
+    node sets no timer for any:
+
+| What happens to the hand-over | What Reticulum reports, and when | Checked in |
+|---|---|---|
+| The peer does not accept it | Rejected, at once. The node says "the hand-over of 1 item(s) was not accepted by the peer". | `forms` |
+| The peer says nothing to it: a scripted peer whose link accepts no Resource, which is Reticulum's own setting for a link | Reticulum advertises the Resource again, gives it up and reports it failed. The round counted as failed 5.1 seconds after the offer arrived for a hand-over of 0.1 MB, and 5.3 for one of 3.1 MB in three pieces, in the three runs. | `handover`, `forms` |
+| The peer closes its link as the Resource begins to arrive | Failed, at once, and then the link closed. | `forms` |
+| The line between the two nodes goes dead in the middle: the rig's relay passes nothing more when 1.52 MB of 2.1 MB have passed, and tells neither node | Reticulum gives the link up at both ends. The offering node's round counted as failed 15.0 seconds after the line died. The node offered said 12.3 seconds after it that the hand-over did not arrive whole, and took nothing of it, the piece that had arrived included. | `handover` |
+
+    In each case the items were offered again after the wait of 20 seconds,
+    or at the peer's announce where the check sent one, and were then handed
+    over and stored once.
+174. **A hand-over that the peer needs long to check is a round that works**
+    (point 148, turned round). Reticulum proves a Resource to its sender
+    before it hands it to the receiving program: with stock RNS alone the
+    sender is told complete though the receiving program's callback takes 15
+    seconds. Between two real nodes, 2,400 messages for one Distro and one
+    for another went as 0.67 MB in one piece. The round worked as soon as
+    the Resource had arrived, and every item was crossed off. The node
+    offered then checked 2,401 propagation stamps for 16.2 to 16.6 seconds
+    in the three runs, longer than the 11.3 seconds after which Reticulum
+    gives a request up. The offering node began no other round with it
+    meanwhile, and nothing was offered twice (`handover`).
+
+    The same with more than a megabyte (`tests/measure.py --only late`):
+    93,307 posts of 300 bytes, 30 MB as one hand-over, were still to offer
+    when the offering node started. Its round worked 5.9 seconds after it
+    began, and all 93,307 were crossed off. The node offered said 16.8
+    seconds after that what it had taken in: all of them. Afterwards nothing
+    was still to offer, the node offered held each post once, and neither
+    node wrote anything of the 5-second rule.
+175. **Which Resources the node accepts** (`Peers._accepts`). Reticulum asks
+    the node about every Resource that comes with no request on a link at
+    `rfed.link`. The node accepts one only on a link where it has answered a
+    peer's offer with ids, while that caller is still a peer and is not held
+    off. Not accepted, each tried with a post the node would take from a
+    peer it had asked for it:
+    - from a caller that has shown no identity;
+    - from a caller that is no peer: a node whose announce has not been
+      heard, and a device;
+    - from a peer, on a link where its offer was answered `[true, []]`: the
+      node asked for nothing there;
+    - from a peer that is held off: on a new link, and on a link where the
+      node had asked it for a post before the hold began.
+
+    In each case the sender was told at once that its Resource was rejected,
+    nothing was stored or fanned out, and nobody was held off for it: the
+    peer's next offer was answered as before (`forms`). One branch is
+    checked on the node's own code alone (`pieces`): a caller that has been
+    forgotten as a peer while its link is still up. Its 14 days cannot be
+    waited for with a link open.
+176. **An item that does not pass** (`Peers.take_in`). The node keeps the
+    others of the hand-over, closes the link, and holds the peer off for 180
+    seconds, as LXMF tears the link down and throttles the peer. Eleven ways
+    a scripted peer can make one, each with a scripted peer of its own
+    (`forms`): a post that was not asked for; a Distro message that was not
+    asked for; a post whose stamp is worth less than the node asks; a stamp
+    of 31 bytes; a post under another channel's hash; a Distro message that
+    does not begin with its address; a Distro message with no stamp; a
+    Distro Sync message whose stamp does not cover the mark; a post the node
+    asked for on another link of the same peer; data that ends in the middle
+    of an item; and a post with msgpack around it, as `/node/items` carried
+    one. In each:
+    - Reticulum had told the peer that its Resource was complete before the
+      node looked inside;
+    - the posts that pass were stored and pushed, and the other was stored
+      under no id;
+    - the node closed the link: the peer saw it closed by the other end;
+    - the peer's offer on a new link was refused `[false, "throttled"]`, and
+      a Resource it sent was not accepted, there and on a link where the
+      node had asked it before;
+    - the node's own rounds toward that peer went on: a post made at the
+      node meanwhile was offered to each of the eleven and handed to each;
+    - 181 seconds after the last of them was held off, each one's offer was
+      answered again, and a Resource was accepted again on the link where
+      the node had asked before.
+
+    A restart ends the hold: a peer refused a moment before the node is
+    stopped is answered when the node is up again.
+
+    And between two real nodes (`handover`). A post whose stamp is worth 2
+    stands in a node's store as worth 5, put there by the check while the
+    node was stopped. The node offers it as worth 5, its peer asks for it,
+    and it is handed over. Reticulum reports the Resource complete, so the
+    offering node's round has worked and the post is crossed off. Its peer
+    finds the stamp worth 2 where a post needs 4, does not store the post,
+    and holds the offering node off: the next post made there is refused
+    `throttled`, and that round fails. (The offering node has closed the
+    link itself by then, its round having worked.) The node that holds it
+    off is then stopped and started; the next offer that reaches it is
+    answered, and holds the new post alone. The post that did not pass is
+    not offered again.
+177. **An item left out with no fault of the peer's** leaves the link up and
+    holds nobody off, and the items behind it are taken. With a scripted
+    peer: a post whose channel hash became a Distro Address at the node, and
+    a Distro message whose Distro the last device left, each after the node
+    had asked and before the hand-over (`forms`); and a post larger than the
+    node's whole storage, from a scripted peer and from a real node
+    (`small`). Between two real nodes: while the node offered checked the
+    2,401 messages of point 174, the one device registered under the second
+    Distro left it. 2,400 were taken in, the link stayed up, the next offer
+    was answered, and the message left out was not in it (`handover`). The
+    peer has crossed such an item off and does not offer it again (point
+    166).
+178. **An error of the node's own while it takes a hand-over in** can be
+    answered to nobody: Reticulum has told the peer that its Resource
+    arrived. The node writes the error to its log. The items it had stored
+    by then are kept, the ones behind are not taken, and that peer has
+    crossed all of them off. The link is not closed and the peer is not held
+    off: nothing of the peer's was at fault. Checked on the node's own code
+    alone, with the fan-out made to fail for the second of three posts
+    (`pieces`). It is 9.3's paragraph before the last, and it is the same at
+    an LXMF node. An error of the node's own while Reticulum asks it whether
+    it accepts a Resource is written to the log too, and that Resource is
+    not accepted.
+179. **`/node/items` is gone:** its handler and its answers `[true]`,
+    `[false, "invalid"]` and `[false, "failed"]`. A peer that sends it gets
+    no answer (checked: none after 5 seconds). `/node/offer` keeps its five
+    refusals.
+180. **As before, and checked again on this build:** what the node stores
+    while a round runs goes on the same link, in that round's next turn
+    (`forms`); the two limits and the hour (`allowance`, and `pieces` for
+    the turn of an hour of its real length); three nodes in a line (`sync`)
+    and in a triangle (`costs`); a home node and a backup node
+    (`backup-sync`); old and new together, against the scripted old-version
+    node and the real one (`old`, `real`).
+
+**The points the brief asked to settle**
+
+181. **Compression is left as Reticulum has it, as LXMF leaves it.** The
+    items are encrypted and do not shrink. RNS 1.5.2 tries to compress each
+    piece of a Resource of up to 64 MiB and none of a larger one, and sends
+    a piece that did not shrink as it was: with compression left on, no
+    piece of the hand-overs tried went compressed. So the trying costs time
+    and saves nothing. Measured with stock RNS alone on the M5, from the
+    first byte until the sender is told complete, in the three runs: 30 MB
+    took 2.1 to 2.2 seconds with compression as it comes and 0.25 with it
+    turned off; 100 MB took 0.8 seconds either way, since nothing is tried
+    there. That is about 0.065 seconds for each megabyte up to 64, so about
+    4 seconds for the costliest hand-over, one just under 64 MiB. The
+    brief's bound is real time at 100 MB, and there it costs nothing. The
+    node passes Reticulum no word on compression, as LXMF passes none.
+182. **Memory at both ends.** The node reads a hand-over item by item at
+    both ends. The offering node writes the items to a file as it reads them
+    from its store, and gives Reticulum the file. Reticulum hands the
+    accepting node the whole Resource as an open file, and the node reads
+    one item at a time from it. So the node itself holds one item in memory,
+    whatever the size of the hand-over. Measured between two real nodes on
+    the M5 (`tests/measure.py --only largest`), as each program's own memory
+    the way macOS counts it (`vmmap`), read 10 seconds after the round, with
+    the most it has been in brackets:
+
+| | The offering node | The node offered |
+|---|---|---|
+| At rest, with a device and nothing stored | 27 MB | 27 MB |
+| After a hand-over of 12 MB | 45 MB (46) | 44 MB (45) |
+| After one of 32 MB | 50 MB (51) | 46 MB (47) |
+| After 102 MB, handed over in 1.0 second | 54 to 57 MB (57 to 62) | 105 to 106 MB (105 to 114) |
+
+    What grows at the node offered is stock Reticulum's. It keeps each piece
+    it has finished, about a megabyte as it arrived and a megabyte as it was
+    put together, until a thread of its own that watches the piece wakes
+    again, about a second later. At the 100 MB a second of one machine those
+    pieces pile up: at the moment a hand-over of 102 MB concluded, 15 of
+    them were alive in the node, holding 28 MB, and four seconds later none
+    was. macOS goes on counting that memory to the program afterwards,
+    though nothing holds it. Stock RNS alone, with nothing of RFed's in
+    either program, shows the same (`tests/stock.py`): a receiving program
+    at 34 to 40 MB is at 38 to 49 after 30 MB that came at 13 to 14 MB a
+    second, and at 97 to 106 after 100 MB that came at 124 to 125 MB a
+    second. The 30 MB and the 100 MB that follow, with compression turned
+    off, leave it at 99 to 109 and at 101 to 110. The sending program stays
+    between 52 and 77 MB. The slower a hand-over comes, the fewer pieces are
+    alive at once. Not measured: a hand-over over a link of a real network's
+    speed.
+183. **What the accepting side is asked, and that one hand-over is taken in
+    once.** Reticulum sends a Resource of more than about a megabyte in
+    pieces of a megabyte and advertises each piece by itself. It asks the
+    accepting program once for each piece, in their order: 1, 3, 29 and 96
+    times for 0.1, 3, 30 and 100 MB (stock RNS alone). Each time it tells
+    the program the size of the whole Resource and how many pieces there
+    are. It hands the program the Resource once, after the last piece, as an
+    open file, and tells the sender once. So the node answers the question
+    of point 175 for every piece, and takes a hand-over in once. For the 2.1
+    MB in three pieces (`handover`), and for the hand-overs of 30 MB, of 100
+    MB and of 2 MB that `tests/measure.py` made, each of more than one
+    piece, it wrote one line of what it took in for each hand-over, and the
+    stores hold each item once. The `handover` run reads every such line of
+    its whole run: four hand-overs that arrived whole, one line each, and
+    one line for the one that broke. A node made
+    to take every hand-over in twice was noticed by that check and by one of
+    `forms`. Since the question comes with every piece, a later piece is
+    refused when the peer has been held off or forgotten since the first.
+    Reticulum then tells the sender, whose round fails with the items still
+    to offer. That case was not tried.
+184. **Point 171 can still happen with `/node/offer`, for the answers that
+    are one packet:** `[true, []]` and the five refusals. An answer that
+    names ids leaves as a Resource, as before. A hand-over is no answer at
+    all, so the case as it was seen, a lost `[true]` to a hand-over, is
+    gone. In the three runs 76 offers between two real nodes were answered
+    `[true, []]` and 3 were refused, each in one packet, and none was lost:
+    189 rounds between two real nodes worked, and none failed for an answer
+    that did not come. The one round in each run that ended at Reticulum's
+    request timeout is the one the `forms` run brings about, with a scripted
+    peer that never answers. The single runs made before the three, with 45
+    such answers, show the same. So it was not seen in this build; the build
+    before saw it once in 24 runs of the triangle. When it does happen, the
+    round fails at Reticulum's request timeout, about 12 seconds, and the
+    offer is made again after the wait of 20. With a lost `[true, []]`
+    nothing the peer wanted is late; only an item stored at the offering
+    node in that half minute waits for the next round.
+
+**Stock RNS alone**
+
+185. **`tests/stock.py` tries a Resource with no request as a hand-over uses
+    one,** with no RFed code in either program, over TCP on 127.0.0.1. Seven
+    checks are new, which makes 39:
+    - 0.1, 3, 30 and 100 MB, sent from an open file, arrive whole, and the
+      sender is told complete; the three larger ones go in 3, 29 and 96
+      pieces;
+    - what the accepting end is asked, and what it is handed (point 183);
+    - the same 30 and 100 MB with compression turned off arrive whole too,
+      and with it left on no piece went compressed (point 181);
+    - a Resource the other end does not accept: the sender is told at once,
+      at 0.1 MB and at 3 MB, where the first piece is refused and no further
+      one is advertised; the link stays up;
+    - a Resource the other end says nothing to: Reticulum advertises it
+      again, gives it up by itself, and tells the sender that it failed; the
+      link stays up;
+    - a link that closes in the middle of a Resource, as the tenth of the 29
+      pieces of 30 MB begins: the sender is told at once that the Resource
+      failed, and then that the link closed; the receiving program is told
+      once that the Resource did not arrive, and is handed nothing of the
+      nine pieces that had;
+    - the sender is told complete though the receiving program's own
+      callback takes 15 seconds.
+
+    The checks of a request with large data stay, since `/node/offer` is
+    one. Two notes say what was measured of compression and of memory
+    (points 181 and 182).
+
+**Not proven**
+
+- A peer that accepts a hand-over and then stops in the middle with its link
+  up. Tried were: not accepted, nothing said, the link closed, and the line
+  dead, where the link dies too. Stock RNS has a watch of its own at the
+  sending end for a Resource whose parts are no longer asked for; that was
+  read in its source and not tried.
+- A later piece of a hand-over that is not accepted (point 183).
+- Anything over a real distance. Every run was on one machine, over TCP on
+  127.0.0.1. The times of point 173 are Reticulum's for links with a round
+  trip of about a millisecond, and the memory of point 182 is for 100 MB a
+  second.
+- That a caller forgotten as a peer is no longer accepted on a link still
+  up: checked on the node's own code, not over a link (point 175).
+- How often point 171 shows with `/node/offer` over a real network. It was
+  not seen in this build: 79 answers of one packet between two real nodes in
+  the three runs, and none lost. The build before saw it once in 24 runs of
+  the triangle, on the same machine.
+- A round whose offer of more than about 26,000 entries is never answered
+  still does not end while its link is up (point 147). The standard says so
+  now, in 9.1.
+
+**Where the code and sections 9 to 11 differ, and what the text leaves open**
+
+No place was found where the node does other than sections 9 to 11 at
+`c6b3398` say. The text took in the readings of points 150, 152, 153, 156,
+157, 160, 161 and 164 to 166, and nothing changed in the node for them. What
+follows is what the text leaves open, each with what was chosen.
+
+186. **One answer with ids opens that link for hand-overs for as long as it
+    is up.** 9.2 has a node accept a Resource "only on a link where it has
+    asked for items". The node does not count Resources against answers:
+    after one answer with ids it accepts any number of Resources on that
+    link from that peer, until the link closes. What a peer can do with that
+    is bounded by the check of every item: an item whose id the node did not
+    ask for on that link does not pass, and the peer is held off for it.
+    Stock LXMF is wider here: it accepts a Resource on any link at its
+    propagation address, whether or not it answered an offer there.
+187. **Nothing limits a hand-over at the node that accepts it.** The limits
+    of 9.2 and section 10 are the sender's. A node of this standard hands
+    over at most 100 MB at once. A peer at fault can send more, and
+    Reticulum writes all of it to the accepting node's disk before the node
+    sees any of it. Stock LXMF has a limit at the accepting end, which it
+    announces, and refuses a larger Resource when it is advertised. The
+    standard gives a node no such limit and no place to announce one, so
+    none was added. For the standard to decide.
+188. **The hold begins when the node has gone through the whole hand-over,**
+    not at the item that did not pass. Until then that peer's other links
+    are served as before: an offer is answered and a Resource is accepted.
+    The link of the hand-over is then closed. Other links of that peer stay
+    up, and its offers and Resources on them are refused. The text has "then
+    closes the link and holds the peer off" and no more.
+189. **Stock LXMF accepts a Resource from a peer it has throttled; the node
+    does not.** LXMF looks at its throttle when a peer offers, and not when
+    a Resource is advertised. 9.3 has the node accept no Resource from a
+    peer it holds off, and the node does that, on every link of that peer.
+190. **At the node's other addresses nothing is set.** On a link at
+    `rfed.node` a Resource that comes with no request is not accepted and
+    its sender is told nothing: that is Reticulum's own setting for a link,
+    and the Resource ends when Reticulum gives it up. At `lxmf.propagation`
+    LXMF's own rule decides, as at any LXMF propagation node. Devices are on
+    links at `rfed.link`, where point 175 holds for them too.
+191. **The watch of DESIGN_PRINCIPLES section 1 on a hand-over** (point 154,
+    changed). The offering node follows its Resource on the way out, and
+    writes its line when the Resource moves again after more than 5 seconds
+    of silence on a fast link. A peer's slow check no longer shows there:
+    Reticulum has reported the Resource complete before the check begins.
+    The node offered writes one line when it has gone through the hand-over,
+    and nothing while it checks.
+192. **In the rig, the first round with a peer that has just been started
+    again can fail once.** A Reticulum instance that does not run transport
+    still passes an announce on when it has just heard a path request for
+    that address: with one hop more, and itself as the way. In the rig every
+    node is joined to the rig's own Reticulum as well as to its peers. A
+    node that asks for the path to a restarted peer can so be told a way
+    through the rig's Reticulum, which carries no links. The link then does
+    not come up, Reticulum gives it up after 18 seconds, the round counts as
+    failed, and the next one goes the direct way. Seen each time the
+    `handover` run starts a node again; its check reads the rounds up to the
+    first that worked. It is stock RNS's behaviour and the rig's layout, and
+    nothing of the node's.
+
+**Points of the build before that this build replaced.** They tell the
+hand-over as a request, which is gone:
+
+- 147: gone for a hand-over, which Reticulum gives up by itself when it gets
+  no further (point 173). It stands for an offer of more than about 26,000
+  entries.
+- 148: gone (point 174).
+- 149: its `[true]` went with `/node/items`. The rest stands: `[true, []]`
+  and the refusals are one packet, and the answering node cannot know that
+  one was lost.
+- 154: changed (point 191).
+- 159: gone with the request. Data that is not laid out as a hand-over is
+  now read as one that ends in the middle of an item: nothing of it is
+  taken, the link is closed and the peer is held off (point 176).
+- 160: its half on an answer to `/node/items`. The half on an answer to
+  `/node/offer` stands.
+- 164: "the peer's two requests" are its offers and its Resources now. 166:
+  where it says the answer is `[true]`, Reticulum's report that the Resource
+  is complete stands now.
+- 171: gone for a hand-over (point 184).
+- Section 3, stage 5, as the rebuild wrote it: its point 3, the large
+  request, and the two rows of its point 7 on a hand-over that is not
+  answered.
+
 ## 7. Left for later
 
-- **Three things of node peer sync as rebuilt are open, and all are for
-  the standard to decide** (section 3, stage 5, point 3). Each comes from
-  what stock Reticulum does with the answer to a request:
-  - 147: a round whose request is larger than about 1 MB and is never
-    answered does not end, because stock Reticulum tells the asking end
-    nothing about such a request. It needs a peer at fault or a lost
-    one-packet answer; it was not seen between two nodes.
-  - 148: a hand-over under about 1 MB that the peer needs more than about
-    11 seconds to check is a failed round, though all of it is taken in.
-    About 1,600 Distro messages in one hand-over on the M5. Nothing is lost;
-    the items are offered a second time 20 seconds later and not wanted.
-  - 171: an answer of one packet that is back within about a millisecond
-    can be dropped by Reticulum at the asking end, and the round then
-    fails about 12 seconds later though both nodes did everything right.
-    Seen once, between nodes on one machine. Nothing is lost; the items
-    behind are about half a minute late.
-
-  One change to the standard would end the first two, and the third for
-  hand-overs: hand the items over as LXMF does, as a Resource on the link
-  with no answer asked. It is not built: the text has `/node/items` as a
-  request with an answer, and the node follows the text. No timer was
-  added, as the brief rules.
-- **Where the code and sections 9 to 11 part, for the standard to say:**
-  149 (the answering node can close the link for a lost answer only where
-  the answer is a Resource), 150 (the first wait after a failed round is 20
-  seconds, kept as built), 153 (in a triangle a node that has an item can
-  be offered it again, by offers that cross or by the peer it gave it to),
-  156 (larger than the smaller of the two limits), 157 (what the hour then
-  does not allow is offered a second time), 159 (data that is no `bin` and
-  the hold) and 165 (a node that is held off comes back after about 300
-  seconds).
-- **For the standard to know:** 151, 152, 154, 155, 158, 160 to 164 and 166
-  to 170.
-- Nothing else in stages 1 to 5, in the three changes, or in the rebuild is
-  open in the node itself.
+- **What the hand-over as a Resource leaves for the standard** (section 6,
+  points 186 to 192). To decide: whether a node limits what it accepts in
+  one hand-over, as LXMF does and announces (187). To say or to know, each
+  with what the node does: one answer with ids opens that link for
+  hand-overs for as long as it is up (186); the hold begins when the whole
+  hand-over has been gone through (188); and the node accepts no Resource
+  from a peer it holds off, where LXMF would (189).
+- **What is not proven** is listed in section 6, after point 185. In short:
+  a peer that accepts a hand-over and then stops in the middle with its link
+  up; a later piece of a hand-over that is not accepted; and everything over
+  a real distance, since every run was on one machine.
+- **Two things of stock Reticulum still stand for the one request that is
+  left, `/node/offer`.** A round whose offer is over about 1 MB, more than
+  about 26,000 entries, and is never answered does not end while its link is
+  up (147); the standard says so now. And an answer of one packet that is
+  back within about a millisecond can be dropped at the asking end (171),
+  which `[true, []]` and the refusals still are; it was not seen in this
+  stage's runs. Neither can lose an item.
+- **The readings of the rebuild.** The standard at `c6b3398` took in 149,
+  150, 152, 153, 156, 157, 160, 161 and 164 to 166, with 165 left as built:
+  a node that is held off is back after about 300 seconds. Points 148 and
+  159 are gone with the request. Still as written, for the standard to know:
+  151, 155, 158, 162, 163 and 167 to 170.
+- Nothing else in stages 1 to 5, in the three changes, in the rebuild or in
+  the hand-over as a Resource is open in the node itself.
 - **The decisions stage 5 asked of the standard are settled at `161a818`.**
   - 95, an item that returns from a peer after it expired: the node
     remembers the ids of what it has stored for 180 days. Built (points 108
@@ -3521,7 +4163,8 @@ the 10-second round between nodes of this standard, which is gone:
   report; where its text and the node still part is in points 117 to 146.
   Points 92, 97, 104 and 105 are for it to know. Sections 9 to 11 at
   `11ca036` are read against the rebuilt node in points 147 to 171, which
-  also say which of the points named here the rebuild replaced.
+  also say which of the points named here the rebuild replaced, and at
+  `c6b3398` in points 172 to 192.
 - What node peer sync costs is in section 3 (stage 5, points 4 and 5).
   Between nodes of this standard a round's cost grows with what is new for
   the peer, and two nodes in step exchange nothing. Toward an old-version
