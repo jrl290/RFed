@@ -1874,8 +1874,8 @@ after the run across two computers.
     tried again, three tries at most: after the first failure its path is
     asked for afresh, and the wait before a try doubles.
     DESIGN_PRINCIPLES §3 records it as a decided exception to its rule
-    against sending again. §6, §6.3, §6.4, §6.5. It is not built yet (the
-    last block of this appendix).
+    against sending again. §6, §6.3, §6.4, §6.5. It is not built yet
+    (the last block of this appendix).
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
