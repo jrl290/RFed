@@ -672,24 +672,28 @@ thing a node sends again by itself, and DESIGN_PRINCIPLES §3 records the
 exception. Every time in it is Reticulum's own, or a multiple of one: a
 node sets none, so its §4 is not touched.
 
+    T = the time Reticulum gives try 1 for its proof
+
     try 1:  send the wake, asking Reticulum for its proof
         the proof comes             ->  the wake is done
         Reticulum reports no proof  ->  log it; drop the path to the relay
                                         and ask the network for another
-    a path is known again           ->  wait as long as Reticulum gave
-                                        try 1 for its proof
-    try 2:  send the wake in a new packet, asking for its proof
+    try 2:  when T has passed since that failure and a path is known,
+            send the wake in a new packet, asking for its proof
         the proof comes             ->  the wake is done
-        Reticulum reports no proof  ->  log it; wait twice as long
-    try 3:  send the wake in a new packet, asking for its proof
+        Reticulum reports no proof  ->  log it
+    try 3:  when 2T has passed since that failure,
+            send the wake in a new packet, asking for its proof
         the proof comes             ->  the wake is done
-        Reticulum reports no proof  ->  log it; give the wake up
+        Reticulum reports no proof  ->  log "not delivered"; give the
+                                        wake up
 
     whenever a wake has no path to its relay (as it comes due, after the
     drop, or when a wait is over):
         ask the network for one, and go on when it is known
         none in Reticulum's own time for a path request
-                                    ->  log "no path"; give the wake up
+                                    ->  log "not delivered: no path";
+                                        give the wake up
 
 A relay has a path when Reticulum has one to its address and, for a
 bridge, the node knows the bridge's key. The two times are Reticulum's.
@@ -700,9 +704,9 @@ In stock Reticulum 1.5.2 they are:
 | for a proof, after which it reports none | 6 s for the first hop, more on a slow one, and 6 s for each hop: 12 s to a relay one hop away |
 | for a path request | 15 s (`PATH_REQUEST_TIMEOUT`), or what `medium_path_timeout()` gives where that is longer, as its own path discovery takes it: a full round trip of its largest packet on its slowest interface, and 6 s |
 
-The two waits take their length from the first of these: as long as
-Reticulum gave try 1 for its proof, and twice that. They have no random
-part.
+The two waits take their length from the first of these: T, the time
+Reticulum gave try 1 for its proof, and twice T. Each counts from the
+failure before it, and neither has a random part.
 
 So a relay that answers costs one packet and its proof. To a relay one
 hop away on a fast link, a wake that is never proved goes out three
@@ -1862,15 +1866,16 @@ after the run across two computers.
     at the second failure, and one send with no path known. He answered:
     "Yuck, you're right. I really don't like that retry. I much prefer
     Alohanet and checking for another path after the first failure."
-    Asked whether one more try was enough, his last word was:
-    "Randomized isn't as important as exponential back off. Let's do 3
-    tries max." So every wake asks for Reticulum's proof; a bridge, and a
-    device at its own wake address, prove each wake packet they take in;
-    and a wake that is not proved is tried again, three tries at most:
-    after the first failure its path is asked for afresh, and the wait
-    before a try doubles. DESIGN_PRINCIPLES §3 records it as a decided
-    exception to its rule against sending again. §6, §6.3, §6.4, §6.5.
-    It is not built yet (the last block of this appendix).
+    Asked whether to stop at one further try or to keep trying at random
+    times, his last word was: "Randomized isn't as important as
+    exponential back off. Let's do 3 tries max." So every wake asks for
+    Reticulum's proof; a bridge, and a device at its own wake address,
+    prove each wake packet they take in; and a wake that is not proved is
+    tried again, three tries at most: after the first failure its path is
+    asked for afresh, and the wait before a try doubles.
+    DESIGN_PRINCIPLES §3 records it as a decided exception to its rule
+    against sending again. §6, §6.3, §6.4, §6.5. It is not built yet (the
+    last block of this appendix).
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
@@ -1886,8 +1891,8 @@ otherwise.
   - *"checking for another path after the first failure"* is read for
     the first failure alone. After the second the node keeps the path it
     has;
-  - the first wait begins when a path is known again, not when the first
-    try failed;
+  - each wait counts from the failure before it. The second try goes when
+    its wait is over and a path is known, whichever comes later;
   - a wake that comes due with no path asks the network and waits for the
     answer, for Reticulum's own time for a path request, as a wake does
     after its first failure. Its first packet is its first try. The node
