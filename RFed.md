@@ -670,7 +670,7 @@ what the answer lists. Any other wake it ignores.
 ### 6.4 Push bridges
 
 A push bridge holds Apple's or Google's keys so that no node has to. It has
-one address, `rfed.push`.
+one address, `rfed.push`, and announces it with no app_data (§2).
 
 A device registers its push token on a link to that address. It identifies
 with its alias (Reticulum's link identify, proven as §3.1 says) and sends:
@@ -681,20 +681,30 @@ with its alias (Reticulum's link identify, proven as §3.1 says) and sends:
 | `/unregister` | `nil` | `[true]` |
 
 The bridge files the token under the wake address of the link's identity,
-so only the holder of the alias can set or move it. `environment` is
-`"sandbox"` or `"production"` for Apple and `nil` for Google. A request on
-a link with no identity is refused with `[false, "no_identity"]`, and data
-of another form with `[false, "invalid"]`. A token
-ends one year after it was last registered, or when Apple or Google reports
-it dead.
+so only the holder of the alias can set or move it. A second `/register`
+puts its token in place of the first, and `/unregister` where no token is
+filed is answered `[true]`. `environment` is `"sandbox"` or `"production"`
+for Apple and `nil` for Google. A bridge takes the token as it is given:
+any str, without looking whether Apple or Google would take it.
+
+A request on a link with no identity is refused with `[false,
+"no_identity"]`, whatever its data. Data of another form is refused with
+`[false, "invalid"]`. A bridge that cannot store or remove the token
+answers `[false, "failed"]`.
+
+A token ends one year after it was last registered, or when Apple or
+Google reports it dead. A bridge looks at a token's age when a wake comes
+for it, and removes the token then if its year is over. It sweeps nothing:
+a token no wake comes for stays in its file.
 
 For each wake packet (§6.3) whose wake address it holds a token for, the
-bridge sends one push. The push carries, under the key `rfed`, `id` as 32
-hex characters and `wake` as base64, and uses `id` as its collapse id, so
-that a message woken for by both the home node and the backup node shows
-once. The bridge sends each push once and drops a wake for an address it
-does not know. It can read neither the device's address nor what the wake
-is for.
+bridge sends one push. The push carries `id` as 32 hex characters in
+lower case, and `wake` as base64 in the standard alphabet with its
+padding. A message woken for by both the home node and the backup node
+has one `id`, so that it shows once. The bridge sends each push once. It
+drops a wake for an address it does not know, a packet of another form,
+and a wake packet that comes on a link. It can read neither the device's
+address nor what the wake is for.
 
 The two bridges that run today take this form beside their old ones
 (§11). They build and send each push as they do today, but for what it
@@ -705,9 +715,11 @@ carries:
              header  apns-collapse-id: id
     Google   a data message with the two fields "id" and "wake"
 
-A Google data message is shown by the app, which shows one notification
-for one `id`. An Apple bridge refuses an `environment` that is neither of
-the two with `invalid`. A Google bridge does not read it.
+Apple shows one notification for one collapse id. A Google data message
+is shown by the app, which shows one notification for one `id`. For a
+sandbox token Apple's bridge sends the push to each of Apple's two hosts,
+once, as it does today. An Apple bridge refuses an `environment` that is
+neither of the two with `invalid`. A Google bridge does not read it.
 
 ### 6.5 A device's own wake address
 
@@ -1308,6 +1320,8 @@ daemon's 500 MB.
   push token.
 - A bridge knows a wake address, its push token, and when a wake came. It
   does not know the device's address, the node, the channel or the message.
+  One thing can tell it the device's address: the same push token still
+  filed in its old form, which files a token under that address (§11).
 - The network sees a node's announces, a Distro's announce coming from
   where its node is, and the wake address of a device that hosts it
   (§6.5), which nothing in its announce ties to the device or its Distro.
@@ -1441,8 +1455,18 @@ asks a cost, by listing them itself.
 Every other old address, request, payload form and packet lives only on
 old-version nodes. A device of this standard uses only version-3 nodes; an
 old app uses only old-version nodes. A bridge that still serves old-version
-nodes keeps its old addresses for them beside `rfed.push`. When the last
-old-version node is gone, this section and `rfed.node` go with it.
+nodes keeps its old addresses for them beside `rfed.push`.
+
+A bridge's old forms file a push token under the Device Address, and such
+a token never ends by age. As a rule an app has the same token from Apple
+or Google before and after its update. So an app that changes to this
+standard removes its token at the bridge in the old form, and only then
+registers it in the new one (§6.4). While both are filed, the bridge's
+file ties the device's wake address to its Device Address, which this
+standard keeps from the bridge (§10).
+
+When the last old-version node is gone, this section and `rfed.node` go
+with it.
 
 ## Appendix A. What changed from today
 
