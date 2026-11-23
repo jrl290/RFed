@@ -26,7 +26,7 @@ use log::{debug, error, info, warn};
 use rmpv::decode::read_value;
 use rmpv::Value;
 
-use reticulum_rust::destination::{Destination, DestinationType, ALLOW_ALL};
+use reticulum_rust::destination::{Destination, DestinationType, ALLOW_ALL, PROVE_ALL};
 use reticulum_rust::identity::Identity;
 use reticulum_rust::link::LinkHandle;
 use reticulum_rust::packet::Packet;
@@ -166,6 +166,13 @@ pub fn run(cfg: &BridgeConfig, db: TokenDB, fcm: FcmSender) -> Result<(), String
     )
     .map_err(|e| format!("cannot create rfed.push destination: {e}"))?;
     info!("rfed.push       hash: {}", hex_dest(&push_dest));
+    // Every packet that reaches rfed.push is proved (RFed.md section 6.4): a
+    // node asks Reticulum's proof of each wake packet, and sends the wake
+    // again where none comes. The proof says that the packet arrived here,
+    // and nothing more. The destinations above prove nothing, as before.
+    push_dest
+        .set_proof_strategy(PROVE_ALL)
+        .map_err(|e| format!("cannot set rfed.push to prove every packet: {e}"))?;
 
     {
         let state2 = Arc::clone(&state);

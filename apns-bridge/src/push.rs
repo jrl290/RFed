@@ -16,6 +16,11 @@
 //!     that wake address. With none it drops the wake.
 //!     The packet is one to the address itself: the same bytes on a link
 //!     to it are dropped.
+//!   * The address is set to prove all (bridge.rs): Reticulum proves every
+//!     packet that reaches it, and the node that sent a wake so learns that
+//!     the packet arrived. A node sends a wake again when no proof came. The
+//!     bridge does not look whether it has seen a wake before: a wake that
+//!     reaches it twice gives two pushes, both with that wake's one id.
 //!
 //! Everything here crosses to another program, so it is read and written
 //! with `rmpv` (CHECK_THESE_THINGS_FIRST.md section 11).

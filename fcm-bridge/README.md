@@ -10,7 +10,8 @@ It exposes four Reticulum destinations:
 - `rfed.push` for the new form of RFed.md sections 6.3 and 6.4, taken beside
   the three above: a device registers its token with a request on a link
   identified with its alias, and a node sends a wake as one packet that the
-  bridge cannot read
+  bridge cannot read. Every packet that reaches this address is proved
+  (Reticulum's prove all); the three above prove nothing
 
 ## GitHub build output
 
