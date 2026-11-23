@@ -196,10 +196,11 @@ built, that run's first check fails and the rest of the run is left out.
     python tests/stock.py        # the stock RNS behaviour the node leans on
     python tests/bridges.py      # the two Rust push bridges, about three minutes (see below)
     python tests/measure.py      # not a check: the bytes between two nodes in step, how fast a node takes items in, a hand-over that is checked for long, the largest hand-over and what it costs both nodes in memory, and a large offer
+    python tests/across.py       # one run across two computers, about a minute (see the end of this section)
 
-All of them start Reticulum instances that reach only 127.0.0.1, and stop
-every one of them when they end. In this workspace they are run on the M5,
-never on the M1:
+All of them but the last start Reticulum instances that reach only 127.0.0.1,
+and stop every one of them when they end. In this workspace those are run on
+the M5, never on the M1:
 
     rsync -a --delete --exclude runs/ --exclude __pycache__/ --exclude .git/ ./ 192.168.2.120:/Users/james/Offline/Reticulum/RFed-python/
     ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/run.py'
@@ -221,3 +222,56 @@ new form under `RFed-rust/target/release/`, and the bridges of `main` under
 a program is not built, that run's first check fails and the rest of the run
 is left out. `REPORT.md`, section 8, tells what was built
 and checked there.
+
+`tests/across.py` is one run of the checks across two computers, and the one
+test program that is given on the M1:
+
+    cd /Users/james/Offline/Reticulum/RFed-python
+    ../.venv/bin/python tests/across.py [--bridge apple|google]
+
+It starts one node on the computer it is given on (the far node), which
+listens on that computer's address in the house network, and runs everything
+else on the other computer over ssh (`tests/across_rig.py`): a second node,
+the rig with its scripted devices, and one Rust push bridge, as
+`tests/bridges.py` starts it. Those three each connect to the far node's
+listener, and stay joined to each other on 127.0.0.1. The program copies this
+checkout to the other computer first (the rsync above), and does not start
+while a rig or a build runs there. The checks are ones the rig has, with the
+far node where a near one stands: a device with the far node, node peer sync
+each way with one hand-over of 2.97 MB, a wake through the bridge, and the
+home node and the backup node waking for one message. Each pass also shows
+from the far node's own sockets that it spoke with the other computer alone,
+counts the answers of one packet that crossed the link, and says how long
+each step took.
+
+Most of a pass is one wait. Both nodes take the bridge's `rfed.push` from the
+bridge's own announce, which leaves Apple's bridge 40 seconds after its start
+and Google's after 30. They do not ask the network for it as the one node of
+`tests/bridges.py` does: with two nodes that hear each other's questions,
+stock Reticulum can mislead one of them about the way to the bridge
+(`REPORT.md`, point 214).
+
+The far node is the only thing of Reticulum's that runs on the M1. It is
+started with `--config` and `--rnsconfig`, both naming folders of the run in
+the system's folder for temporary files, and its Reticulum config has no
+shared instance, no AutoInterface, no discovery and one interface, the
+listener. `tests/across.py` itself imports neither RNS nor LXMF. However the
+run ends, it stops the far node, deletes those folders, and looks on both
+computers that nothing of the run still runs. If the program is killed
+outright (SIGKILL) it can do none of that: `pkill -f rfed-across-` then stops
+the far node, and its folder is the one named `rfed-across-...` in the folder
+for temporary files. The next run does not start while such a node runs.
+
+The addresses of the two computers are at the top of `tests/across.py`;
+`--here` and `--there` name others. The listener has no network name and no
+passphrase, because the Rust bridge cannot join a listener that has them
+(`REPORT.md`, point 213). `--access` puts them on, and the run then fails
+where the bridge is to be reached.
+
+    ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/across_rig.py --near'
+
+runs the same checks on one computer, with the far node on 127.0.0.1: the
+times to set beside the ones across the link. With `--ask` as well, both
+nodes ask the network for the bridge, and the run fails as point 214 tells.
+`REPORT.md`, section 9, tells what ran where, what each step took, and what
+is not proven.

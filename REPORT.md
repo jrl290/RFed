@@ -1,11 +1,11 @@
-# Stages 1 to 5 of the RFed node in Python, with items handed to a peer as a Resource, and the new form at the two Rust push bridges: report
+# Stages 1 to 5 of the RFed node in Python, with items handed to a peer as a Resource, the new form at the two Rust push bridges, and one run across two computers: report
 
 Stage 1 was written on 2026-11-19. Stages 2 to 5, the three changes that
 followed stage 5, and the rebuild of node peer sync were written on
 2026-11-20. The hand-over as a Resource was written on 2026-11-22, and its
 last runs are of that day.
 
-The last part is not of the Python node. On 2026-11-22 today's two Rust
+Section 8 is not of the Python node. On 2026-11-22 today's two Rust
 push bridges, Apple's and Google's, took the new form of section 6.4 beside
 their old forms, on a branch of `RFed-rust` that is not pushed (James on
 2026-11-20: "add the new form to the Rust bridges"; the standard's Appendix
@@ -13,6 +13,14 @@ B, item 16). Section 8 tells what was built there, which check ran against
 which bridge, what is not proven, and, as points 193 to 212, where the
 bridges and sections 6.3 and 6.4 part. The node itself did not change for
 it: only the rig did.
+
+Section 9 is one run of the checks across two computers, of 2026-11-23:
+one node on the M1, and a second node, the rig and a Rust push bridge on
+the M5, joined across the house's Wi-Fi (James that day: "Yes, use this
+Mac as the second computer"). It tells what ran where, each check, what
+each step took beside the same step on one computer, what is not proven,
+and, as points 213 to 216, what was met on the way. The node did not
+change for it either: only the rig did.
 
 Built from the standard `RFed-spec-next/RFed.md`, branch `next-protocol`.
 The node as it stands is built from commit `c6b3398`. That commit revised
@@ -4581,3 +4589,332 @@ The points go on from section 6.
 - **Any real distance, and any load.** Every run was on one machine, with
   nothing between the node and the bridge but the rig's relay, and with a
   handful of wakes.
+
+## 9. One run across two computers
+
+Written on 2026-11-23. Until then every check had run on one computer,
+over 127.0.0.1. That day James allowed the M1 as a second computer, for
+one process: "Yes, use this Mac as the second computer", in answer to an
+offer of one new-version node there. So one run now has a node on the M1
+and everything else on the M5, joined across the house network.
+
+The run checks no new behaviour. Its checks are ones `tests/run.py` and
+`tests/bridges.py` have, with the node on the other computer where a node
+on the same computer stands there. No line of `rfed/` changed, nor
+anything in `RFed-rust` or in the standard. The bridges are the ones
+section 8 built, from `push-new-form` at `24e354a`, which is still
+unmerged and not pushed. No app ran, no real push was sent, and nothing
+of production or of the NAS was touched.
+
+The rig changed:
+
+- **`tests/across.py`,** new: the program that is given on the M1. It
+  starts the node there, runs the rest on the M5 over ssh, stops the node
+  and removes what the run left. It loads neither RNS nor LXMF.
+- **`tests/across_rig.py`,** new: the M5's part, the rig and the checks.
+  With `--near` it runs all of it on one computer, which gives the times
+  to set beside the ones across the link.
+- **`tests/harness.py` and `tests/device.py`:** a program of the rig can
+  be given one more interface, a connection to the listener on the other
+  computer, and the rig keeps how long each answered request took. The
+  other runs share these two files, so `tests/run.py`, `tests/bridges.py`
+  and `tests/stock.py` were run whole on the M5 again after the change:
+  835, 207 and 39 checks, all passed.
+
+In this section the node on the M1 is the far node, and the node on the
+M5 the near node.
+
+### What ran where
+
+| Where | What ran | On what |
+|---|---|---|
+| The M1, 192.168.2.140 | The far node: `python -m rfed`, one process. Beside it only `tests/across.py`, which starts and stops it | Python 3.13.5 for x86_64, translated by Rosetta. RNS 1.5.2, LXMF 1.1.1 |
+| The M5, 192.168.2.120 | The near node, `python -m rfed`. The rig with its scripted devices. One Rust push bridge with `write_pushes_to` | Python 3.13.16, arm64. RNS 1.5.2, LXMF 1.1.1. The bridge as section 8 built it |
+
+- **The link.** The far node listens on 192.168.2.140, on a port the
+  system gives it for the run. That listener is its one interface. The
+  rig's Reticulum, the near node and the bridge each connect to it: three
+  TCP connections, all from the M5 to the M1. Nothing on the M5 listens on
+  anything but 127.0.0.1, where the three are joined to each other as in
+  every other run. No program runs Reticulum's transport.
+- **Both computers are on the house's Wi-Fi.** Reticulum measured the
+  round trip of the links between the two nodes at 8 to 14 ms, against 1
+  to 2 ms on one computer (and see point 216).
+- **The far node's own folders.** It is started with `--config` and
+  `--rnsconfig`, both naming folders of the run in the system's folder for
+  temporary files, so it never reads the Reticulum config of the Mac's
+  user. Its own config has no shared instance, no AutoInterface, no
+  discovery, and the one interface.
+- **No network name and no passphrase** are on the listener (point 213).
+- **What is left.** However a run ends, `tests/across.py` stops the far
+  node, deletes its folders, and looks on both computers that nothing of
+  the run still runs. A run that fails and a run that is told to stop
+  (SIGTERM) were both tried, and neither left anything. The run's log
+  stays under `tests/runs/` on both computers.
+- **What the far node cost the M1:** 53 to 56 MB of its own memory as
+  macOS counts it, 67 MB at most as `ps` shows it, and 1.2 seconds of
+  processor time in a pass. The Mac's load averages stayed between 1.6
+  and 1.9, with other sessions working on it. The run would stop the node
+  at 1000 MB.
+
+### The checks
+
+One pass is 47 checks: 42 on the M5, and 5 of `tests/across.py`'s own on
+the M1. It passed three times in a row with Apple's bridge and once with
+Google's: four passes, 188 checks, none failed. The same checks passed
+three times on the M5 alone (`--near`, 42 checks each). Before the run
+went around what point 214 tells, two of five passes had failed.
+
+By the five things the run was to show:
+
+1. **A device on the M5 with the far node,** and the same steps with the
+   near node beside them:
+   - the link, its identify and the first hello (3.2);
+   - a request and its answer (4.1);
+   - a post handed in, and pushed to a second device that holds a link
+     (3.4);
+   - a registration for wakes (6.2);
+   - a message left for a device that holds no link, the wake straight to
+     its wake address, and the device fetching the message with LXMF's
+     `/get` (6.3, 8).
+2. **Node peer sync, each way.**
+   - The near node lists the far node and has never heard it. It asks the
+     network for the path, the answer crosses the link, and each node is
+     the other's peer (9.1).
+   - From the near node to the far node: three posts of 990,000 bytes
+     each, in the near node's store when it starts, go in one offer and
+     one hand-over, a Resource of 2.97 MB. A device of the far node then
+     pulls the same bytes (9.2, 9.3).
+   - A post and a message for a Distro, made at the far node, are on the
+     link of a device of the near node, each within 5 seconds. And a post
+     made at the near node is on the link of a device of the far node (9).
+3. **A wake from the far node through the bridge on the M5:** one packet
+   across the link to the bridge's `rfed.push`, 183 bytes of data in a
+   packet of 291, and one push in the bridge's file. The push has the id,
+   and the wake in it opens with the device's alias (6.3).
+4. **The home node and the backup node wake for one message.** The home
+   node is the far node and the backup node the near one. A post made at
+   the home node wakes the app there, reaches the backup node by node
+   peer sync, and wakes it there too: two pushes with one id (6.4). The
+   app pulls the same post at both nodes (7.2).
+5. **The answers of one packet that crossed the link** are counted, and
+   none was lost (point 215).
+
+For the link itself, twice in each pass and once over the whole of it:
+
+- **The far node's own sockets,** as `lsof` names them on the M1: one
+  listener and three connections to it, each from 192.168.2.120, and
+  nothing else. It spoke with the M5 alone.
+- **The same three connections, seen from the M5.** The rig, the near
+  node and the bridge hold one connection each to the listener, with the
+  same ports at both ends as the far node's three. Every other socket of
+  theirs is on 127.0.0.1. So each of the three reached the far node
+  across the link.
+- **Every connection the listener accepted over the run,** as Reticulum
+  wrote each in the far node's log: four, all from 192.168.2.120. They
+  are the rig's, the near node's at each of its two starts, and the
+  bridge's.
+- **Each node's way to the bridge is the direct one to the end** (point
+  214).
+- **The bridge** holds no socket but on 127.0.0.1 and its one connection
+  to the far node. It contacted neither Apple nor Google.
+- **On the M1 at the end,** the far node's folders are deleted, nothing
+  of the run runs or listens, and `tests/across.py` has loaded neither
+  RNS nor LXMF. On the M5 nothing of the run runs.
+
+### The times
+
+Each step as the rig's clock had it, in milliseconds: the middle one of
+three passes with Apple's bridge, with the least and the most where they
+differ. "On one computer" is the same program with the far node on the
+M5 too, at 127.0.0.1 (`--near`).
+
+| Step | On one computer | Across the link |
+|---|---|---|
+| The rig asks the network for the far node and has its answer (it looks every 50 ms) | 60 | 60 |
+| The near node asks for the node it lists, and knows it by the answer | 1 | 16 (14 to 30) |
+| A link to the far node is opened and identified, and its hello is answered | 2 | 27 (25 to 30) |
+| One request to the far node and its answer | under 1 | 11 (10 to 12) |
+| A post handed in at the far node is on a second device's link (the scripted device takes a push in after 50 ms) | 61 | 71 (70 to 72) |
+| A relay is registered at the far node | 1 | 13 (13 to 14) |
+| A message is left at the far node, and its wake is at the device's wake address | 9 | 114 (106 to 160) |
+| The device fetches the message from the far node, three requests | 1 | 29 (27 to 31) |
+| The hand-over of 2.97 MB from the near node to the far node, the round from its beginning to its end | 214 (214 to 270) | 655 (583 to 701) |
+| A link to the far node is opened, and its hello lists what waits | 2 | 25 (24 to 28) |
+| The device pulls the 2.97 MB from the far node | 35 (34 to 35) | 585 (549 to 589) |
+| A post made at the far node is on the link of a device of the near node | 66 (66 to 68) | 123 (119 to 551) |
+| A message for a Distro made at the far node is on the link of a device of the near node | 83 (81 to 87) | 271 (231 to 540) |
+| A post made at the near node is on the link of a device of the far node | 61 (59 to 68) | 125 (121 to 502) |
+| A message is left at the far node, and its push is in the bridge's file | 46 (45 to 46) | 151 (118 to 426) |
+| A post is made at the home node, and the push of the first wake for it is in the bridge's file | 32 (31 to 32) | 36 (35 to 89) |
+| and the push of the other node's wake, after node peer sync brought the post to the backup node | 32 | 93 (78 to 171) |
+| Both nodes have the bridge's `rfed.push` from its own announce, counted from the bridge's start | 40,215 | 40,319 |
+
+- **No bound was lengthened for the link.** Every step the rig bounds at
+  5 seconds took 0.6 seconds at most. The megabytes fit too: the start of
+  the near node that hands them over is bounded at 10 seconds, as
+  `tests/run.py` bounds such a start for its two rounds, and the hand-over
+  took 0.58 to 0.71 seconds, 4 to 5 MB a second.
+- **One bound is new, and it is no wait for the link:** 60 seconds for the
+  bridge's own announce of its `rfed.push`, which leaves Apple's bridge 40
+  seconds after its start and Google's after 30 (point 196). It takes the
+  same on one computer. It is most of a pass: 52 to 55 seconds with
+  Apple's bridge and 43 with Google's, against 45 to 46 on one computer.
+  Point 214 tells why the run waits for it.
+- **One round trip is about 11 ms.** One request and its answer took 10
+  to 12 ms, three requests 27 to 31, and a link with its identify and its
+  hello 25 to 30.
+- **The times across the link carry Rosetta as well as the link.** The far
+  node's own work ran translated. The step with the most of that work in
+  it, a message left and its wake sent, took 106 to 160 ms against 9. The
+  two were not told apart.
+- **The pass with Google's bridge** took much the same, step by step. Its
+  first link to the far node took 113 ms, the most of any pass, and its
+  bridge's announce came after 30 seconds.
+- **The near node's own steps,** which cross no link in either run, took
+  the same in both but for the first: a link opened and identified, with
+  its hello, took 8 to 10 ms in the passes across the link and 2 ms on one
+  computer. Why was not looked into.
+
+### What was met on the way
+
+The points go on from section 8.
+
+**Could not be done as asked:**
+
+213. **The link has no network name and no passphrase, because the Rust
+    bridge cannot join a listener that has them.** Reticulum's own access
+    code on an interface (`network_name` and `passphrase`) was to guard
+    the listener. It was tried in one run (`tests/across.py --access`),
+    with a name and a passphrase made for that run on the listener and on
+    the three ends.
+    - The rig and the near node, on stock RNS, joined, and everything
+      between them and the far node worked.
+    - The bridge, on the port of Reticulum, did not get through. The far
+      node's Reticulum dropped what the bridge sent ("IFAC violation ...
+      Missing IFAC flag on packet for IFAC-enabled interface"), and the
+      bridge dropped what the far node sent ("inbound_raw IFAC drop").
+      The port reads both settings (`reticulum.rs`, lines 1740 to 1742 at
+      `d38cbbf`), and the config the bridge wrote for its Reticulum held
+      both. Its packets still left without the access code.
+    - Why was not looked into: nothing in `Reticulum-rust` is this stage's
+      to change.
+
+    So the run leaves them out. For the minute of a pass the listener is
+    open to the house network, on a port the system picks. Each pass shows
+    from the far node's sockets, and from every connection its listener
+    accepted, that the M5 alone joined it. `--access` still puts them on:
+    the run then fails where the bridge is to be reached, and takes the
+    passphrase out of the configs it leaves in the run's folder.
+
+**To know:**
+
+214. **With its transport off, stock Reticulum can still answer a path
+    request in another program's place and name itself as the way, and it
+    carries nothing that is sent that way.** That lost the far node's wake
+    in two of the first five passes across the link. The node did what 6.3
+    says. The fault is not in `rfed/`.
+    - **What was seen.** In the far node's log its way to the bridge's
+      `rfed.push` was "1 hops away", over the bridge's own connection. A
+      second later Reticulum replaced it, "since it was more recently
+      emitted", with "2 hops away via" the near node. The node then wrote
+      that the wake had left through the bridge. The bridge never got it,
+      and no push was written. In the passes that passed, the near node
+      had sent the far node the same answer, and the far node had not
+      taken it.
+    - **How it comes about** (RNS 1.5.2, `Transport.py`):
+      1. A path request that an instance cannot answer is still noted
+         there as under way, for 45 seconds, whether or not the instance
+         runs transport (lines 1862 to 1868). Here that was the rig's own
+         question for the bridge's address at the bridge's start, which
+         reached both nodes.
+      2. A second request for the same address within that time is looked
+         at no further. The interface it came on is put on a list of those
+         that wait for an answer (lines 1869 to 1884). Here the far node,
+         with a wake due through a bridge it had not heard, asked the
+         network as 6.3 says, and its question reached the near node as
+         well as the bridge.
+      3. When the instance next takes in an announce of that address, it
+         sends the announce on to each interface on the list, as the
+         answer to a path request, with itself named as the next hop
+         (lines 2431 to 2455). It does so with its transport off. Where
+         the requests come in, the source says: "TODO: Add early filtering
+         here for non-transport nodes". Here the near node asked for the
+         bridge too, a second after the far node, took in the bridge's
+         answer, and sent it on to the far node.
+      4. The one that receives it keeps the shorter way it has, unless the
+         announce was emitted later than the one it knows (lines 2252 to
+         2286). An announce carries its time in whole seconds
+         (`Destination.py`, line 283). So the far node took the near node
+         for the way exactly when the bridge had answered the near node in
+         a later second than it had answered the far node.
+      5. An instance with its transport off carries no packet for another.
+         The wake went to the near node and ended there, and nothing tells
+         the sender.
+    - **Tried on purpose,** on one computer: `tests/across_rig.py --near
+      --ask` has both nodes ask, the near node in the second after the far
+      node. It failed each of three times, in the same place and with the
+      same lines in both logs. So this is not the link's doing. It needs
+      two nodes that hear each other's questions about a third program
+      that each of them is joined to, which no run before this one had.
+    - **How long it lasts** (read from the same lines, not run). Until a
+      later announce of the bridge's own reaches the node directly. The
+      bridge announces its `rfed.push` 30 or 40 seconds after its start,
+      and then every 6 hours (point 196). A node that is misled after
+      that first announce loses every wake through that bridge for up to
+      6 hours.
+    - **What the run does.** Both nodes take the bridge's `rfed.push` from
+      the bridge's own announce, and neither asks the network for it. That
+      is the wait of 30 or 40 seconds in every pass. Each pass checks at
+      its end that each node's way to the bridge is the direct one, and
+      that neither node's Reticulum sent an announce on as an answer. The
+      asking that 6.3 describes stays checked with one node, in
+      `tests/bridges.py`.
+    - **Where it could arise in use:** two nodes with their transport off
+      that are joined to each other and each to the same bridge, when one
+      node's question for the bridge reaches the other within 45 seconds
+      of an unanswered question there for the same address, and the other
+      node then hears the bridge. A transport node that answers for a path
+      does carry what is sent that way. Whether a network with transport
+      nodes in it can be misled like this was not tried.
+215. **No answer of one packet was lost across the link, and across this
+    link point 171 has no room to arise.** In each pass 35 answers of one
+    packet went from the far node to a device's request, 3 from the far
+    node to an offer of the near node's, and 4 from the near node to an
+    offer of the far node's: 42 in a pass and 168 in the four passes, and
+    every one arrived. The quickest was back after 8.6 ms. Point 171 needs
+    an answer that is back within about a millisecond, before the asking
+    Reticulum has noted its request. It stays a matter of one computer, or
+    of a network far quicker than this one.
+216. **For a few seconds in one pass the link was slow.** Right after the
+    wait for the bridge's announce, four steps in a row took about half a
+    second each: they are the most in the table above. Reticulum measured
+    a round trip of 331 ms for a link the far node opened to the near node
+    in those seconds, where it measured 8 to 14 ms otherwise. In the other
+    two passes with Apple's bridge the link opened at that point measured
+    36 and 71 ms, and with Google's bridge 10. All of it is far inside 5
+    seconds. Both computers are on Wi-Fi. What slowed the link was not
+    looked into.
+
+### What is not proven
+
+- **An app.** Every device is scripted, on the M5.
+- **A real push.** The bridge ran with `write_pushes_to`.
+- **LoRa, or any slow link.** This link is Wi-Fi in one house, with a
+  round trip of 8 to 14 ms.
+- **Distance beyond one house.** One network, with no router between the
+  two computers, no address translation, and nothing over the internet.
+- **Load.** One device at a time and a handful of items. The megabytes
+  went one way only, from the near node to the far node, 2.97 MB once in
+  each pass.
+- **A pass of more than a minute.** Nothing was left running across the
+  link for hours.
+- **A link that breaks.** No check cut the link between the two computers
+  in the middle of a step.
+- **The access code with a bridge** (point 213).
+- **Transport nodes.** No program ran Reticulum's transport. What point
+  214 tells was seen and tried only among programs with their transport
+  off, and with the timing forced only on one computer.
+- **The far node not translated.** On the M1 it ran under Rosetta. The
+  node has run natively only on the M5.
+- **The old-version node, or more than two nodes,** across a link.
