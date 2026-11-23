@@ -72,7 +72,7 @@ Outside this standard:
 - Nothing is sent again on a timer, but for one thing. A request is sent
   once; if it fails, the next attempt comes with the next event (the app
   starts, a wake arrives, the user acts). The one thing is a wake that is
-  not proved: a node sends it again as LXMF sends a message again (§6.3).
+  not proved: a node tries it again, three tries at most in all (§6.3).
 
 ## 2. Addresses
 
@@ -565,9 +565,9 @@ device knows its own message by its hash.
 
 A wake is one packet that tells a device holding no link to open one and
 fetch. It carries no content. Whoever takes it in proves it, as Reticulum
-proves a packet. A wake that is not proved is sent again, the way LXMF
-sends a message again, and one that is still not proved after its last
-try is given up, which the node says in its log (§6.3).
+proves a packet. A wake that is not proved is tried again, with the path
+to its relay asked for afresh after the first failure, and after three
+tries it is given up. The node says each failure in its log (§6.3).
 
 ### 6.1 When a node wakes a device
 
@@ -666,93 +666,84 @@ checks it. A bridge proves every packet that reaches `rfed.push` (§6.4),
 and a device every packet that reaches its wake address (§6.5). The proof
 says that the packet arrived, and nothing more.
 
-**Sending again.** A wake that is not proved is sent again as stock LXMF
-sends an opportunistic message again (James, 2026-11-23: Appendix B, item
-18). It is the one thing a node sends again on a timer. DESIGN_PRINCIPLES
-§3 records the exception, and its §4 is not touched: the waits are
-LXMF's. A node takes the numbers from LXMF and sets none of its own. In
-LXMF 1.1.1 they are:
+**Trying again.** A wake that is not proved is tried again, and has three
+tries at most (James, 2026-11-23: Appendix B, item 18). It is the one
+thing a node sends again by itself, and DESIGN_PRINCIPLES §3 records the
+exception. Every time in it is Reticulum's own, or a multiple of one: a
+node sets none, so its §4 is not touched.
 
-| LXMF's name | In 1.1.1 | Here |
-|---|---|---|
-| `PROCESSING_INTERVAL` | 4 s | how often a node looks at its unproved wakes |
-| `DELIVERY_RETRY_WAIT` | 10 s | the wait after a try |
-| `PATH_REQUEST_WAIT` | 7 s | the wait after asking for a path |
-| `MAX_DELIVERY_ATTEMPTS` | 5 | the bound on the tries |
-| `MAX_PATHLESS_TRIES` | 1 | the tries LXMF makes with no path, which a node counts and does not send |
+    try 1:  send the wake, asking Reticulum for its proof
+        the proof comes             ->  the wake is done
+        Reticulum reports no proof  ->  log it; drop the path to the relay
+                                        and ask the network for another
+    a path is known again           ->  wait as long as Reticulum gave
+                                        try 1 for its proof
+    try 2:  send the wake in a new packet, asking for its proof
+        the proof comes             ->  the wake is done
+        Reticulum reports no proof  ->  log it; wait twice as long
+    try 3:  send the wake in a new packet, asking for its proof
+        the proof comes             ->  the wake is done
+        Reticulum reports no proof  ->  log it; give the wake up
+
+    whenever a wake has no path to its relay (as it comes due, after the
+    drop, or when a wait is over):
+        ask the network for one, and go on when it is known
+        none in Reticulum's own time for a path request
+                                    ->  log "no path"; give the wake up
 
 A relay has a path when Reticulum has one to its address and, for a
-bridge, the node knows the bridge's key.
+bridge, the node knows the bridge's key. The two times are Reticulum's.
+In stock Reticulum 1.5.2 they are:
 
-    when a wake comes due for a relay:
-        tries = 0
-        a path  ->  look at this wake at once
-        none    ->  ask the network for the path; wait PATH_REQUEST_WAIT
+| Reticulum's own time | In 1.5.2 |
+|---|---|
+| for a proof, after which it reports none | 6 s for the first hop, more on a slow one, and 6 s for each hop: 12 s to a relay one hop away |
+| for a path request | 15 s (`PATH_REQUEST_TIMEOUT`), or what `medium_path_timeout()` gives where that is longer, as its own path discovery takes it: a full round trip of its largest packet on its slowest interface, and 6 s |
 
-    at each look, for a wake not yet proved, the first line that fits:
-        tries > MAX_DELIVERY_ATTEMPTS
-            ->  give the wake up
-        no path, and tries >= MAX_PATHLESS_TRIES
-            ->  tries + 1; ask the network for the path;
-                wait PATH_REQUEST_WAIT
-        a path, and tries = MAX_PATHLESS_TRIES + 1
-            ->  tries + 1; drop the path and ask the network afresh;
-                wait PATH_REQUEST_WAIT
-        no wait is running
-            ->  tries + 1; with a path, send the wake in a new packet;
-                wait DELIVERY_RETRY_WAIT
+The two waits take their length from the first of these: as long as
+Reticulum gave try 1 for its proof, and twice that. They have no random
+part.
 
-    a proof that Reticulum takes for any of its packets ends the wake
+So a relay that answers costs one packet and its proof. To a relay one
+hop away on a fast link, a wake that is never proved goes out three
+times, about 25 and 60 seconds after the first, and is given up about 75
+seconds after it came due. A relay that has gone, with no one to answer
+for its path, costs one wake and one path request, and the wake is given
+up after about 27 seconds; one that comes due with no path, and gets no
+answer, after 15. On a slow link each of these times is longer, because
+Reticulum's are.
 
-A node looks at each unproved wake every `PROCESSING_INTERVAL`, and
-nothing runs while it has none. Only the last line asks whether a wait is
-running.
-
-So a relay that answers costs one packet and its proof. A wake that is
-not proved goes out again 10 to 14 seconds after the try before it. After
-the second try the node drops the path it has and asks the network
-afresh, and with a path again it makes three tries more: five packets at
-most, the last about 50 seconds after the first. A wake with no path
-when it comes due goes out 7 to 11 seconds later, if the answer is in by
-then. A wake is given up at the look after its last try: about a minute
-after it came due at the latest, and after about half a minute where no
-path ever came.
-
-A wake that is given up is never sent later. The node says so in its
-log, with the relay and whether it had a path, and nothing else follows:
-the relay stays, and the item waits and comes with the device's next
-start or wake. A node keeps a wake it has not finished in memory only,
-as LXMF keeps a message it has yet to send, so a node that stops forgets
-it.
+A wake that is given up is never sent later. The node says in its log
+each try that was not proved and each wake it gives up, with the relay,
+and nothing else follows: the relay stays, and the item waits and comes
+with the device's next start or wake. A node keeps a wake it has not
+finished in memory only, so a node that stops forgets it.
 
 A node hands Reticulum no packet it has no path for: Reticulum would send
-such a packet out of every interface. That is the one step a node does
-not take from LXMF. LXMF makes its first try even with no path, once its
-wait for the answer is over; a node counts that try and sends nothing.
-The answer is the address's announce, from its host or from a transport
-node that has heard it, and brings the path and the key together.
-Reticulum keeps no paths over a restart in an instance that runs no
-transport: at such a node the first wake for each relay after a restart
-waits for the answer.
+such a packet out of every interface. The answer to its asking is the
+address's announce, from its host or from a transport node that has heard
+it, and brings the path and the key together. Reticulum keeps no paths
+over a restart in an instance that runs no transport: at such a node the
+first wake for each relay after a restart waits for the answer.
 
 Stock Reticulum (1.5.2) lets an instance that runs no transport give that
 answer too, from an announce it has heard, with itself named as the way,
 and such an instance carries nothing that is sent that way. A node that
 takes the answer sends its wakes for that address there, where they end,
-and no proof comes. After the second such try the node drops that way and
+and no proof comes. After the first such try the node drops that path and
 asks afresh, as above, and an announce of the address's own that reaches
-the node puts the way right too. It was met between two nodes that are
-joined to each other and each to the same bridge, with no transport node
-among them, when a wake was still sent once (Appendix B, the run across
-two computers). Whether asking afresh then brings the right way has not
+the node puts it right too. It was met between two nodes that are joined
+to each other and each to the same bridge, with no transport node among
+them, when a wake was still sent once (Appendix B, the run across two
+computers). Whether asking afresh then brings the right path has not
 been tried.
 
 A device that gets a wake decrypts it with its alias. If `node` is its home
 node or its backup node, it opens the link there, says hello and pulls
-what the answer lists. Any other wake it ignores. A wake can come twice,
-when it arrived and its proof did not. The second asks nothing new of the
-device: it holds the link already, or it opens it and finds nothing to
-pull.
+what the answer lists. Any other wake it ignores. A wake can come more
+than once, when it arrived and its proof did not. A later one asks
+nothing new of the device: it holds the link already, or it opens it and
+finds nothing to pull.
 
 ### 6.4 Push bridges
 
@@ -795,12 +786,12 @@ For each wake packet (§6.3) whose wake address it holds a token for, the
 bridge sends one push. The push carries `id` as 32 hex characters in
 lower case, and `wake` as base64 in the standard alphabet with its
 padding. A message woken for by both the home node and the backup node
-has one `id`, so that it shows once. A wake that reaches a bridge twice,
-because it arrived and its proof did not (§6.3), makes two pushes with
-that one `id`. The bridge sends each push once. It drops a wake for an
-address it does not know, a packet of another form, and a wake packet
-that comes on a link. It can read neither the device's address nor what
-the wake is for.
+has one `id`, so that it shows once. A wake that reaches a bridge more
+than once, because it arrived and its proof did not (§6.3), makes a push
+each time, all with that one `id`. The bridge sends each push once. It
+drops a wake for an address it does not know, a packet of another form,
+and a wake packet that comes on a link. It can read neither the device's
+address nor what the wake is for.
 
 The two bridges that run today take this form beside their old ones
 (§11). They build and send each push as they do today, but for what it
@@ -1655,7 +1646,7 @@ with it.
 | The wake `{"receiver", "channel", "message"}`, sent to a relay found by trying two names | changed | `[node, message, channel]`, encrypted to the alias; the bridge gets `[wake address, id, encrypted wake]` |
 | The bridge's registration map, unsigned | changed | `/register` on a link identified with the alias. A token ends one year after it was last registered; today it never ends |
 | The push's `rfed` fields: receiver, channel, message, in hex | changed | `id` and the encrypted `wake` |
-| A wake is sent once and asks no proof. With no path the node asks the network and drops the wake | changed | Whoever takes a wake in proves it. A wake that is not proved is sent again as LXMF sends a message again, and one with no path is held, not dropped; decided 11-23 (§6.3) |
+| A wake is sent once and asks no proof. With no path the node asks the network and drops the wake | changed | Whoever takes a wake in proves it. A wake that is not proved is tried again, three tries at most, with its path asked for afresh after the first failure. One with no path waits for the answer; decided 11-23 (§6.3) |
 | The retry schedule in `Notify.md`, by which a device registers a relay again and again | gone | A request is sent once, and again with the next event (§1) |
 | The capabilities map | gone | With its request |
 | The cost of a post told in the announce, in the answer to every subscribe, and in the capabilities | changed | In the announce alone, as LXMF tells a stamp cost; a VIP's own cost in the hello's answer |
@@ -1858,7 +1849,7 @@ after the run across two computers.
     and the peer lists only what came since, which keeps a short exchange
     with every peer every 10 seconds. §9, and §11 for the old-version
     nodes, with which the sync stays as it is.
-18. **A wake is proved, and sent again when it is not.** The run across
+18. **A wake is proved, and tried again when it is not.** The run across
     two computers lost wakes, with nothing at the node to show it (the
     block on that run, below). Told that a wake is the one thing this
     standard sends with no acknowledgement, James said: "I also don't
@@ -1866,44 +1857,56 @@ after the run across two computers.
     received. None of our transmissions are latency sensitive. We should
     know when a packet gets dropped." Asked whether a wake that is not
     acknowledged should only be said in the log, or sent once more, he
-    answered: "Go with LXMF standard retry". So every wake asks for
-    Reticulum's proof; a bridge, and a device at its own wake address,
-    prove each wake packet they take in; and a wake that is not proved is
-    sent again as stock LXMF sends an opportunistic message again.
-    DESIGN_PRINCIPLES §3 records it as a decided exception to its rule
-    against sending again. §6, §6.3, §6.4, §6.5. It is not built yet
-    (the last block of this appendix).
+    answered: "Go with LXMF standard retry". That schedule was then set
+    out to him: a try every 10 seconds up to five, the path dropped only
+    at the second failure, and one send with no path known. He answered:
+    "Yuck, you're right. I really don't like that retry. I much prefer
+    Alohanet and checking for another path after the first failure."
+    Asked whether one more try was enough, his last word was:
+    "Randomized isn't as important as exponential back off. Let's do 3
+    tries max." So every wake asks for Reticulum's proof; a bridge, and a
+    device at its own wake address, prove each wake packet they take in;
+    and a wake that is not proved is tried again, three tries at most:
+    after the first failure its path is asked for afresh, and the wait
+    before a try doubles. DESIGN_PRINCIPLES §3 records it as a decided
+    exception to its rule against sending again. §6, §6.3, §6.4, §6.5.
+    It is not built yet (the last block of this appendix).
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
 
-- *"Go with LXMF standard retry"* (item 18) is read as the way stock
-  LXMF 1.1.1 sends an opportunistic message again
-  (`LXMRouter.process_outbound`): the same steps in the same order, with
-  LXMF's own numbers, which a node takes from LXMF (§6.3). With it:
-  - one step is not taken. LXMF makes its first try even with no path,
-    once its wait for the answer is over. A node counts that try and
-    sends nothing, because Reticulum sends a packet it has no path for
-    out of every interface (§6.3). James is being told of this one
-    difference, and it is his to overrule;
-  - LXMF also looks at every message it has yet to send whenever a new
-    one that has a path is handed to it. A node looks at the new wake
-    alone, so that a burst of wakes does not use up the tries of one that
-    waits for a path;
+- The last two answers of item 18 are read as §6.3 has them, and as
+  DESIGN_PRINCIPLES §3 records them: three tries; a try has failed when
+  Reticulum reports no proof in its own time for one; and every time is
+  Reticulum's or a multiple of one, so that a node sets none. With it:
+  - *"Randomized isn't as important as exponential back off"* is read as
+    no random part at all. The wait before the second try is as long as
+    Reticulum gave the first try for its proof, and the wait before the
+    third is twice that;
+  - *"checking for another path after the first failure"* is read for
+    the first failure alone. After the second the node keeps the path it
+    has;
+  - the first wait begins when a path is known again, not when the first
+    try failed;
+  - a wake that comes due with no path asks the network and waits for the
+    answer, for Reticulum's own time for a path request, as a wake does
+    after its first failure. Its first packet is its first try. The node
+    as built drops such a wake at once;
+  - LXMF's schedule, which his answer before had taken, is gone from
+    this standard with all its numbers;
   - the proof says that the packet arrived, and no more. A bridge proves
     every packet that reaches `rfed.push`, also a wake for an address it
-    holds no token for, so that such a wake is not sent five times
+    holds no token for, so that such a wake is not sent three times
     (§6.4);
   - a node keeps a wake it has not finished in memory only and forgets it
-    when it stops, as LXMF's router forgets the messages it has yet to
-    send (§6.1, §6.3);
-  - each wake counts its own tries, as each LXMF message does. Where
-    several wait for one relay and one of them drops the path, the
-    others find none at that look and count a try;
+    when it stops, as stock LXMF forgets a message it has yet to send
+    (§6.1, §6.3);
+  - each wake tries for itself. One that drops the path of a relay
+    leaves any other wake for that relay to ask for the path again;
   - a wake that arrived, whose proof did not, is sent again, and a bridge
-    then sends a second push with the same `id` (§6.4);
-  - a wake that is given up is said in the node's log, and nothing else
-    follows from it (§6.3);
+    then sends another push with the same `id` (§6.4);
+  - each try that is not proved, and each wake given up, is said in the
+    node's log, and nothing else follows from it (§6.3);
   - nothing ends a wake but its proof or its last try. A device that says
     hello in between can still get a push for an item it already has, as
     it can today when a wake and a hello cross;
@@ -2110,7 +2113,7 @@ appendix). From that build:
   nothing spaces the asking. A relay that cannot be reached costs one path
   request for each item that would have woken through it. Stock LXMF asks
   the same way for each message it has no path for. Item 18 changes this:
-  a wake with no path is held, and asks again at each look (§6.3).
+  a wake with no path asks once and waits for the answer (§6.3).
 - Left as it was then: around a node's restart a wake can be missed, for
   a push still unconfirmed when the node stopped (§6.1), and for the first
   wake for each relay after the start of a node that runs no transport.
@@ -2465,9 +2468,9 @@ From it:
   take the bridge's address from the bridge's own announce; the asking
   of §6.3 stays checked with one node.
 - Decided the same day (item 18): every wake is proved, and one that is
-  not proved is sent again as LXMF sends a message again. A wake that
-  ends at such an instance then shows as a proof that does not come, and
-  after its second try the node drops that way and asks afresh (§6.3).
+  not proved is tried again. A wake that ends at such an instance then
+  shows as a proof that does not come, and the node drops that path and
+  asks afresh before it tries again (§6.3).
   Nothing else is set against that answer: it is Reticulum's, and this
   standard changes nothing of Reticulum's. By the same lines a transport
   node that answers for a path does carry what is sent that way. That
@@ -2491,24 +2494,24 @@ bridges: where they say that a wake is dropped or sent once, they say
 what was built then. What is known before the build:
 
 - Both ends have what it takes. Stock Reticulum keeps a receipt for a
-  packet and calls on its proof, and proves by itself at an address set
-  to prove all. The port of Reticulum under the bridges has that setting
-  and proves by it too, and the bridges do not set it today. Whether
-  stock Reticulum takes a proof that the port makes has not been tried.
+  packet, calls on its proof, and calls when its time for the proof is
+  over; it proves by itself at an address set to prove all. The port of
+  Reticulum under the bridges has that setting and proves by it too, and
+  the bridges do not set it today. Whether stock Reticulum takes a proof
+  that the port makes has not been tried.
 - What it costs. A relay that cannot be reached cost one path request for
-  each item that would have woken through it. It now costs up to six
-  path requests, or up to five wakes and two path requests, within about
-  a minute. That is what stock LXMF spends on one message, less the one
-  try it makes with no path. A wake that arrives costs one packet more,
-  its proof.
-- On a radio link each of those is airtime. A device that hosts its wake
-  address and is switched off draws up to five wakes for an item where
-  it drew one, and on a slow link a proof can still be on its way when
-  the next try leaves. LXMF's numbers are the same on every kind of
-  link, and stock LXMF does the same there.
-- Reticulum waits for a proof for 12 seconds where the relay is one hop
-  away, 6 more for each further hop, and longer on a slow first hop. It
-  keeps the receipts of 1,024 packets at most and ends the oldest beyond
-  that. A proof that comes after either does not count, and the wake is
-  sent again.
+  each item that would have woken through it. It now costs one wake and
+  one path request, or the path request alone where no path was known. A
+  relay that takes the packets and proves none costs three wakes. A wake
+  that arrives costs one packet more, its proof.
+- On a radio link each of those is airtime, and a device that hosts its
+  wake address and is switched off can draw three wakes for an item
+  where it drew one. No try leaves before Reticulum's own time for the
+  proof of the one before it is over, on any kind of link.
+- Reticulum keeps the receipts of 1,024 packets at most and ends the
+  oldest beyond that, reporting no proof for it before its time. A proof
+  that comes after Reticulum has reported none does not count, and the
+  wake is tried again.
+- LXMF's schedule stood in §6.3 for a few hours of 2026-11-23, in the
+  two commits before this text, and was built nowhere.
 - Not tried, because not built: any of it.
