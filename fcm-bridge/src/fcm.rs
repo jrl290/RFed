@@ -1,5 +1,7 @@
 //! FCM HTTP v1 data-only push sender.
 
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,6 +14,7 @@ use crate::config::FcmConfig;
 use crate::jwt::GoogleJwt;
 
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+const FCM_HOST: &str = "https://fcm.googleapis.com";
 const OAUTH_SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 
 fn now_secs() -> u64 {
@@ -49,6 +52,9 @@ pub struct FcmSender {
     client: Client,
     jwt: Mutex<GoogleJwt>,
     token_cache: Mutex<AccessTokenCache>,
+    /// For checks (`write_pushes_to`): each push is written here as one line
+    /// and is not sent. Google is not contacted, not even to sign in.
+    to_file: Option<Mutex<File>>,
 }
 
 /// A wake from rfed, its hashes as lowercase hex (RFed-spec Notify.md
@@ -68,7 +74,7 @@ pub struct SendResult {
 }
 
 impl FcmSender {
-    pub fn new(cfg: &FcmConfig, service_account_key: &Path) -> Result<Self, String> {
+    pub fn new(cfg: &FcmConfig, service_account_key: &Path, write_pushes_to: Option<&Path>) -> Result<Self, String> {
         let text = std::fs::read_to_string(service_account_key)
             .map_err(|e| format!("cannot read service account file {}: {e}", service_account_key.display()))?;
         let account: ServiceAccountFile = serde_json::from_str(&text)
@@ -96,6 +102,14 @@ impl FcmSender {
             cfg.token_ttl,
         )?;
 
+        let to_file = match write_pushes_to {
+            Some(path) => Some(Mutex::new(
+                OpenOptions::new().create(true).append(true).open(path)
+                    .map_err(|e| format!("cannot open the file for pushes {}: {e}", path.display()))?,
+            )),
+            None => None,
+        };
+
         Ok(FcmSender {
             project_id: account.project_id,
             app_package_name: cfg.app_package_name.clone(),
@@ -103,6 +117,7 @@ impl FcmSender {
             client,
             jwt: Mutex::new(jwt),
             token_cache: Mutex::new(AccessTokenCache::default()),
+            to_file,
         })
     }
 
@@ -115,6 +130,13 @@ impl FcmSender {
         fcm_token: &str,
         wake: &Wake,
     ) -> SendResult {
+        let url = format!("{FCM_HOST}/v1/projects/{}/messages:send", self.project_id);
+        let body = self.build_payload(fcm_token, wake);
+
+        if let Some(file) = &self.to_file {
+            return write_push(file, FCM_HOST, &url, fcm_token, &body);
+        }
+
         let access_token = match self.access_token() {
             Ok(token) => token,
             Err(e) => {
@@ -125,12 +147,6 @@ impl FcmSender {
                 };
             }
         };
-
-        let url = format!(
-            "https://fcm.googleapis.com/v1/projects/{}/messages:send",
-            self.project_id
-        );
-        let body = self.build_payload(fcm_token, wake);
 
         let resp = self
             .client
@@ -244,6 +260,34 @@ impl FcmSender {
     }
 }
 
+/// Write one push as one line of JSON: the host it would go to, its URL, the
+/// token it is for, its headers (all but `Authorization`) and its body as it
+/// would be sent.
+fn write_push(file: &Mutex<File>, host: &str, url: &str, token: &str, body: &Value) -> SendResult {
+    let line = json!({
+        "host": host,
+        "url": url,
+        "token": token,
+        "headers": { "Content-Type": "application/json" },
+        "body": body.to_string(),
+    })
+    .to_string()
+        + "\n";
+    let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+    match file.write_all(line.as_bytes()) {
+        Ok(()) => SendResult {
+            success: true,
+            http_code: 200,
+            reason: None,
+        },
+        Err(e) => SendResult {
+            success: false,
+            http_code: 0,
+            reason: Some(format!("cannot write the push to the file: {e}")),
+        },
+    }
+}
+
 /// The push's data map: the wake's hashes as hex, absent ones left out.
 fn data_map(wake: &Wake) -> Map<String, Value> {
     let mut data = Map::new();
@@ -285,8 +329,85 @@ fn extract_fcm_error(text: &str) -> Option<String> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{data_map, Wake};
+    use super::{data_map, FcmSender, Wake, FCM_HOST};
+    use crate::config::FcmConfig;
     use serde_json::{json, Value};
+
+    /// A folder of this test's own, with a service account made for it: a key of nobody's.
+    fn folder_with_an_account(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("fcm-bridge-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let key = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+        let account = json!({
+            "project_id": "a-project",
+            "client_email": "nobody@a-project.example",
+            "private_key": String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
+        });
+        std::fs::write(folder.join("account.json"), account.to_string()).unwrap();
+        folder
+    }
+
+    fn config() -> FcmConfig {
+        FcmConfig {
+            service_account_key: String::new(),
+            app_package_name: "com.example.app".to_string(),
+            token_ttl: 3000,
+        }
+    }
+
+    #[test]
+    fn with_a_file_named_each_push_is_one_line_there_and_nothing_is_signed() {
+        let folder = folder_with_an_account("file");
+        let file = folder.join("pushes.jsonl");
+        let sender = FcmSender::new(&config(), &folder.join("account.json"), Some(&file)).unwrap();
+        let wake = Wake {
+            receiver: "55".repeat(16),
+            sender: None,
+            channel: Some("33".repeat(16)),
+            message: Some("22".repeat(32)),
+        };
+
+        let result = sender.send("a token", &wake);
+        assert!(result.success);
+        assert_eq!(result.http_code, 200);
+
+        let written = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<Value> = written.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(
+            lines,
+            vec![json!({
+                "host": FCM_HOST,
+                "url": format!("{FCM_HOST}/v1/projects/a-project/messages:send"),
+                "token": "a token",
+                "headers": { "Content-Type": "application/json" },
+                "body": sender.build_payload("a token", &wake).to_string(),
+            })],
+        );
+        // No sign-in at Google was made or asked for.
+        assert!(sender.token_cache.lock().unwrap().token.is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_body_of_a_push_is_as_it_was() {
+        let folder = folder_with_an_account("body");
+        let sender = FcmSender::new(&config(), &folder.join("account.json"), None).unwrap();
+        let wake = Wake {
+            receiver: "55".repeat(16),
+            sender: None,
+            channel: None,
+            message: Some("22".repeat(32)),
+        };
+        assert_eq!(
+            sender.build_payload("a token", &wake).to_string(),
+            format!(
+                r#"{{"message":{{"android":{{"priority":"HIGH","restricted_package_name":"com.example.app","ttl":"30s"}},"data":{{"message":"{}","receiver":"{}"}},"token":"a token"}}}}"#,
+                "22".repeat(32), "55".repeat(16),
+            ),
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn the_push_names_the_message() {

@@ -8,7 +8,7 @@
 //! The config file uses Reticulum's native config layout:
 //!   [reticulum]  Reticulum core settings
 //!   [interfaces] Native `[[Interface]]` entries (TCPClientInterface, etc.)
-//!   [bridge]     identity_path, db_path
+//!   [bridge]     identity_path, db_path, write_pushes_to (for checks only)
 //!   [fcm]        service_account_key, app_package_name, token_ttl
 //!
 //! Legacy bridge-only transport keys (`rns_config`, `rns_tcp_host`,
@@ -27,7 +27,7 @@ mod jwt;
 use std::path::Path;
 use std::process;
 
-use log::{error, info};
+use log::{error, info, warn};
 
 /// Commits of this repo and every sibling this binary was built from
 /// (see build-stamp/src/lib.rs). Logged at startup and printed by `--build`.
@@ -114,7 +114,8 @@ fn main() {
         process::exit(1);
     }
 
-    let fcm = match fcm::FcmSender::new(&cfg.fcm, service_account_key) {
+    let write_pushes_to = cfg.bridge.write_pushes_to.as_deref().map(Path::new);
+    let fcm = match fcm::FcmSender::new(&cfg.fcm, service_account_key, write_pushes_to) {
         Ok(sender) => sender,
         Err(e) => {
             error!("Failed to initialise FCM sender: {e}");
@@ -130,6 +131,9 @@ fn main() {
         fcm.project_id(),
         cfg.fcm.app_package_name
     );
+    if let Some(file) = &cfg.bridge.write_pushes_to {
+        warn!("write_pushes_to is set: every push is written to {file} and NOT sent to Google (for checks only)");
+    }
 
     if let Err(e) = bridge::run(&cfg.bridge, db, fcm) {
         error!("Bridge error: {e}");

@@ -55,6 +55,12 @@ impl ApnsJwt {
         })
     }
 
+    /// Whether a JWT has been made yet.
+    #[cfg(test)]
+    pub fn has_token(&self) -> bool {
+        self.cached_token.is_some()
+    }
+
     /// Return a valid JWT, regenerating it if older than `token_ttl` seconds.
     pub fn get(&mut self) -> &str {
         let now = now_secs();

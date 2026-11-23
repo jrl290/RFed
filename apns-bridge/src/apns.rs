@@ -3,10 +3,12 @@
 //! Uses `reqwest` blocking client with rustls (no system OpenSSL required)
 //! and HTTP/2 prior knowledge to talk to Apple's push notification servers.
 
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::config::ApnsConfig;
 use crate::db::ApnsEnv;
@@ -34,6 +36,9 @@ pub struct ApnsSender {
     /// Default environment used when a registration omits the `env` field
     /// (kept for backward compatibility with v1 clients).
     default_env: ApnsEnv,
+    /// For checks (`write_pushes_to`): each push is written here as one line
+    /// and is not sent. Apple is not contacted, and no sign-in token is made.
+    to_file:     Option<Mutex<File>>,
 }
 
 /// A wake from rfed, its hashes as lowercase hex (RFed-spec Notify.md
@@ -53,7 +58,7 @@ pub struct SendResult {
 }
 
 impl ApnsSender {
-    pub fn new(cfg: &ApnsConfig, key_file: &Path) -> Result<Self, String> {
+    pub fn new(cfg: &ApnsConfig, key_file: &Path, write_pushes_to: Option<&Path>) -> Result<Self, String> {
         let mk_client = || {
             reqwest::blocking::ClientBuilder::new()
                 .use_rustls_tls()
@@ -80,6 +85,14 @@ impl ApnsSender {
 
         let default_env = if cfg.sandbox { ApnsEnv::Sandbox } else { ApnsEnv::Production };
 
+        let to_file = match write_pushes_to {
+            Some(path) => Some(Mutex::new(
+                OpenOptions::new().create(true).append(true).open(path)
+                    .map_err(|e| format!("cannot open the file for pushes {}: {e}", path.display()))?,
+            )),
+            None => None,
+        };
+
         Ok(ApnsSender {
             bundle_id:   cfg.bundle_id.clone(),
             push_type:   cfg.push_type.clone(),
@@ -88,6 +101,7 @@ impl ApnsSender {
             prod,
             sandbox,
             default_env,
+            to_file,
         })
     }
 
@@ -115,6 +129,11 @@ impl ApnsSender {
         let ep  = self.endpoint(env);
         let url = format!("{}/3/device/{}", ep.host, apns_token);
         let body = self.build_payload(wake);
+        let headers = self.headers(wake);
+
+        if let Some(file) = &self.to_file {
+            return write_push(file, ep.host, &url, apns_token, &headers, &body);
+        }
 
         let token = {
             let mut jwt = ep.jwt.lock().unwrap_or_else(|e| e.into_inner());
@@ -124,13 +143,9 @@ impl ApnsSender {
         let mut request = ep
             .client
             .post(&url)
-            .header("Authorization", format!("bearer {token}"))
-            .header("apns-topic", &self.bundle_id)
-            .header("apns-push-type", &self.push_type)
-            .header("apns-priority", "10")
-            .header("Content-Type", "application/json");
-        if let Some(id) = collapse_id(wake) {
-            request = request.header("apns-collapse-id", id);
+            .header("Authorization", format!("bearer {token}"));
+        for (name, value) in &headers {
+            request = request.header(*name, value);
         }
         let resp = request.body(body).send();
 
@@ -156,6 +171,20 @@ impl ApnsSender {
         http_code == 410 || (http_code == 400 && reason == Some("BadDeviceToken"))
     }
 
+    /// The push's headers in the order they are sent, all but `Authorization`.
+    fn headers(&self, wake: &Wake) -> Vec<(&'static str, String)> {
+        let mut headers = vec![
+            ("apns-topic", self.bundle_id.clone()),
+            ("apns-push-type", self.push_type.clone()),
+            ("apns-priority", "10".to_string()),
+            ("Content-Type", "application/json".to_string()),
+        ];
+        if let Some(id) = collapse_id(wake) {
+            headers.push(("apns-collapse-id", id.to_string()));
+        }
+        headers
+    }
+
     fn build_payload(&self, wake: &Wake) -> String {
         json!({
             "aps": {
@@ -166,6 +195,33 @@ impl ApnsSender {
             "rfed": rfed_dictionary(wake)
         })
         .to_string()
+    }
+}
+
+/// Write one push as one line of JSON: the host it would go to, its URL, the
+/// token it is for, its headers (all but `Authorization`) and its body as it
+/// would be sent.
+fn write_push(
+    file:    &Mutex<File>,
+    host:    &str,
+    url:     &str,
+    token:   &str,
+    headers: &[(&'static str, String)],
+    body:    &str,
+) -> SendResult {
+    let headers: Map<String, Value> = headers
+        .iter()
+        .map(|(name, value)| (name.to_string(), json!(value)))
+        .collect();
+    let line = json!({ "host": host, "url": url, "token": token, "headers": headers, "body": body }).to_string() + "\n";
+    let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+    match file.write_all(line.as_bytes()) {
+        Ok(()) => SendResult { success: true, http_code: 200, reason: None },
+        Err(e) => SendResult {
+            success:   false,
+            http_code: 0,
+            reason:    Some(format!("cannot write the push to the file: {e}")),
+        },
     }
 }
 
@@ -187,8 +243,93 @@ fn collapse_id(wake: &Wake) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{collapse_id, rfed_dictionary, Wake};
-    use serde_json::json;
+    use super::{collapse_id, rfed_dictionary, ApnsSender, Wake, PROD_HOST, SANDBOX_HOST};
+    use crate::config::ApnsConfig;
+    use crate::db::ApnsEnv;
+    use serde_json::{json, Value};
+
+    /// A folder of this test's own, with a key made for it: a key of nobody's.
+    fn folder_with_a_key(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("apns-bridge-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1).unwrap();
+        let key = openssl::pkey::PKey::from_ec_key(openssl::ec::EcKey::generate(&group).unwrap()).unwrap();
+        std::fs::write(folder.join("key.p8"), key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+        folder
+    }
+
+    fn config() -> ApnsConfig {
+        ApnsConfig {
+            key_file:    String::new(),
+            key_id:      "KEY0000000".to_string(),
+            team_id:     "TEAM000000".to_string(),
+            bundle_id:   "com.example.app".to_string(),
+            sandbox:     false,
+            push_type:   "alert".to_string(),
+            alert_title: "New message".to_string(),
+            alert_body:  "You have a new message waiting.".to_string(),
+            token_ttl:   3000,
+        }
+    }
+
+    #[test]
+    fn with_a_file_named_each_push_is_one_line_there_and_nothing_is_signed() {
+        let folder = folder_with_a_key("file");
+        let file = folder.join("pushes.jsonl");
+        let sender = ApnsSender::new(&config(), &folder.join("key.p8"), Some(&file)).unwrap();
+        let token = "ab".repeat(32);
+        let message = "22".repeat(32);
+
+        let first = sender.send(&token, ApnsEnv::Sandbox, &wake(Some(&message)));
+        let second = sender.send(&token, ApnsEnv::Production, &wake(None));
+        assert!(first.success && second.success);
+        assert_eq!((first.http_code, second.http_code), (200, 200));
+
+        let written = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<Value> = written.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0],
+            json!({
+                "host": SANDBOX_HOST,
+                "url": format!("{SANDBOX_HOST}/3/device/{token}"),
+                "token": token,
+                "headers": {
+                    "apns-topic": "com.example.app",
+                    "apns-push-type": "alert",
+                    "apns-priority": "10",
+                    "Content-Type": "application/json",
+                    "apns-collapse-id": message,
+                },
+                "body": sender.build_payload(&wake(Some(&message))),
+            }),
+        );
+        assert_eq!(lines[1]["host"], json!(PROD_HOST));
+        assert_eq!(lines[1]["url"], json!(format!("{PROD_HOST}/3/device/{token}")));
+        assert_eq!(lines[1]["headers"].get("apns-collapse-id"), None);
+        assert_eq!(lines[1]["body"], json!(sender.build_payload(&wake(None))));
+
+        // No sign-in token was made for either host.
+        assert!(!sender.sandbox.jwt.lock().unwrap().has_token());
+        assert!(!sender.prod.jwt.lock().unwrap().has_token());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_body_of_a_push_is_as_it_was() {
+        let folder = folder_with_a_key("body");
+        let sender = ApnsSender::new(&config(), &folder.join("key.p8"), None).unwrap();
+        let message = "22".repeat(32);
+        assert_eq!(
+            sender.build_payload(&wake(Some(&message))),
+            format!(
+                r#"{{"aps":{{"alert":{{"body":"You have a new message waiting.","title":"New message"}},"mutable-content":1,"sound":"default"}},"rfed":{{"channel":"{}","message":"{}","receiver":"{}"}}}}"#,
+                "33".repeat(16), message, "55".repeat(16),
+            ),
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     fn wake(message: Option<&str>) -> Wake {
         Wake {
