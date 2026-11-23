@@ -1,9 +1,18 @@
-# Stages 1 to 5 of the RFed node in Python, with items handed to a peer as a Resource: report
+# Stages 1 to 5 of the RFed node in Python, with items handed to a peer as a Resource, and the new form at the two Rust push bridges: report
 
 Stage 1 was written on 2026-11-19. Stages 2 to 5, the three changes that
 followed stage 5, and the rebuild of node peer sync were written on
 2026-11-20. The hand-over as a Resource was written on 2026-11-22, and its
 last runs are of that day.
+
+The last part is not of the Python node. On 2026-11-22 today's two Rust
+push bridges, Apple's and Google's, took the new form of section 6.4 beside
+their old forms, on a branch of `RFed-rust` that is not pushed (James on
+2026-11-20: "add the new form to the Rust bridges"; the standard's Appendix
+B, item 16). Section 8 tells what was built there, which check ran against
+which bridge, what is not proven, and, as points 193 to 212, where the
+bridges and sections 6.3 and 6.4 part. The node itself did not change for
+it: only the rig did.
 
 Built from the standard `RFed-spec-next/RFed.md`, branch `next-protocol`.
 The node as it stands is built from commit `c6b3398`. That commit revised
@@ -506,6 +515,10 @@ around the node as strangers would, with nothing of RFed's code in them:
   Google. It is a stand-in for the checks, not a bridge.
 - `tests/stock.py`: the stock RNS behaviour the node leans on, tried with no
   RFed code in between.
+
+`tests/bridges.py` is not among them. It holds the checks of the two Rust
+push bridges, with a Rust bridge where the stand-in stands, and section 8
+tells them.
 
 For section 9 three more things stand around the node. A scripted peer
 (`ScriptedNode` in `tests/device.py`) is as much of a node as node peer sync
@@ -2083,17 +2096,22 @@ touched, and nothing here has been deployed.
   the token under the wake address, and writes one push for each wake packet
   whose wake address it has a token for. Its push is a line of JSON in a
   file. A real bridge can be compared against it request by request.
-- **Left to a real bridge** (point 60): the token's year, a token that Apple
-  or Google reports dead, the two services themselves, and what it answers
-  to data of the wrong form. The stand-in answers `[false, "invalid"]`,
-  which 6.4 does not name.
+- **Left to a real bridge** (point 60), as these stages left it: the token's
+  year, a token that Apple or Google reports dead, the two services
+  themselves, and what it answers to data of the wrong form. The stand-in
+  answers `[false, "invalid"]`, which 6.4 has named since. Today's two
+  bridges now have the year and the refusals (section 8). The two services
+  themselves, and a token they report dead, are still what no check has
+  run.
 - **Old-version nodes.** While they run, they wake devices the old way,
   through today's bridges. The node of this standard does nothing of the old
   wake protocol (section 11 keeps four things, and a wake is none of them).
   So a bridge that serves both kinds of node keeps its old address beside
   `rfed.push` until the last old-version node is gone.
-- **Not decided in these stages:** whether today's two bridges are changed
-  to section 6.4 or written anew.
+- **Decided on 2026-11-20:** today's two bridges are changed, and none is
+  written anew. James: "add the new form to the Rust bridges" (the
+  standard's Appendix B, item 16). It is built on a branch of `RFed-rust`,
+  not pushed and not deployed; section 8 tells it.
 
 **The apps.**
 
@@ -2286,6 +2304,29 @@ with macOS's `vmmap`. And the rig's waits on a node's log now look at each
 line once: before, a wait read every line again at each new one, which
 held a node up while it wrote thousands of lines (found when taking in
 10,000 posts measured 4.3 seconds where it takes 1.7).
+
+The checks of the two Rust push bridges (`tests/bridges.py`, section 8) add
+no call to the node: no line of `rfed/` changed for them. In the rig they
+use four constants RNS does not list for a program's use, in one function
+(`announces_in` in `tests/device.py`, marked): `RNS.Packet.ANNOUNCE`,
+`RNS.Packet.PATH_RESPONSE`, `RNS.Identity.NAME_HASH_LENGTH` and
+`RNS.Identity.SIGLENGTH`. That function reads announces out of the bytes
+the rig's relay saw pass, laid out as Reticulum's manual has a packet
+("Wire Format"). RNS hands a program an announce it has taken in and never
+one that only passed by, and one check needs what a bridge sent toward a
+node that was not to hear it. What stock RNS itself took in of a bridge's
+announce is read with documented calls (`RNS.Identity.recall_app_data` and
+`RNS.Identity.current_ratchet_id`). Of the rig's own: it starts the two
+Rust bridges, the programs `RFed-rust` builds, each with settings and a key
+made for the run; it reads a bridge's token file with SQLite, and for the
+year it sets a token's time back in that file while the bridge is stopped;
+and it reads the file a bridge writes its pushes to.
+
+The old forms the rig speaks there are not RFed-python's: the unsigned maps
+and the old wake at the bridges' old addresses, and the old node's signed
+`/rfed/notify/register`. They were read from the two bridges and from the
+old-version node, for how they look on the wire, and the rig's Python was
+written from that. Nothing was copied or translated.
 
 ## 6. Where the standard could not be met as written, or had to be read one way
 
@@ -4172,12 +4213,371 @@ hand-over as a request, which is gone:
   section 11 has it.
 - From stage 4, both settled at `b420575`: 65 is said in the standard now,
   and 74 is left as built.
-- No real push bridge was touched, and no app. The push bridges come after
-  this stage, as a brief of their own. Whether the bridges are
-  rebuilt in Python or changed in place is James's decision, and has not
-  been put to him. Section 4 says what is left for a bridge and for the
+- No app was touched. Today's two push bridges have the new form of section
+  6.4 on a branch of `RFed-rust` that is not pushed: James decided on
+  2026-11-20 that they are changed in place and none is built in Python.
+  Section 8 tells it, with what is not proven there and what it leaves for
+  the standard (points 193 to 212). Section 4 says what is left for the
   apps.
 - Nothing has been deployed, and nothing of production was touched. The
   node has run only in the test rig on the M5.
 - The folder name `RFed-python` and the default node folder `~/.rfed-python`
   are working names.
+
+## 8. The two Rust push bridges with the new form of section 6.4
+
+Written on 2026-11-22, from the standard at `ed546d0`. James decided on
+2026-11-20: "add the new form to the Rust bridges" (Appendix B, item 16).
+So no bridge is built in Python, and `tests/bridge.py` stays what it is:
+the rig's stand-in, and the behaviour the bridges were matched against.
+
+The two bridges are Rust programs in `RFed-rust` (`apns-bridge/` for Apple,
+`fcm-bridge/` for Google), on the Rust port of Reticulum. The change is on
+a new branch, `push-new-form`, off `main` at `e20c938`, in a worktree of
+its own (`RFed-rust-push`). It is two commits: `222acc0`, the setting for
+checks alone, and `24e354a`, the new form. The branch is not pushed. Only
+the two bridges' folders changed: nothing in `Reticulum-rust`, `LXMF-rust`,
+`app-links` or the `rfed` crate. Nothing was deployed, nothing of
+production or of the NAS was touched, and no push was sent to Apple or to
+Google. In RFed-python the node did not change; the rig did
+(`tests/bridges.py` is new, and `tests/device.py` and `tests/run.py` can
+put a Rust bridge where the stand-in stands).
+
+### What was built
+
+At each of the two bridges:
+
+- **One more address, `rfed.push`,** under the bridge's own identity. It is
+  announced by the same call as the bridge's other addresses, at start and
+  every 6 hours after, with no app_data, and after them (point 196).
+- **`/register` and `/unregister` on a link to it** (sections 6.4 and 3.1).
+  The caller is the first identity proven on the link. `/register` with
+  `[str token, str environment or nil]` files the token under the caller's
+  wake address, which is `rfed.notify` under that identity, and answers
+  `[true]`. `/unregister` with nil removes it and answers `[true]`. A link
+  with no identity is answered `[false, "no_identity"]`, and data of
+  another form `[false, "invalid"]`. Apple's bridge takes "sandbox" and
+  "production" for the environment and refuses anything else as `invalid`.
+  Google's bridge does not use it.
+- **A wake packet to it** (section 6.3), `[bin(16) wake address, bin(16)
+  id, bin encrypted wake]`. With a token filed under the wake address the
+  bridge sends one push, once. With none it drops the wake and says so in
+  its log in the words of today's skip. A packet of another form is dropped
+  with a line in the log.
+- **The push** (the block at the end of 6.4).
+  - Apple: `{"aps": as the settings have it, "rfed": {"id": 32 hex
+    characters, "wake": base64}}`, with `apns-collapse-id` the same 32 hex
+    characters. It goes out as today's push does to a token of that
+    environment: the same two hosts, to both for a sandbox token, and the
+    token is removed when the host of its own environment reports it dead.
+  - Google: today's data message with the two fields `id` and `wake` as its
+    data, the same `android` block, the same removal.
+- **Its tokens** are in the bridge's database file, in a table of their
+  own, `push_tokens`, made beside `tokens`, which is not touched. A token
+  ends 365 days after its last `/register`. That is looked at when a wake
+  asks for the token, and the row is removed then. There is no timer.
+- **One setting for checks, `write_pushes_to`** (the first commit). With a
+  file named there the bridge writes each push it would send as one line
+  of JSON: the host, the address, the token, the headers and the body. It
+  then contacts neither Apple nor Google, and does not sign in there. Both
+  `sample.conf` files say it is for checks, and a bridge that has it set
+  says at its start, as a warning in its log, that no push is sent.
+
+Every old address, form, push and row is as it was. The lines that send a
+push were reshaped so that the old and the new push leave through the same
+ones. Read against `main`, the request an old push makes is the same: the
+address, the headers in their order, the body.
+
+The bridges' own unit tests pass: 44 at Apple's bridge (20 on `main`) and
+39 at Google's (17 on `main`).
+
+At the end the new code was read through once more for four things: a wake
+that could give two pushes, anything from the network that could make a
+bridge panic, the database's lock held while Apple or Google is asked, and
+the SQL of the new table. None was found. One push can still leave for a
+token that is removed while its wake is being handled, as with today's
+form.
+
+### What the tested bridges were built from
+
+Built on the M5, in a folder of their own (`push-build/`), from clones of
+the four repos. Each program says what it was built from (`--build`), and
+the rig writes that into every run.
+
+| Program | Built from |
+|---|---|
+| The two bridges with the new form | `RFed-rust` `24e354a` (branch `push-new-form`), the clone clean at that commit |
+| The two unchanged bridges, for the database check | `RFed-rust` `e20c938` (`main`) |
+| Under all four | `Reticulum-rust` `d38cbbf`, `LXMF-rust` `4e1b396`, `app-links` `8dc3578`: the head of each repo's default branch on 2026-11-22, which is what `main`'s CI clones for a build |
+| The old-version node | the M5's build of 2026-10-18: `RFed-rust` `47caf4d`, `Reticulum-rust` `c8e938b`, `LXMF-rust` `7a23d6e`, `app-links` `9fddda2`. Not rebuilt |
+| The Python node | `rfed/` as at RFed-python `5ab31a2` |
+| The device | scripted, on stock RNS 1.5.2 and LXMF 1.1.1 |
+
+### Which check ran against which bridge
+
+`tests/bridges.py` holds eight runs, four for each bridge: 207 checks. All
+of it runs on the M5 with every interface on 127.0.0.1. Each bridge runs
+with a key made for the run, a key of nobody's. Each bridge with the new
+form runs with `write_pushes_to` set, and six of the eight runs, all but
+the two on the database, look that every network socket it holds is on
+127.0.0.1. The unchanged bridges have no such setting. The rig sends them
+registrations alone and never a wake, and without a wake a bridge contacts
+neither Apple nor Google: it signs in there only to send a push.
+
+| Run | What stands there | Checks |
+|---|---|---|
+| `apple-old`, `google-old` | the bridge with the new form, and the rig's own stock RNS sending it today's packets | 27 and 20 |
+| `apple-new`, `google-new` | the Python node, scripted devices on stock RNS, and the Rust bridge between them; a second bridge behind a line that passes none of its announces | 66 and 66 |
+| `apple-db`, `google-db` | the unchanged bridge, then the bridge with the new form, then the unchanged one again, on one database file | 7 and 7 |
+| `apple-real`, `google-real` | the real old-version node, a scripted device of the old protocol, and the bridge with the new form | 7 and 7 |
+
+**The old forms** (`apple-old`, `google-old`). They passed at the first
+commit alone, before the new form was written (47 of 47), and pass at the
+final build.
+
+- Each way to register a token and to remove one: the unsigned map at
+  `apns.register` and at `rfed.apns` (Apple), at `fcm.register` (Google),
+  the map without a token there, and the map at `apns.unregister` and
+  `fcm.unregister`. Each as one packet straight to the address and as one
+  packet on a link to it.
+- The `env` field at Apple's bridge: none, each name today's bridge takes,
+  and one it refuses. What each bridge takes for a token, and what it
+  refuses. A second registration replaces the first.
+- An old wake `{receiver, sender, channel, message}` gives today's push:
+  the body, the headers, the message's hash as collapse id, and at Apple's
+  bridge the production host alone for a production token and both hosts
+  for a sandbox token. A wake that names only its receiver, and one with a
+  field of the wrong length.
+- A wake for an unknown receiver is skipped.
+- The bridge started again holds every token it held.
+
+**The new form** (`apple-new`, `google-new`).
+
+- The checks of section 6 that `tests/run.py` runs with the stand-in are
+  two functions of the rig, which now take any bridge. `tests/run.py`
+  still calls them with the stand-in. `tests/bridges.py` calls them with
+  each Rust bridge: the same lines, the Python node, the Rust bridge
+  between it and the scripted devices. They are the registration, the wake
+  through the bridge with its id (at Apple's bridge the collapse id too,
+  at Google's the field `id` of the data message), the wake opened with
+  the alias alone, a device with two relays, the post's wake, the sizes,
+  `/unregister`, and the node with no path or no key for a bridge.
+- Added, as the brief lists them: both refusals; a second `/register`
+  replaces the token; `/unregister`; another alias cannot move or remove a
+  token; a link identified twice has its first identity for caller; a wake
+  for an unknown wake address is dropped; the year; tokens kept over a
+  restart; Apple's host by the environment.
+- Added beyond that: 22 forms of `/register` data at Apple's bridge that
+  are refused (15 at Google's), and 8 of `/unregister`; 14 forms of a
+  packet that is no wake packet; a wake packet on a link; a token of 805
+  characters, which Reticulum sends as a Resource; a token with characters
+  that could break an address.
+- **Old and new at one bridge at once:** a token of each kind under the
+  same 16 bytes, each in its own table; a wake of each kind, each push in
+  its own form; neither address takes the other's wake; removing one kind
+  of token leaves the other.
+- **The year:** a token an hour short of a year still gives its push. One
+  a year old is still in the file when the bridge starts, gives no push
+  when a wake comes for it, and is removed there and then. A token
+  registered the old way two years ago is still pushed to: today's tokens
+  never end by age. `/register` again gives a year from then.
+
+**The database** (`apple-db`, `google-db`). The unchanged bridge, built
+from `main`, files tokens as today's apps register them. The bridge with
+the new form opens that file: every row of `tokens` is as it was, the new
+table stands empty beside it, and an old wake for one of those tokens
+gives today's push. Tokens of both kinds are then registered. The
+unchanged bridge opens the file once more: it holds every old token, files
+another, and does not look at the new table. So the change can be put in
+place and taken out again on one file.
+
+**The old-version node's own wake** (`apple-real`, `google-real`). A
+scripted device of the old protocol registers its token at the bridge the
+old way, subscribes to a channel at the real old-version node, and names
+the node the bridge's old wake address (`/rfed/notify/register`, signed).
+A post is published at the node. The node cannot reach the device, queues
+the post and sends its own wake, one packet `{receiver, channel}`, to the
+bridge. The bridge with the new form writes today's push for it. The same
+bridge then takes a token and a wake packet of the new form. Every other
+old wake in these checks is scripted: the node's wake for an LXMF message,
+which names the sender, and every wake that names a message (point 208).
+
+**How often.** All eight runs passed three times in a row on the M5
+against the final build, 207 of 207 each time. `tests/run.py` then passed
+whole, 835 of 835, and `tests/stock.py`, 39 of 39.
+
+**Faults put in on purpose.** To see that the checks notice, a copy of the
+bridges was broken in sixteen places, built, and run against. Fifteen of
+the faults were each caught by a check that names it. At Apple's bridge:
+the wrong refusal on a link with no identity; a token that ends a day
+late; any environment taken for production; a sandbox token's push to the
+production host alone, in the new form and in the old; `/unregister` that
+takes any data; a new push with no collapse id; the year applied to
+today's tokens. At Google's bridge: the wrong refusal; a token that ends a
+day late; an id of 17 bytes taken; a second `/register` that keeps the
+first token; a wake packet on a link taken; bytes behind the array taken;
+a third field in the data message. The sixteenth, at Google's bridge, was
+meant as a token that never ends and broke the bridge's question to its
+database instead: no wake gave a push, and the run stopped at its first.
+The copy was deleted.
+
+### The points that were to be settled
+
+1. **A packet from stock RNS reaches the Rust bridge's `rfed.push` and
+   opens there.** The Python node, on stock RNS 1.5.2, sends its wake
+   packet and the bridge on the port takes it: 183 bytes of data in a
+   packet of 291, and the largest, a post's, 199 in a packet of 307. The
+   bridge's announce of `rfed.push` carries no ratchet and no app_data,
+   read both from the bytes on the line and from what stock RNS took in.
+   So the node's Reticulum encrypts the packet to the bridge's own key.
+2. **The link identify and a request with its answer work** between stock
+   RNS 1.5.2, the device, and the port, the bridge. The answers arrive as
+   arrays: `[True]`, `[False, "no_identity"]`, `[False, "invalid"]`. A
+   request too large for one packet goes as a Resource and is answered the
+   same. The caller is the first identity proven on the link.
+3. **What the bridges cannot do as written, and what the text leaves
+   open,** is the list that follows.
+
+### Where sections 6.3 and 6.4 and the bridges part
+
+The points go on from section 6.
+
+**Not as the text has it:**
+
+193. **The bridges cannot tell nil from an empty bin, nor an array from a
+    bin that holds that array packed.** The port of Reticulum hands a
+    request's data to a handler as bytes: the content of a bin, and nothing
+    for nil. So `/unregister` with an empty bin is answered `[true]` and
+    removes the token, and `/register` with a bin that holds `[token,
+    environment]` packed is answered `[true]` and files it. 6.4 has both
+    refused as `invalid`, and the stand-in refuses both. A device that
+    sends what 6.4 says is not touched by it. Telling them apart needs a
+    change in `Reticulum-rust`, which was not made.
+194. **For a sandbox token Apple's bridge sends one wake's push twice:** to
+    Apple's sandbox host and then to its production host, each once, as it
+    sends today's push to such a token. 6.4 says the bridge sends one
+    push, and also that the bridges send as they do today.
+195. **Google's push has no key `rfed` and no collapse id.** The paragraph
+    of 6.4 that begins "For each wake packet" reads as if every push had
+    both. The block after it, and the sentence that the app shows one
+    notification for one `id`, give Google's as a data message with the
+    two fields `id` and `wake`. The bridge follows the block.
+
+**Left open by the text, and how the bridges do it:**
+
+196. **What a bridge's announce carries, and when it leaves.** No app_data
+    and no ratchet. The port of Reticulum sends a program's own announces
+    one at a time on a connection, ten seconds apart, and `rfed.push` is
+    the last: it left Apple's bridge 40 seconds after its start (the fifth
+    of five) and Google's after 30 (the fourth of four). The old addresses
+    keep their places. A node with a wake due before it has heard that
+    announce drops the wake and asks the network, as 6.3 says, and the
+    bridge answers at once: an answer to a path request is not held back.
+    After that the announce leaves every 6 hours.
+197. **A link with no identity is refused before its data is looked at:**
+    `no_identity`, whatever the data. As at the stand-in.
+198. **`[false, "failed"]` when the bridge cannot store or remove the
+    token,** which is when its database fails. Section 3.3 names `failed`;
+    6.4 does not. No check makes the database fail.
+199. **The form of a token is not checked.** Any str is taken, as at the
+    stand-in. Today's forms check it: 64 hex characters at Apple's bridge,
+    not empty at Google's. In the address of Apple's push the token is one
+    segment of the path, and every character that could end the segment is
+    written as `%XX`.
+200. **The environment.** Apple's bridge takes exactly "sandbox" and
+    "production". nil, another case, and the other names today's form
+    takes (prod, dev, development) are `invalid`. Google's bridge does not
+    use the environment, and still refuses one that is neither a str nor
+    nil: the data is then not of the form 6.4 gives.
+201. **The year.** 365 days from the last `/register` (section 10), ended
+    from the second it is a year old. It is looked at only when a wake
+    asks for the token. A token no wake ever asks for again stays in the
+    file: nothing sweeps it. `/register` again, with the same token or
+    another, gives a year from then. The year is the new form's alone.
+202. **A token that Apple or Google reports dead** is removed as today's
+    is, from the new form's table. At Apple's bridge that is when the host
+    of the token's own environment reports it; what the other host says of
+    a sandbox token removes nothing. A token registered both ways is
+    removed from each table by a push of that form. No check ran this:
+    with `write_pushes_to` every push succeeds (see "What is not proven").
+203. **A wake packet is the array and nothing more.** One more byte behind
+    it and the packet is dropped; the stand-in does not look behind the
+    array. An empty encrypted wake gives a push with an empty wake, as at
+    the stand-in: the bridge does not look into it. The same bytes sent on
+    a link to `rfed.push` are dropped, as they give nothing at the
+    stand-in. The old wake addresses still take a wake on a link, as they
+    do today.
+204. **`/unregister` with no token filed is answered `[true]`,** and a
+    second `/register` puts its token in place of the first.
+205. **base64 is the standard alphabet with its padding, and the hex is
+    lower case.** As at the stand-in.
+206. **The same push token registered both ways ties the two addresses
+    together in the bridge's file.** The old form files a token under the
+    device's address, the new one under its wake address. A device whose
+    app registers the same push token both ways, or registered it the old
+    way before an update and did not remove it, has both rows in one file,
+    alike in their token. The bridge never compares the two tables. But
+    section 10 says a bridge does not know the device's address, and for
+    such a device its file holds what would tell it. An old row goes when
+    the app removes it (the map without a token, or `apns.unregister` and
+    `fcm.unregister`) or when Apple or Google reports the token dead. It
+    never ends by age.
+
+**To know:**
+
+207. **A line in the file of `write_pushes_to` holds no `Authorization`
+    header.** With the setting the bridge makes no sign-in token at all.
+208. **The rig's old-version node names no message in its wake.** It is
+    the build of 2026-10-18. Since 2026-10-24 the old wake names the
+    message, and the bridges make the collapse id of an old push from it.
+    So the push for the real node's own wake has no collapse id, and the
+    old wakes that name a message are scripted.
+209. **`tests/run.py` still runs with the stand-in,** and so does its one
+    check of section 9 that wakes a device through a bridge. The Rust
+    bridges are in `tests/bridges.py` alone, which needs them built on the
+    machine: where they are not, each run's first check fails and the rest
+    of that run is left out.
+210. **An answer that is back within about a millisecond** can be dropped
+    at the asking end of stock RNS (point 171). A bridge's answers are one
+    packet, and here both ends were on one machine. It was not seen in
+    any run.
+211. **Each wake is handled in a thread of its own, as today's is,** so
+    that a slow answer from Apple or Google holds up no other wake and
+    nothing of Reticulum. Nothing bounds how many are under way at once,
+    today or with the new form.
+212. **Nothing bounds the length of a token.** Today a registration is one
+    packet. A `/register` too large for a packet comes as a Resource
+    (checked with 805 characters), and the bridge files the str it is
+    given, of any length. 6.4 names no bound, and none was added. The port
+    has Reticulum's own limit for an address (`set_max_request_size`: a
+    larger request is turned away with no answer); the bridges do not set
+    it. Nor does anything bound how many tokens a bridge files, today or
+    with the new form: each alias has one.
+
+### What is not proven
+
+- **A real push through Apple or Google.** None was sent. The lines that
+  make the request are read against `main`, not run: with
+  `write_pushes_to` the bridge stops just before them. So is the sign-in
+  at Apple and at Google.
+- **What Apple and Google do with the new push:** whether Apple takes the
+  body and the collapse id and shows the push, and whether Google delivers
+  the data message with the two fields.
+- **The removal of a token that Apple or Google reports dead,** in the new
+  form. The database's part has unit tests. The lines that decide it are
+  today's, pointed at the new table, and were not run.
+- **Production's own database.** It was never opened. The database check
+  ran on files the unchanged bridge wrote in the rig. The bridge with the
+  new form opens `tokens` with the lines `main` has, and adds its own
+  table beside it.
+- **The apps.** No app speaks the new form. The device in every check is
+  scripted (`tests/device.py`), on stock RNS.
+- **Production's old-version node.** The node the rig runs is the build of
+  2026-10-18, and its own wake was driven for a channel post alone.
+- **The announce every 6 hours.** It is the same call as for the bridge's
+  other addresses, and no run waited for it.
+- **The images CI builds.** The bridges were built and run on macOS, on
+  the M5. No Docker image was built, and nothing ran on Linux.
+- **Any real distance, and any load.** Every run was on one machine, with
+  nothing between the node and the bridge but the rig's relay, and with a
+  handful of wakes.

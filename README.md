@@ -50,8 +50,9 @@ After stage 5 the node took three changes from the standard at `161a818`:
 
 All of it comes with the limits, lifetimes and settings of section 10. That is
 everything the standard asks of a node. A push bridge (section 6.4) is
-another program and is not here: a node only sends it packets. The apps are
-not here either. `REPORT.md` says what is built, how it was checked, what is
+another program and is not here: a node only sends it packets. Today's two
+bridges, in RFed-rust, take section 6.4 on a branch there; the checks for
+them are here (`tests/bridges.py`). The apps are not here either. `REPORT.md` says what is built, how it was checked, what is
 left for a bridge and for the apps, and where the standard had to be read
 one way.
 
@@ -193,6 +194,7 @@ built, that run's first check fails and the rest of the run is left out.
     python tests/run.py          # every check, about twenty-one minutes
     python tests/run.py --only main small
     python tests/stock.py        # the stock RNS behaviour the node leans on
+    python tests/bridges.py      # the two Rust push bridges, about three minutes (see below)
     python tests/measure.py      # not a check: the bytes between two nodes in step, how fast a node takes items in, a hand-over that is checked for long, the largest hand-over and what it costs both nodes in memory, and a large offer
 
 All of them start Reticulum instances that reach only 127.0.0.1, and stop
@@ -204,3 +206,18 @@ never on the M1:
 
 Each run writes a folder under `tests/runs/` with the result (`result.json`),
 each node's output and each node's stores.
+
+`tests/bridges.py` holds the checks of today's two push bridges, the Rust
+programs `apns-bridge` and `fcm-bridge` of RFed-rust, which take section 6.4
+beside their old forms on that repo's branch `push-new-form`. It puts each
+Rust bridge where the stand-in stands, between the Python node and the
+scripted devices, and checks the old forms, the new form, both at one bridge
+at once, the bridge's database, and the real old-version node's own wake.
+Every bridge runs with its setting `write_pushes_to`, so each push is a line
+in a file and nothing is sent to Apple or Google. It needs the programs
+built on the machine it runs on, in `../push-build/`: the bridges with the
+new form under `RFed-rust/target/release/`, and the bridges of `main` under
+`unchanged/`. Two of its runs start the real old-version node as well. Where
+a program is not built, that run's first check fails and the rest of the run
+is left out. `REPORT.md`, section 8, tells what was built
+and checked there.
