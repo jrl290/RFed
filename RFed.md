@@ -2497,7 +2497,7 @@ what was built then. What is known before the build:
   stock Reticulum takes a proof that the port makes has not been tried.
 - What it costs. A relay that cannot be reached cost one path request for
   each item that would have woken through it. It now costs up to six
-  path requests, or up to five wakes and one path request, within about
+  path requests, or up to five wakes and two path requests, within about
   a minute. That is what stock LXMF spends on one message, less the one
   try it makes with no path. A wake that arrives costs one packet more,
   its proof.
