@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4 on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app is built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4 on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app is built yet. All of it has run on one computer and, in one run, across two computers in one house.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -15,7 +15,7 @@ James decided the first draft's ten open points on 2026-11-19, four more
 that came up afterwards, and three on 2026-11-20 while the node was being
 built. Appendix B records his answers, the
 readings taken of the shorter ones, and what building the node and the
-bridges has changed.
+bridges, and running them across two computers, has changed.
 
 | | Today | This standard |
 |---|---|---|
@@ -662,6 +662,15 @@ path and the key together. The next wake then goes out, and the dropped
 one is never sent later. Reticulum keeps no paths over a restart in an
 instance that runs no transport: at such a node the first wake for each
 relay after a restart is dropped.
+
+Stock Reticulum (1.5.2) lets an instance that runs no transport give that
+answer too, from an announce it has heard, with itself named as the way,
+and such an instance carries nothing that is sent that way. A node that
+takes the answer sends its wakes for that address there, where they end,
+until an announce of the address's own reaches the node again. It was met
+between two nodes that are joined to each other and each to the same
+bridge, with no transport node among them (Appendix B, the run across two
+computers). The node cannot tell, and nothing here guards against it.
 
 A device that gets a wake decrypts it with its alias. If `node` is its home
 node or its backup node, it opens the link there, says hello and pulls
@@ -2262,3 +2271,61 @@ same day. No push was sent to Apple or to Google. From it:
   whose own wake was driven for a post alone; the announce every 6 hours;
   the images that are built for production, nothing having run on Linux;
   any distance or load.
+
+One run across two computers was made on 2026-11-23, when James allowed
+a second computer for it ("Yes, use this Mac as the second computer"):
+one node on one Mac, and a second node, the scripted devices and one of
+the Rust push bridges on another, joined by TCP across one house's Wi-Fi
+with no transport node among them (section 9 of the node's `REPORT.md`).
+The build passed it three times in a row with Apple's bridge and once
+with Google's, and the writer once with each the same day. Its checks
+are ones of the earlier stages, with the far node where a near one
+stood. Nothing at the node or at the bridges changed for it, and the
+earlier checks passed whole again on the files it shares with them.
+From it:
+
+- Each kind of traffic works across the link as it does on one computer:
+  a device with a node (the link and its hello, a request, a post
+  reaching a second device, a relay registered, a message left, its wake
+  straight to the device, and the fetch); node peer sync each way, with
+  one hand-over of 2.97 MB; a wake through a bridge; and the home node
+  and the backup node waking for one item, with one `id` (§6.4).
+- One round trip took about 11 ms. Every step that the checks give 5
+  seconds took 0.6 seconds at most, and the hand-over of 2.97 MB under a
+  second. No bound was lengthened for the link. The far node ran
+  translated, as a program for another kind of processor, and its times
+  carry that.
+- No answer of one packet was lost: 168 crossed the link in the build's
+  four passes, and the quickest was back after about 8 ms. The loss
+  recorded above needs an answer that is back within about a
+  millisecond, so it stays a matter of one computer, or of a network far
+  quicker than this one.
+- Found by the run, and now said (§6.3): stock Reticulum (1.5.2) lets an
+  instance that runs no transport answer a path request with an announce
+  it has heard, naming itself as the way, and such an instance carries
+  nothing. In two of the build's first five passes one node took the
+  other node for its way to the bridge, and its wake ended there. The
+  link is not the cause: forced on one computer, it failed three times
+  of three. It takes two nodes joined to each other and each to the same
+  bridge, a question for the bridge that reaches a node while another is
+  under way there, and a bridge that answers the two nodes in different
+  seconds. The misled node does what §6.3 says. By Reticulum's own lines
+  its way is put right when an announce of the bridge's own next reaches
+  it, and today's bridges announce every 6 hours. The checks now have
+  both nodes take the bridge's address from the bridge's own announce;
+  the asking of §6.3 stays checked with one node.
+- Left as it is: nothing at the node guards against that answer. It is
+  Reticulum's, and this standard changes nothing of Reticulum's. By the
+  same lines a transport node that answers for a path does carry what is
+  sent that way. That was not tried.
+- Left as it is: the link had no network name and no passphrase
+  (Reticulum's own, on an interface). The port of Reticulum under the
+  bridges sends without them whatever its settings say, so a bridge
+  cannot join a listener that has them. The two nodes and the devices,
+  on stock Reticulum, joined with them.
+- Not tried: an app, every device being scripted; a real push; LoRa or
+  any slow link; anything beyond one house, with a router or the
+  internet between; load; a hand-over of megabytes from the far node to
+  the near one; a link that breaks in the middle of a step; hours of
+  running; a transport node anywhere; an old-version node, or a third
+  node, across a link.
