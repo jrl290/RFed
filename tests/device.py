@@ -44,6 +44,7 @@ the real program, across real restarts, with no test switch in the node.
 import base64
 import json
 import os
+import re
 import signal
 import socket
 import sqlite3
@@ -54,6 +55,8 @@ import time
 
 import LXMF
 import RNS
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from LXMF import LXStamper
 from RNS.vendor import umsgpack
 
@@ -1062,17 +1065,24 @@ class Tap:
 
     FLAG = 0x7E
 
-    def __init__(self, rig, node, name=None):
+    def __init__(self, rig, node, name=None, target=None, listens=None, dark=False, keeps=False):
+        """`target` and `listens` name other ports than the node's own for nodes and the tap's usual
+        one. With `dark` the line is dead from the start, until `light`. With `keeps` the tap keeps
+        every byte that comes from either node, passed on or not, for `packets`."""
         self.name = name or f"{node.name}-counted"
-        self.target = node.listens
-        self.listens = rig.port + 5
+        self.keeps = keeps
+        self.kept = [bytearray(), bytearray()]      # with `keeps`: all that came toward the node that listens, and from it
+        self.marks = [[], []]                       # with `keeps`: (where in `kept` each piece begins, when it came)
+        self.came = []                              # [when, direction, bytes] of every piece that came, passed on or not
+        self.target = target or node.listens
+        self.listens = listens or rig.port + 5
         harness.check_ports_free([self.listens])
         self.passed = [0, 0]
         self.pieces = []                # [when, 0 toward the node that listens or 1 from it, bytes]
         self.lock = threading.Lock()
         self.held = []                  # every socket it holds
         self.stopping = False
-        self.dark = False               # whether the line is dead now
+        self.dark = dark                # whether the line is dead now
         self.dark_after = None          # (direction, the count of that direction at which the line goes dead)
         self.dark_at = None             # when the line last went dead
         self.went_dark = threading.Event()
@@ -1125,6 +1135,10 @@ class Tap:
                 if not data:
                     break
                 with self.lock:
+                    self.came.append([time.time(), direction, len(data)])
+                    if self.keeps:
+                        self.marks[direction].append((len(self.kept[direction]), time.time()))
+                        self.kept[direction] += data
                     limit = self.dark_after
                     here = (passing and not self.dark and limit is not None and limit[0] == direction
                             and self.passed[direction] + len(data) >= limit[1])
@@ -1187,6 +1201,34 @@ class Tap:
             time.sleep(0.05)
         return self.count()
 
+    def idle(self, still=2.0, bound=3 * NETWORK_BOUND):
+        """Wait until nothing has come from either node for `still` seconds, counted from now at the
+        earliest, whether it was passed on or not."""
+        since = time.time()
+        while time.time() < since + bound:
+            with self.lock:
+                last = max(since, self.came[-1][0] if self.came else 0.0)
+            if time.time() - last >= still:
+                return
+            time.sleep(0.05)
+        raise TestFailure(f"{self.name}: something kept coming, with no {still:g} s without any, for {bound:g} s")
+
+    def packets(self, direction, times=False):
+        """With `keeps`: every whole packet that has come in `direction` (0: toward the node that
+        listens), passed on or not; with `times`, each as (the packet, when its last byte came).
+        Reticulum puts each packet on a TCP connection between two FLAG bytes, and writes a FLAG or
+        an ESC inside it as ESC and that byte with one bit turned (its manual, "Wire Format" and
+        the TCP interfaces; RNS.Interfaces.TCPInterface.HDLC)."""
+        with self.lock:
+            pieces, marks = bytes(self.kept[direction]).split(bytes([self.FLAG])), list(self.marks[direction])
+        found, behind = [], 0           # behind: the place behind the FLAG that ends the piece looked at
+        for index, piece in enumerate(pieces[:-1]):
+            behind += len(piece) + 1
+            if index % 2:
+                packet = piece.replace(b"\x7d\x5e", b"\x7e").replace(b"\x7d\x5d", b"\x7d")
+                found.append((packet, [came for begins, came in marks if begins < behind][-1]) if times else packet)
+        return found
+
     def goes_dark(self, direction, after):
         """The line goes dead with the piece that brings what has passed in `direction` (0: toward
         the node that listens) to `after` more bytes: behind the last whole packet of that piece,
@@ -1210,6 +1252,33 @@ class Tap:
         with self.lock:
             held, self.held = self.held, []
         self._close(*held)
+
+
+def announces_in(packets):
+    """The announces among Reticulum packets as they travelled (`Tap.packets`), in order: of each
+    [the address announced, whether it answers a path request, whether it carries a ratchet, how
+    many bytes of app_data it carries].
+
+    Read as Reticulum's manual lays a packet out ("Wire Format"): one byte of flags (its two lowest
+    bits the packet type, 0x20 the context flag, which an announce sets when it carries a ratchet,
+    0x40 a second address before the destination's), one byte of hops, the destination's 16 bytes,
+    one byte of context, then the data. An announce's data is the public key, the name hash, a
+    random hash of 10 bytes, the ratchet where there is one, the signature, and then the app_data."""
+    # UNDOCUMENTED for a program's use: the constants `RNS.Packet.ANNOUNCE` and `PATH_RESPONSE`, and
+    # `RNS.Identity.NAME_HASH_LENGTH` and `SIGLENGTH`, which the reference does not list (it lists
+    # KEYSIZE and RATCHETSIZE). RNS hands a program an announce it has taken in, and never one it
+    # only saw pass: to see what a bridge sent toward a node that was not to hear it, the rig
+    # reads the packets themselves.
+    found = []
+    for packet in packets:
+        if len(packet) < 19 or packet[0] & 0x03 != RNS.Packet.ANNOUNCE:
+            continue
+        at = 2 + (16 if packet[0] & 0x40 else 0)
+        ratchet = bool(packet[0] & 0x20)
+        fixed = (RNS.Identity.KEYSIZE + RNS.Identity.NAME_HASH_LENGTH + (RNS.Identity.RATCHETSIZE if ratchet else 0)
+                 + RNS.Identity.SIGLENGTH) // 8 + 10
+        found.append([packet[at:at + 16], packet[at + 16] == RNS.Packet.PATH_RESPONSE, ratchet, len(packet) - (at + 17) - fixed])
+    return found
 
 
 # ---- a real old-version node, and a device of the old protocol ------------------
@@ -1328,16 +1397,20 @@ class OldDevice:
     node's own test clients do it (cli-tests/rfed_tests/rfed_subscriber.py and rfed_publisher.py):
     it subscribes to a channel on a link to the node's `rfed.channel.subscribe`, hosts and
     announces `rfed.delivery`, where the node sends it a post in one packet, and publishes a post
-    in one packet to the node's `rfed.channel.publish`."""
+    in one packet to the node's `rfed.channel.publish`. For tests/bridges.py it also names the
+    node a push bridge to wake it through (`notify`)."""
 
-    def __init__(self, rig, name):
+    def __init__(self, rig, name, hosts=True):
+        """With `hosts` false the device hosts no `rfed.delivery`: it sleeps, and the node cannot reach it."""
         self.rig = rig
         self.name = name
         self.identity = RNS.Identity()
-        self.delivery = RNS.Destination(self.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "rfed", "delivery")
         self.got = []                       # what arrived at `rfed.delivery`, packet by packet
         self.arrived = threading.Condition()
-        self.delivery.set_packet_callback(self._delivered)
+        self.delivery = None
+        if hosts:
+            self.delivery = RNS.Destination(self.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "rfed", "delivery")
+            self.delivery.set_packet_callback(self._delivered)
 
     def _delivered(self, data, packet):
         with self.arrived:
@@ -1355,26 +1428,43 @@ class OldDevice:
         self.rig.finds(destination.hash, f"{node.name}'s rfed.{'.'.join(aspects)}")
         return destination
 
-    def subscribe(self, node, channel):
-        """/rfed/subscribe on an identified link: the msgpack of [channel hash, the device's public
-        key, its signature over the channel hash], sent as a byte string. Returns the answer."""
+    def _request(self, node, aspects, path, data):
+        """One request on a new link to one of the node's addresses, identified with the device's
+        identity. Returns the answer."""
         up, done, got = threading.Event(), threading.Event(), []
-        link = RNS.Link(self._at(node, "channel", "subscribe"), established_callback=lambda link: up.set())
+        link = RNS.Link(self._at(node, *aspects), established_callback=lambda link: up.set())
         if not up.wait(NETWORK_BOUND):
-            raise TestFailure(f"{self.name}: the link to {node.name}'s rfed.channel.subscribe did not come up within 5 s")
+            raise TestFailure(f"{self.name}: the link to {node.name}'s rfed.{'.'.join(aspects)} did not come up within 5 s")
         link.identify(self.identity)
         time.sleep(0.3)                     # as the old client does: the old node may read the request before the identity
 
         def answered(receipt):
             got.append(receipt.get_response())
             done.set()
-        link.request("/rfed/subscribe", umsgpack.packb([channel, self.identity.get_public_key(), self.identity.sign(channel)]),
-                     response_callback=answered, failed_callback=lambda receipt: done.set())
+        link.request(path, data, response_callback=answered, failed_callback=lambda receipt: done.set())
         done.wait(NETWORK_BOUND)
         link.teardown()
         if not got:
-            raise TestFailure(f"{self.name}: /rfed/subscribe was not answered by {node.name} within 5 s")
+            raise TestFailure(f"{self.name}: {path} was not answered by {node.name} within 5 s")
         return got[0]
+
+    def subscribe(self, node, channel):
+        """/rfed/subscribe on an identified link to the node's `rfed.channel.subscribe`: the msgpack of
+        [channel hash, the device's public key, its signature over the channel hash], sent as a byte
+        string. Returns the answer."""
+        return self._request(node, ("channel", "subscribe"), "/rfed/subscribe",
+                             umsgpack.packb([channel, self.identity.get_public_key(), self.identity.sign(channel)]))
+
+    def notify(self, node, relay, channel=None):
+        """/rfed/notify/register on an identified link to the node's `rfed.notify.register`: the device
+        names where the node is to send its wakes, `relay`, which is a push bridge's old wake address.
+        As the old node reads it (RFed-rust, rfed/src/destinations.rs): the msgpack of [value, the
+        device's public key, its signature over value], sent as a byte string, where value is the
+        msgpack of ["register", the relay's address as 32 hex characters, a channel's hash or nil].
+        Returns the answer."""
+        value = umsgpack.packb(["register", relay.hex(), channel])
+        return self._request(node, ("notify", "register"), "/rfed/notify/register",
+                             umsgpack.packb([value, self.identity.get_public_key(), self.identity.sign(value)]))
 
     def publish(self, node, channel, body):
         """One packet to the node's `rfed.channel.publish`: channel hash (16) | post. No stamp: the
@@ -1468,7 +1558,57 @@ class Peer:
         return self.child.request("holds", within + NETWORK_BOUND, transient_id=transient_id.hex(), within=within)
 
 
-class Bridge:
+class PushBridge:
+    """What a device does at a push bridge (section 6.4), whichever program the bridge is: the
+    stand-in (`Bridge`) or one of the two bridges RFed-rust builds (`RustBridge`). And what the
+    checks of section 6 need to know of the program they run against."""
+
+    label = "the stand-in bridge"       # what the checks call it
+    other = None                        # the environment the checks register a second token with
+    collapses = True                    # whether a push of this bridge has a collapse id
+    holds_wake = "under the key rfed"   # where its push has the encrypted wake, and where the id: as the checks say it
+    holds_id = "under the key rfed, and as its collapse id"
+
+    def files(self, environment):
+        """What this bridge files, and shows in its push, for a token registered with `environment`."""
+        return environment
+
+    def stopped(self, how):
+        """Whether `how`, as `stop` gave it, says that the bridge stopped when it was told to."""
+        return how.endswith("exited")
+
+    def id_of(self, push):
+        """The id by which a push of this bridge is told from another: its collapse id where it has one."""
+        return push["collapse_id"] if self.collapses else push["payload"]["rfed"]["id"]
+
+    def ask(self, path, data, alias=None, again=None):
+        """One request on a new link to the bridge's rfed.push, identified with `alias` when one is given
+        (section 6.4), and then once more with `again` when one is given. Returns the answer."""
+        up, done, got = threading.Event(), threading.Event(), []
+        link = RNS.Link(RNS.Destination(RNS.Identity.recall(self.address), RNS.Destination.OUT, RNS.Destination.SINGLE, "rfed", "push"),
+                        established_callback=lambda link: up.set())
+        if not up.wait(NETWORK_BOUND):
+            raise TestFailure(f"a link to {self.name} did not come up within 5 s")
+        for each in (alias, again):
+            if each is not None:
+                link.identify(each.identity)
+
+        def answered(receipt):
+            got.append(receipt.get_response())
+            done.set()
+        if link.request(path, data, response_callback=answered, failed_callback=lambda receipt: done.set()) is False:
+            raise TestFailure(f"{path} could not be sent to {self.name}")
+        if not done.wait(NETWORK_BOUND) or not got:
+            raise TestFailure(f"{self.name} did not answer {path} within 5 s")
+        link.teardown()
+        return got[0]
+
+    def register(self, alias, token, environment=None):
+        """A device registers its push token, on a link identified with its alias."""
+        return self.ask("/register", [token, environment], alias)
+
+
+class Bridge(PushBridge):
     """A stand-in for a push bridge, in a process of its own (tests/bridge.py), joined to the rig and to
     the node. It files tokens and writes each push to a file; nothing in it talks to Apple or Google.
     With `announces` false it announces nothing, and is known to none until it is asked for."""
@@ -1498,30 +1638,9 @@ class Bridge:
         if not RNS.Transport.has_path(self.address):
             raise TestFailure(f"{self.name} did not answer the rig's path request within 5 s")
 
-    def ask(self, path, data, alias=None):
-        """One request on a new link to the bridge's rfed.push, identified with `alias` when one is given
-        (section 6.4). Returns the answer."""
-        up, done, got = threading.Event(), threading.Event(), []
-        link = RNS.Link(RNS.Destination(RNS.Identity.recall(self.address), RNS.Destination.OUT, RNS.Destination.SINGLE, "rfed", "push"),
-                        established_callback=lambda link: up.set())
-        if not up.wait(NETWORK_BOUND):
-            raise TestFailure(f"a link to {self.name} did not come up within 5 s")
-        if alias is not None:
-            link.identify(alias.identity)
-
-        def answered(receipt):
-            got.append(receipt.get_response())
-            done.set()
-        if link.request(path, data, response_callback=answered, failed_callback=lambda receipt: done.set()) is False:
-            raise TestFailure(f"{path} could not be sent to {self.name}")
-        if not done.wait(NETWORK_BOUND) or not got:
-            raise TestFailure(f"{self.name} did not answer {path} within 5 s")
-        link.teardown()
-        return got[0]
-
-    def register(self, alias, token, environment=None):
-        """A device registers its push token, on a link identified with its alias."""
-        return self.ask("/register", [token, environment], alias)
+    def tokens(self):
+        """Every token the bridge holds: {wake address as hex: [token, environment]}."""
+        return self.child.request("tokens")
 
     def wait_push(self, token, bound=NETWORK_BOUND):
         """The next push the bridge writes for `token`: (the push, the data its wake packet carried
@@ -1539,3 +1658,331 @@ class Bridge:
         """Every push in the bridge's file, in the order it was written."""
         with open(self.file) as f:
             return [json.loads(line) for line in f]
+
+
+class RustBridge(PushBridge, Node):
+    """One of the two push bridges that RFed-rust builds, the program as it was built on this machine,
+    in the stand-in's place: joined to the rig, and to the node when there is one, by one TCP
+    connection each on 127.0.0.1. `kind` is "apple" (the program apns_bridge) or "google" (fcm_bridge).
+
+    The rig writes the bridge's settings, in a folder of its own under the run's folder. They name a
+    file for the bridge's setting `write_pushes_to`: the bridge then writes each push it would send
+    to that file as one line, and sends nothing to Apple or Google. The keys the settings name are
+    made here, for this run, and are nobody's; the Google account names a sign-in address on
+    127.0.0.1. Every bridge the rig starts is also told (HTTPS_PROXY) to reach the outside through
+    a port on 127.0.0.1 where nothing listens, so that nothing could leave this machine even from
+    the bridge as it was before it had that setting (`start(unchanged=True)`). The rig sends that
+    one no wake at all.
+
+    With `tap`, a `Tap`, the bridge joins the node through it: while the tap is dark the node hears
+    nothing of the bridge. With `port` it joins the node at that port: a real old-version node's
+    listener.
+
+    What the checks need of the bridge is read from outside it: its log (its own lines; started with
+    `--debug` it shows the packet each wake came in), its file of pushes, and its database. Nothing
+    here builds the program or changes its checkout.
+    """
+
+    FOLDER = os.path.join(os.path.dirname(harness.REPO), "push-build")      # where the programs were built
+    TREE = "RFed-rust"                  # the checkout under it whose programs are run (tests/bridges.py --tree)
+    PROGRAMS = {"apple": "apns_bridge", "google": "fcm_bridge"}
+    LABELS = {"apple": "the Rust Apple bridge", "google": "the Rust Google bridge"}
+    PRODUCTION, SANDBOX = "https://api.push.apple.com", "https://api.sandbox.push.apple.com"
+    GOOGLE = "https://fcm.googleapis.com"
+    BUNDLE, TITLE, BODY = "org.example.rig", "New message", "You have a new message waiting."
+    PROJECT, PACKAGE = "rig-project", "org.example.rig"
+    NOWHERE = "http://127.0.0.1:9"      # nothing listens there
+    SETTINGS = """[reticulum]
+  share_instance = No
+  enable_transport = No
+  panic_on_interface_error = No
+
+[interfaces]
+{interfaces}
+[bridge]
+  identity_path = {folder}/identity
+  db_path = {folder}/tokens.db
+  write_pushes_to = {folder}/pushes
+"""
+    INTERFACE = """
+  [[{name}]]
+    type = TCPClientInterface
+    enabled = Yes
+    target_host = 127.0.0.1
+    target_port = {port}
+"""
+    OWN = {"apple": """
+[apns]
+  key_file = {folder}/key.p8
+  key_id = KEY0000000
+  team_id = TEAM000000
+  bundle_id = {bundle}
+  sandbox = false
+  push_type = alert
+  alert_title = {title}
+  alert_body = {body}
+  token_ttl = 3000
+""", "google": """
+[fcm]
+  service_account_key = {folder}/account.json
+  app_package_name = {package}
+  token_ttl = 3000
+"""}
+    DROPS = {"no token for the wake address": "skipped   wake_address={address} (no token registered)",
+             "the token ended": "skipped   wake_address={address} (its token ended, a year after it was registered)",
+             "not a wake packet": "dropped   a packet that is no wake packet ({bytes} bytes)",
+             "on a link": "dropped   a packet that came on a link ({bytes} bytes)"}
+
+    def __init__(self, rig, node, kind, name, tap=None, port=None):
+        self.rig = rig
+        self.node = node
+        self.kind = kind
+        self.name = name
+        self.label = self.LABELS[kind]
+        self.other = "sandbox" if kind == "apple" else None
+        self.collapses = kind == "apple"
+        if kind == "google":
+            self.holds_wake = "as the field wake of its data message"
+            self.holds_id = "as the field id of its data message, which has no collapse id: the app shows one notification for one id"
+        self.folder = os.path.join(rig.log.rundir, name)
+        self.file = os.path.join(self.folder, "pushes")
+        self.db = os.path.join(self.folder, "tokens.db")
+        self.proc = None
+        self.ended = None
+        self.starts = 0
+        self.lines = []
+        self.times = []
+        self.wrote = threading.Condition()
+        self.addresses = {}             # each address the bridge names as it starts: "apns.relay" -> its hash
+        self.address = None             # its rfed.push address, once the program has one
+        self.identity = None
+        self.outs = {}
+        self.environments = {}          # token -> the environment it was last registered with here
+        self.given = {}                 # token -> how many of its pushes `wait_push` has given
+        self.dropped = {}               # a line about a dropped wake -> how many of them `wait_dropped` has given
+        os.makedirs(self.folder)
+        joins = [("to_devices", rig.port)] + ([("to_node", port or (tap.listens if tap else node.outside))] if node else [])
+        settings = self.SETTINGS.format(folder=self.folder, interfaces="".join(self.INTERFACE.format(name=n, port=p) for n, p in joins))
+        settings += self.OWN[kind].format(folder=self.folder, bundle=self.BUNDLE, title=self.TITLE, body=self.BODY, package=self.PACKAGE)
+        with open(os.path.join(self.folder, "bridge.conf"), "w", encoding="utf-8") as f:
+            f.write(settings)
+        pem = (serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        if kind == "apple":
+            with open(os.path.join(self.folder, "key.p8"), "wb") as f:
+                f.write(ec.generate_private_key(ec.SECP256R1()).private_bytes(*pem))
+        else:
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(*pem).decode("ascii")
+            with open(os.path.join(self.folder, "account.json"), "w", encoding="utf-8") as f:
+                json.dump({"type": "service_account", "project_id": self.PROJECT, "client_email": f"nobody@{self.PROJECT}.example",
+                           "private_key": key, "token_uri": self.NOWHERE + "/token"}, f)
+
+    @classmethod
+    def program(cls, kind, unchanged=False):
+        return os.path.join(cls.FOLDER, "unchanged" if unchanged else os.path.join(cls.TREE, "target", "release"), cls.PROGRAMS[kind])
+
+    @classmethod
+    def built(cls, kind, unchanged=False):
+        """What the program says it was built from; None where it is not built."""
+        if not os.path.isfile(cls.program(kind, unchanged)):
+            return None
+        return subprocess.run([cls.program(kind, unchanged), "--build"], capture_output=True, text=True, timeout=NETWORK_BOUND).stdout.split("\n")[1].strip()
+
+    def start(self, unchanged=False):
+        """Start the bridge and wait until it says it runs; the rig then asks the network for each
+        address the bridge named, and so learns its identity. With `unchanged` it is the program as
+        it was before it had `write_pushes_to`."""
+        if self.proc is not None:
+            # The rig's Reticulum still has its paths to the bridge that stopped: through a connection
+            # that is gone. It drops them at its next look at its tables, and until then it would not
+            # ask for the bridge again, and would send into nothing.
+            ends = time.time() + 3 * NETWORK_BOUND
+            while any(RNS.Transport.has_path(address) for address in self.addresses.values()) and time.time() < ends:
+                time.sleep(0.05)
+            if any(RNS.Transport.has_path(address) for address in self.addresses.values()):
+                raise TestFailure(f"the rig's Reticulum kept a path to {self.name} for {3 * NETWORK_BOUND:.0f} s after it stopped")
+        mark = len(self.lines)
+        self.starts += 1
+        nowhere = dict(os.environ, HTTPS_PROXY=self.NOWHERE, HTTP_PROXY=self.NOWHERE, ALL_PROXY=self.NOWHERE, NO_PROXY="")
+        self.proc = subprocess.Popen([self.program(self.kind, unchanged), "--config", os.path.join(self.folder, "bridge.conf"), "--debug"],
+                                     cwd=self.folder, env=nowhere, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, encoding="utf-8", errors="replace")
+        self.ended = None
+        self.started = time.time()
+        self.reader = threading.Thread(target=self._read, args=(self.proc, os.path.join(self.folder, f"output-{self.starts}.log")),
+                                       daemon=True)
+        self.reader.start()
+        self.wait_log("Bridge running", START_BOUND, mark)
+        with self.wrote:
+            named = re.findall(r"\] (\S+)(?: \(legacy\))? +hash: ([0-9a-f]{32})\s", "".join(self.lines[mark:]))
+        self.addresses = {name: bytes.fromhex(hash) for name, hash in named}
+        self.address = self.addresses.get("rfed.push")
+        for name, address in self.addresses.items():
+            self.identity = self.rig.finds(address, f"{self.name}'s {name}")
+        self.outs = {}
+        return self
+
+    def stopped(self, how):
+        return "terminated" in how
+
+    def sockets(self):
+        """Every network socket the bridge holds, as lsof names it."""
+        listed = subprocess.run(["lsof", "-a", "-p", str(self.proc.pid), "-i", "-n", "-P"], capture_output=True, text=True).stdout
+        return [line.split()[-2] + " " + line.split()[-1] if line.rstrip().endswith(")") else line.split()[-1]
+                for line in listed.splitlines()[1:]]
+
+    def rows(self, sql, args=()):
+        """Rows of the bridge's database, read beside the bridge while it runs or after it has stopped."""
+        db = sqlite3.connect(self.db, timeout=NETWORK_BOUND)
+        try:
+            return db.execute(sql, args).fetchall()
+        finally:
+            db.close()
+
+    def change(self, sql, args=()):
+        """Change the stopped bridge's database, as the checks of a token's year do: they move the
+        time a token was registered into the past."""
+        if self.proc is not None and self.proc.poll() is None:
+            raise TestFailure(f"{self.name} runs: its database is changed only while it is stopped")
+        db = sqlite3.connect(self.db, timeout=NETWORK_BOUND)
+        try:
+            changed = db.execute(sql, args).rowcount
+            db.commit()
+            return changed
+        finally:
+            db.close()
+
+    # ---- the old forms: one packet to one of the bridge's old addresses
+
+    def to(self, name):
+        """The bridge's address `name` ("apns.register"), as the rig sends to it."""
+        if name not in self.outs:
+            app, aspect = name.split(".")
+            destination = RNS.Destination(self.identity, RNS.Destination.OUT, RNS.Destination.SINGLE, app, aspect)
+            if destination.hash != self.addresses[name]:
+                raise TestFailure(f"{self.name} names {self.addresses[name].hex()} as its {name}; under its identity that is {destination.hash.hex()}")
+            self.outs[name] = destination
+        return self.outs[name]
+
+    def packet(self, name, value, link=False):
+        """Send the bridge one packet at its address `name`: the msgpack of `value`, or `value` itself
+        when it is bytes. Straight to the address, or with `link` on a new link to it; the link is
+        returned, for the caller to close once it has seen what came of the packet."""
+        data = value if isinstance(value, bytes) else umsgpack.packb(value)
+        if not link:
+            RNS.Packet(self.to(name), data).send()
+            return None
+        up = threading.Event()
+        opened = RNS.Link(self.to(name), established_callback=lambda link: up.set())
+        if not up.wait(NETWORK_BOUND):
+            raise TestFailure(f"a link to {self.name}'s {name} did not come up within 5 s")
+        time.sleep(DISTANCE)
+        RNS.Packet(opened, data).send()
+        return opened
+
+    def pushed(self):
+        """Every line of the bridge's file of pushes, in the order it was written."""
+        try:
+            with open(self.file, encoding="utf-8") as f:
+                return [json.loads(line) for line in f if line.endswith("\n")]
+        except FileNotFoundError:
+            return []
+
+    def wait_pushed(self, count, bound=NETWORK_BOUND):
+        """The lines of the file once there are `count` of them; fewer when `bound` has passed first."""
+        ends = time.time() + bound
+        while len(lines := self.pushed()) < count and time.time() < ends:
+            time.sleep(0.02)
+        return lines
+
+    # ---- the new form (sections 6.3 and 6.4), as the stand-in gives it to the checks
+
+    def found_by_rig(self):
+        self.rig.finds(self.address, f"{self.name}'s rfed.push")
+
+    def files(self, environment):
+        return environment if self.kind == "apple" else None
+
+    def register(self, alias, token, environment=None):
+        self.environments[token] = environment
+        return super().register(alias, token, environment)
+
+    def tokens(self):
+        """Every token of the new form the bridge holds: {wake address as hex: [token, environment]}."""
+        if self.kind == "apple":
+            return {address: [token, environment] for address, token, environment in self.rows("SELECT wake_address, token, env FROM push_tokens")}
+        return {address: [token, None] for address, token in self.rows("SELECT wake_address, token FROM push_tokens")}
+
+    def pushes_of(self, lines):
+        """The pushes that lines of the file are, each as the stand-in writes a push (token, environment,
+        collapse_id, payload) and with its `lines`. At Apple a push for a sandbox token is two lines,
+        to the sandbox host and then to the production host, alike but for the host; any other push
+        is one line. A push whose hosts are neither has no environment here."""
+        pushes, at = [], 0
+        while at < len(lines):
+            line, take = lines[at], 1
+            if self.kind == "apple" and line["host"] == self.SANDBOX and at + 1 < len(lines):
+                after = lines[at + 1]
+                if (after["host"] == self.PRODUCTION and after["url"] == self.PRODUCTION + line["url"][len(self.SANDBOX):]
+                        and all(after[key] == line[key] for key in ("token", "headers", "body"))):
+                    take = 2
+            mine, at = lines[at:at + take], at + take
+            body = json.loads(line["body"])
+            if self.kind == "apple":
+                environment = {(self.PRODUCTION,): "production", (self.SANDBOX, self.PRODUCTION): "sandbox"}.get(tuple(each["host"] for each in mine))
+                pushes.append({"token": line["token"], "environment": environment, "collapse_id": line["headers"].get("apns-collapse-id"),
+                               "payload": {"rfed": body.get("rfed")}, "lines": mine})
+            else:
+                pushes.append({"token": line["token"], "environment": None, "collapse_id": None,
+                               "payload": {"rfed": body.get("message", {}).get("data")}, "lines": mine})
+        return pushes
+
+    def written(self):
+        """Every push in the bridge's file, in the order it was written."""
+        return self.pushes_of(self.pushed())
+
+    def wait_push(self, token, bound=NETWORK_BOUND):
+        """The next push the bridge writes for `token`: (the push, the data its wake packet carried
+        as the bridge read it, the size of that whole packet as it travelled)."""
+        whole = 2 if self.kind == "apple" and self.environments.get(token) == "sandbox" else 1
+        given, ends = self.given.get(token, 0), time.time() + bound
+        while True:
+            mine = [push for push in self.written() if push["token"] == token]
+            late = time.time() >= ends
+            if len(mine) > given and (len(mine[given]["lines"]) == whole or late):
+                break
+            if late:
+                raise TestFailure(f"{self.name} wrote no push for {token!r} within {bound:.1f} s")
+            time.sleep(0.02)
+        self.given[token] = given + 1
+        return (mine[given],) + self.carried(mine[given])
+
+    def carried(self, push):
+        """What the wake packet of a push carried as the bridge read it, and the size of that whole
+        packet as it travelled: both as the bridge's own log has them."""
+        id = push["payload"]["rfed"]["id"]
+        about = self.wait_lines(f" id={id} (", 1)
+        found = re.search(r"PUSH #(\d+) received  wake_address=[0-9a-f]{32} id=[0-9a-f]{32} \((\d+) bytes in a packet of (\d+)\)", about[0]) if about else None
+        if not found:
+            raise TestFailure(f"{self.name} did not write that it received the wake with the id {id}")
+        packet = self.wait_lines(f"PUSH #{found.group(1)} packet    ", 1)
+        if not packet:
+            raise TestFailure(f"{self.name} did not write the packet of its wake {found.group(1)}")
+        data = bytes.fromhex(packet[0].split("packet    ")[1].strip())
+        if len(data) != int(found.group(2)):
+            raise TestFailure(f"{self.name} wrote {len(data)} bytes for a wake it said was {found.group(2)} bytes")
+        return data, int(found.group(3))
+
+    def no_push(self, token, within=QUIET):
+        """True when the bridge writes no push for `token`, beyond those `wait_push` has given, within `within` seconds."""
+        time.sleep(within)
+        return len([push for push in self.written() if push["token"] == token]) <= self.given.get(token, 0)
+
+    def wait_dropped(self, why, bound=NETWORK_BOUND, **fields):
+        """The next line the bridge writes about a wake it sent no push for."""
+        text = self.DROPS[why].format(**fields)
+        seen = self.dropped.get(text, 0)
+        lines = self.wait_lines(text, seen + 1, 0, bound)
+        if len(lines) <= seen:
+            raise TestFailure(f"{self.name} did not write \"{text}\" within {bound:.1f} s")
+        self.dropped[text] = seen + 1
+        return lines[seen]

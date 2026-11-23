@@ -2494,7 +2494,8 @@ def the_table(node, c):
 
 
 def through_a_bridge(node, c, bridge):
-    """Sections 6.3 and 6.4: a wake through a push bridge, a device with two relays, and one with none."""
+    """Sections 6.3 and 6.4: a wake through a push bridge, a device with two relays, and one with none.
+    `bridge` is the stand-in, or one of the two Rust bridges in its place (tests/bridges.py)."""
     rig = node.rig
     club = Distro(rig, "wakes/club")
     news = channel("wakes/news")
@@ -2503,15 +2504,17 @@ def through_a_bridge(node, c, bridge):
     hosting(node, both, ratchets=True)          # it hosts its wake address, which takes ratchets only, and has a relay through the bridge too
     ghost.alias = Alias(rig, "ghost's alias")   # it registers a relay through the bridge, and no token at the bridge
 
-    # ---- 6.4: the stand-in
-    c.equal("6.4", "(the stand-in bridge) a request on a link with no identity is refused [false, \"no_identity\"]",
+    # ---- 6.4: the bridge
+    c.equal("6.4", f"({bridge.label}) a request on a link with no identity is refused [false, \"no_identity\"]",
             [bridge.ask("/register", ["a token", None]), bridge.ask("/unregister", None)], [[False, "no_identity"]] * 2)
-    c.equal("6.4", "(the stand-in bridge) a device registers its push token on a link identified with its alias: /register [token, "
-                   "environment or nil] is answered [true]",
-            [bridge.register(bob.alias, "bob's token", "production"), bridge.register(both.alias, "both's token")], [[True], [True]])
-    c.equal("6.4", "(the stand-in bridge) the token is filed under the wake address of the link's identity",
-            bridge.child.request("tokens"),
-            {bob.alias.address.hex(): ["bob's token", "production"], both.alias.address.hex(): ["both's token", None]})
+    c.equal("6.4", f"({bridge.label}) a device registers its push token on a link identified with its alias: /register [token, "
+                   f"environment or nil] is answered [true]",
+            [bridge.register(bob.alias, "bob's token", "production"), bridge.register(both.alias, "both's token", bridge.other)],
+            [[True], [True]])
+    c.equal("6.4", f"({bridge.label}) the token is filed under the wake address of the link's identity",
+            bridge.tokens(),
+            {bob.alias.address.hex(): ["bob's token", bridge.files("production")],
+             both.alias.address.hex(): ["both's token", bridge.files(bridge.other)]})
 
     for device in (bob, both, none, ghost):
         session = register(device, node, club, stay=True)
@@ -2532,14 +2535,15 @@ def through_a_bridge(node, c, bridge):
     push, data, size = bridge.wait_push("bob's token")
     carried = unpack(data)
     id = wake_id(bob.alias.address, hash)
-    c.check("6.3", "through a bridge: the node sends the bridge one packet [wake address, id, encrypted wake], and the bridge turns it "
-                   "into one push for the token filed under that wake address, with the encrypted wake as base64 under the key rfed",
+    c.check("6.3", f"through a bridge: the node sends the bridge one packet [wake address, id, encrypted wake], and the bridge turns it "
+                   f"into one push for the token filed under that wake address, with the encrypted wake as base64 {bridge.holds_wake}",
             type(carried) is list and len(carried) == 3 and carried[0] == bob.alias.address
-            and same([push["token"], push["environment"]], ["bob's token", "production"])
+            and same([push["token"], push["environment"]], ["bob's token", bridge.files("production")])
             and base64.b64decode(push["payload"]["rfed"]["wake"]) == carried[2], [carried, push])
-    c.check("6.3", "id is the first 16 bytes of SHA-256(wake address | message): the push carries it as 32 hex characters under the "
-                   "key rfed, and as its collapse id",
-            carried[1] == id and push["payload"]["rfed"]["id"] == id.hex() and push["collapse_id"] == id.hex() and len(id.hex()) == 32, push)
+    c.check("6.3", f"id is the first 16 bytes of SHA-256(wake address | message): the push carries it as 32 hex characters "
+                   f"{bridge.holds_id}",
+            carried[1] == id and push["payload"]["rfed"]["id"] == id.hex()
+            and push["collapse_id"] == (id.hex() if bridge.collapses else None) and len(id.hex()) == 32, push)
     wake = bob.alias.open(push)
     c.equal("6.3", "the wake is encrypted to the alias: a device that hosts nothing and has never announced opens it with its alias "
                    "alone. It names this node's link address, the message's hash, and no channel", wake, [node.hash, hash, None])
@@ -2552,13 +2556,13 @@ def through_a_bridge(node, c, bridge):
     c.check("6.1", "a wake goes to each of the device's relays: a device with two, one straight and one through the bridge, gets both, "
                    "and both say the same",
             same(straight, [[node.hash, hash, None]]) and same(both.alias.open(other), [node.hash, hash, None])
-            and other["collapse_id"] == wake_id(both.alias.address, hash).hex(), [straight, other])
+            and bridge.id_of(other) == wake_id(both.alias.address, hash).hex(), [straight, other])
     c.check("6.3", "straight to a wake address that was announced with a ratchet and takes nothing else, the wake arrived: Reticulum "
                    "encrypted the packet to the ratchet. The wake through the bridge is encrypted to the alias's own key, and the "
                    "same device opened it with its alias alone", len(straight) == 1)
     c.check("6.1", "a device with no relay is not woken: the message is queued for it, and the node says why no wake is sent",
             logs(node, not_given_live(none, "a Distro message", club.address, "no wake, the device has no relay"), mark))
-    c.check("6.4", "(the stand-in bridge) a wake for an address it holds no token for is dropped",
+    c.check("6.4", f"({bridge.label}) a wake for an address it holds no token for is dropped",
             bridge.wait_dropped("no token for the wake address", address=ghost.alias.address.hex()) is not None)
 
     # ---- a post: the largest wake
@@ -2585,21 +2589,23 @@ def through_a_bridge(node, c, bridge):
     session.close()
 
     # ---- a token that is taken back
-    c.equal("6.4", "(the stand-in bridge) /unregister nil, on a link identified with the alias, is answered [true]",
+    c.equal("6.4", f"({bridge.label}) /unregister nil, on a link identified with the alias, is answered [true]",
             bridge.ask("/unregister", None, bob.alias), [True])
     hand_up(m, member.message_to(club.identity, "for the club again"))
-    c.check("6.4", "(the stand-in bridge) and the next wake for that wake address is dropped, while the other device's is pushed",
+    c.check("6.4", f"({bridge.label}) and the next wake for that wake address is dropped, while the other device's is pushed",
             bridge.wait_dropped("no token for the wake address", address=bob.alias.address.hex()) is not None
             and bridge.wait_push("both's token") is not None and bridge.no_push("bob's token"))
     written = [push["token"] for push in bridge.written()]
-    c.check("6.4", "(the stand-in bridge) it sent each push once: its file holds two pushes for the first token and three for the other",
+    c.check("6.4", f"({bridge.label}) it sent each push once: its file holds two pushes for the first token and three for the other",
             written.count("bob's token") == 2 and written.count("both's token") == 3 and len(written) == 5, written)
     both.alias.wait_wakes(3)
     m.close()
 
 
-def no_path(node, c, cleanup):
-    """Section 6.3: with no path, or no key for a bridge yet, the node asks the network and drops the wake."""
+def no_path(node, c, cleanup, late=None):
+    """Section 6.3: with no path, or no key for a bridge yet, the node asks the network and drops the wake.
+    `late` gives the bridge whose announce the node has not heard, started: the stand-in when it is None,
+    or one of the two Rust bridges in its place (tests/bridges.py)."""
     rig = node.rig
     nat, lea, odd, sender = [Device(name) for name in ("nat", "lea", "odd", "no-path sender")]
     s, _ = sender.hello(node)
@@ -2631,11 +2637,14 @@ def no_path(node, c, cleanup):
     session.close()
 
     # ---- through a bridge whose announce the node has not heard
-    late = Bridge(rig, node, "late-bridge", announces=False)
-    cleanup(late.stop)
+    if late is None:
+        late = Bridge(rig, node, "late-bridge", announces=False)
+        cleanup(late.stop)
+    else:
+        late = late()
     late.found_by_rig()         # the rig alone asks for it: the device has to reach its bridge
     lea.alias = Alias(rig, "lea's alias")
-    late.register(lea.alias, "lea's token")
+    late.register(lea.alias, "lea's token", late.other)
     session, _ = lea.hello(node)
     relay(session, lea.alias, late)
     session.close()
@@ -2667,7 +2676,7 @@ def no_path(node, c, cleanup):
                            f"address of a push bridge", mark) and nat.alias.quiet(1))
     s.close()
     how = late.stop()
-    c.check("node", "the second stand-in bridge stops when it is told to", how.endswith("exited"), how)
+    c.check("node", f"the second {late.label.removeprefix('the ')} stops when it is told to", late.stopped(how), how)
 
 
 def replaced_link(node, c):
