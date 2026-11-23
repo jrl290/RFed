@@ -2,11 +2,15 @@
 
 `fcm-bridge` is the Android push relay for Retichat.
 
-It exposes three Reticulum destinations:
+It exposes four Reticulum destinations:
 
 - `rfed.notify` for wake packets emitted by rfed
 - `fcm.register` for device token registration
 - `fcm.unregister` for device token removal
+- `rfed.push` for the new form of RFed.md sections 6.3 and 6.4, taken beside
+  the three above: a device registers its token with a request on a link
+  identified with its alias, and a node sends a wake as one packet that the
+  bridge cannot read
 
 ## GitHub build output
 

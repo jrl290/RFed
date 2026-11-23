@@ -2,6 +2,10 @@
 //!
 //! Connects the rfed notify system to Firebase Cloud Messaging.
 //!
+//! It takes two forms side by side: today's (`rfed.notify`, `fcm.register`,
+//! `fcm.unregister`) and the new form of RFed.md sections 6.3 and 6.4 at one
+//! address, `rfed.push`.
+//!
 //! Usage:
 //!   fcm_bridge [--config fcm_bridge.conf] [--debug]
 //!
@@ -23,6 +27,7 @@ mod config;
 mod db;
 mod fcm;
 mod jwt;
+mod push;
 
 use std::path::Path;
 use std::process;

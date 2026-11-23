@@ -6,6 +6,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -130,8 +132,23 @@ impl FcmSender {
         fcm_token: &str,
         wake: &Wake,
     ) -> SendResult {
+        self.post(fcm_token, self.build_payload(fcm_token, wake))
+    }
+
+    /// Send the push of the new form (RFed.md section 6.4): today's data
+    /// message with two fields as its data, `id` as 32 hex characters and
+    /// the encrypted wake as base64. Everything else is as `send` has it.
+    pub fn send_wake(&self, fcm_token: &str, id: &[u8], wake: &[u8]) -> SendResult {
+        let mut data = Map::new();
+        data.insert("id".to_string(), Value::String(hex::encode(id)));
+        data.insert("wake".to_string(), Value::String(STANDARD.encode(wake)));
+        self.post(fcm_token, self.payload(fcm_token, data))
+    }
+
+    /// One push, once: to the file where `write_pushes_to` names one, and to
+    /// Google otherwise.
+    fn post(&self, fcm_token: &str, body: Value) -> SendResult {
         let url = format!("{FCM_HOST}/v1/projects/{}/messages:send", self.project_id);
-        let body = self.build_payload(fcm_token, wake);
 
         if let Some(file) = &self.to_file {
             return write_push(file, FCM_HOST, &url, fcm_token, &body);
@@ -246,10 +263,16 @@ impl FcmSender {
     }
 
     fn build_payload(&self, fcm_token: &str, wake: &Wake) -> Value {
+        self.payload(fcm_token, data_map(wake))
+    }
+
+    /// The push's body: a data message for one token, with the `android`
+    /// block the bridge's settings give.
+    fn payload(&self, fcm_token: &str, data: Map<String, Value>) -> Value {
         json!({
             "message": {
                 "token": fcm_token,
-                "data": data_map(wake),
+                "data": data,
                 "android": {
                     "priority": "HIGH",
                     "restricted_package_name": self.app_package_name,
@@ -328,13 +351,13 @@ fn extract_fcm_error(text: &str) -> Option<String> {
         })
 }
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::{data_map, FcmSender, Wake, FCM_HOST};
     use crate::config::FcmConfig;
     use serde_json::{json, Value};
 
     /// A folder of this test's own, with a service account made for it: a key of nobody's.
-    fn folder_with_an_account(name: &str) -> std::path::PathBuf {
+    pub fn folder_with_an_account(name: &str) -> std::path::PathBuf {
         let folder = std::env::temp_dir().join(format!("fcm-bridge-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
@@ -348,7 +371,7 @@ mod tests {
         folder
     }
 
-    fn config() -> FcmConfig {
+    pub fn config() -> FcmConfig {
         FcmConfig {
             service_account_key: String::new(),
             app_package_name: "com.example.app".to_string(),
@@ -406,6 +429,36 @@ mod tests {
                 "22".repeat(32), "55".repeat(16),
             ),
         );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_push_of_the_new_form_carries_the_id_and_the_wake() {
+        let folder = folder_with_an_account("new-form");
+        let file = folder.join("pushes.jsonl");
+        let sender = FcmSender::new(&config(), &folder.join("account.json"), Some(&file)).unwrap();
+        let id = [0x1fu8; 16];
+        // Base64 with the standard alphabet, padded: "+//+AAE=".
+        let encrypted = [0xfbu8, 0xff, 0xfe, 0x00, 0x01];
+
+        assert!(sender.send_wake("bob's token", &id, &encrypted).success);
+
+        let written = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<Value> = written.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(
+            lines,
+            vec![json!({
+                "host": FCM_HOST,
+                "url": format!("{FCM_HOST}/v1/projects/a-project/messages:send"),
+                "token": "bob's token",
+                "headers": { "Content-Type": "application/json" },
+                "body": format!(
+                    r#"{{"message":{{"android":{{"priority":"HIGH","restricted_package_name":"com.example.app","ttl":"30s"}},"data":{{"id":"{}","wake":"+//+AAE="}},"token":"bob's token"}}}}"#,
+                    "1f".repeat(16),
+                ),
+            })],
+        );
+        assert!(sender.token_cache.lock().unwrap().token.is_none());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

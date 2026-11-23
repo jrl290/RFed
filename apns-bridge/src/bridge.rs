@@ -8,6 +8,11 @@
 //! registration destination alive as an alias for `apns.register`, so older
 //! clients can still refresh their token while iOS moves to the canonical
 //! `apns.*` naming. The old `rfed.notify` wake destination remains retired.
+//!
+//! Beside those the bridge takes the new form of RFed.md sections 6.3 and
+//! 6.4 at one more destination, `rfed.push` (see push.rs): a token is
+//! registered with a request on a link identified with the device's alias,
+//! and a wake is one packet that the bridge cannot read.
 
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
@@ -18,15 +23,17 @@ use log::{debug, error, info, warn};
 use rmpv::decode::read_value;
 use rmpv::Value;
 
-use reticulum_rust::destination::{Destination, DestinationType};
+use reticulum_rust::destination::{Destination, DestinationType, ALLOW_ALL};
 use reticulum_rust::identity::Identity;
 use reticulum_rust::link::LinkHandle;
+use reticulum_rust::packet::Packet;
 use reticulum_rust::reticulum::Reticulum;
 use reticulum_rust::transport::Transport;
 
 use crate::apns::{ApnsSender, SendResult, Wake};
 use crate::config::BridgeConfig;
-use crate::db::{ApnsEnv, TokenDB};
+use crate::db::{ApnsEnv, Filed, TokenDB};
+use crate::push;
 
 // Canonical apns-bridge aspects (dot-notation wire names).
 const RELAY_APP:        &str = "apns";
@@ -48,6 +55,8 @@ struct BridgeState {
     db:           Arc<Mutex<TokenDB>>,
     apns:         Arc<ApnsSender>,
     notify_count: AtomicU64,
+    /// Wake packets of the new form taken at `rfed.push`.
+    wake_count:   AtomicU64,
     push_count:   AtomicU64,
     push_fail:    AtomicU64,
 }
@@ -69,6 +78,7 @@ pub fn run(cfg: &BridgeConfig, db: TokenDB, apns: ApnsSender) -> Result<(), Stri
         db:           Arc::new(Mutex::new(db)),
         apns:         Arc::new(apns),
         notify_count: AtomicU64::new(0),
+        wake_count:   AtomicU64::new(0),
         push_count:   AtomicU64::new(0),
         push_fail:    AtomicU64::new(0),
     });
@@ -211,13 +221,82 @@ pub fn run(cfg: &BridgeConfig, db: TokenDB, apns: ApnsSender) -> Result<(), Stri
 
     Transport::register_destination(unregister_dest.clone());
 
+    // ── rfed.push destination ─────────────────────────────────────────────────
+    // The new form (RFed.md sections 6.3 and 6.4, push.rs). A device
+    // registers and removes its token with a request on a link, and the
+    // token is filed under the wake address of the link's identity. A node
+    // sends a wake as one packet. Nothing here reads or changes what the
+    // destinations above hold.
+    let mut push_dest = Destination::new_inbound(
+        Some(identity.clone()),
+        DestinationType::Single,
+        push::APP.to_string(),
+        vec![push::ASPECT.to_string()],
+    )
+    .map_err(|e| format!("cannot create rfed.push destination: {e}"))?;
+    info!("rfed.push       hash: {}", hex_dest(&push_dest));
+
+    {
+        let state2 = Arc::clone(&state);
+        push_dest.set_packet_callback(Some(Arc::new(move |data: &[u8], packet: &Packet| {
+            if push::on_a_link(packet.destination_type) {
+                warn!("PUSH dropped   a packet that came on a link ({} bytes): a wake is one packet to the address", data.len());
+                return;
+            }
+            let (data, packet_size) = (data.to_vec(), packet.raw.len());
+            let s = Arc::clone(&state2);
+            thread::spawn(move || dispatch_push(data, packet_size, &s));
+        })));
+    }
+
+    {
+        let state2 = Arc::clone(&state);
+        push_dest
+            .register_request_handler(
+                push::REGISTER_PATH.to_string(),
+                Some(Arc::new(
+                    move |_path: &str, data: &[u8], _request_id: &[u8], caller: Option<&Identity>, _link: Option<&LinkHandle>, _requested_at: f64| -> Vec<u8> {
+                        let caller = caller.and_then(|identity| identity.hash.as_deref());
+                        push::register(&state2.db.lock().unwrap(), data, caller)
+                    },
+                )),
+                ALLOW_ALL,
+                None,
+                false,
+            )
+            .map_err(|e| format!("cannot take {} at rfed.push: {e}", push::REGISTER_PATH))?;
+    }
+
+    {
+        let state2 = Arc::clone(&state);
+        push_dest
+            .register_request_handler(
+                push::UNREGISTER_PATH.to_string(),
+                Some(Arc::new(
+                    move |_path: &str, data: &[u8], _request_id: &[u8], caller: Option<&Identity>, _link: Option<&LinkHandle>, _requested_at: f64| -> Vec<u8> {
+                        let caller = caller.and_then(|identity| identity.hash.as_deref());
+                        push::unregister(&state2.db.lock().unwrap(), data, caller)
+                    },
+                )),
+                ALLOW_ALL,
+                None,
+                false,
+            )
+            .map_err(|e| format!("cannot take {} at rfed.push: {e}", push::UNREGISTER_PATH))?;
+    }
+
+    Transport::register_destination(push_dest.clone());
+
     // ── Initial announces ─────────────────────────────────────────────────────
     let _ = relay_dest.announce(None, false, None, None, true);
     let _ = register_dest.announce(None, false, None, None, true);
     let _ = legacy_register_dest.announce(None, false, None, None, true);
     let _ = unregister_dest.announce(None, false, None, None, true);
+    let _ = push_dest.announce(None, false, None, None, true);
 
     let reg_count = state.db.lock().unwrap().count().unwrap_or(0);
+    let push_reg_count = state.db.lock().unwrap().push_count().unwrap_or(0);
+    info!("rfed.push: {} tokens registered in the new form", push_reg_count);
     info!("Bridge running — {} tokens registered", reg_count);
 
     // ── Main loop (periodic re-announce) ──────────────────────
@@ -230,6 +309,7 @@ pub fn run(cfg: &BridgeConfig, db: TokenDB, apns: ApnsSender) -> Result<(), Stri
     Transport::publish_destination(register_dest.hash.clone(), Some(ANNOUNCE_INTERVAL), None);
     Transport::publish_destination(legacy_register_dest.hash.clone(), Some(ANNOUNCE_INTERVAL), None);
     Transport::publish_destination(unregister_dest.hash.clone(), Some(ANNOUNCE_INTERVAL), None);
+    Transport::publish_destination(push_dest.hash.clone(), Some(ANNOUNCE_INTERVAL), None);
     loop {
         thread::park();
     }
@@ -440,6 +520,86 @@ fn dispatch_wake(raw: Vec<u8>, state: &BridgeState) {
     let _ = primary_result;
 }
 
+// ── The new form: a wake packet at rfed.push ──────────────────────────────────
+
+/// One packet at `rfed.push` (RFed.md section 6.3): a wake packet gives one
+/// push, once, to the token filed under its wake address. With no token
+/// there the wake is dropped, and so is a packet of another form.
+/// `packet_size` is the size of the packet as it travelled.
+fn dispatch_push(data: Vec<u8>, packet_size: usize, state: &BridgeState) {
+    let Some(packet) = push::wake_packet(&data) else {
+        warn!("PUSH dropped   a packet that is no wake packet ({} bytes)", data.len());
+        return;
+    };
+    let address = hex::encode(&packet.wake_address);
+
+    let n = state.wake_count.fetch_add(1, Ordering::Relaxed) + 1;
+    info!("PUSH #{n} received  wake_address={address} id={} ({} bytes in a packet of {packet_size})",
+          hex::encode(&packet.id), data.len());
+    debug!("PUSH #{n} packet    {}", hex::encode(&data));
+
+    let filed = state.db.lock().unwrap().push_token(&address);
+    let (token, env) = match filed {
+        Ok(Filed::Token(token, env)) => (token, env),
+        Ok(Filed::None) => {
+            info!("PUSH #{n} skipped   wake_address={address} (no token registered)");
+            return;
+        }
+        Ok(Filed::Ended) => {
+            info!("PUSH #{n} skipped   wake_address={address} (its token ended, a year after it was registered)");
+            return;
+        }
+        Err(e) => {
+            error!("PUSH #{n} db error: {e}");
+            return;
+        }
+    };
+
+    // Sent the way `dispatch_wake` sends today's push to a token of that
+    // environment: a sandbox token's push goes to both of Apple's hosts.
+    let envs: &[ApnsEnv] = match env {
+        ApnsEnv::Sandbox    => &[ApnsEnv::Sandbox, ApnsEnv::Production],
+        ApnsEnv::Production => &[ApnsEnv::Production],
+    };
+    for &send_env in envs {
+        let result = state.apns.send_wake(&token, send_env, &packet.id, &packet.wake);
+        push_sent(n, &address, &token, env, send_env, &result, state);
+    }
+}
+
+/// What follows from Apple's answer to a push of the new form, as
+/// `dispatch_wake` has it for today's push: a token that the host of its own
+/// environment reports dead is removed, from the new form's table.
+fn push_sent(
+    n:        u64,
+    address:  &str,
+    token:    &str,
+    env:      ApnsEnv,
+    send_env: ApnsEnv,
+    result:   &SendResult,
+    state:    &BridgeState,
+) {
+    if result.success {
+        let pushed = state.push_count.fetch_add(1, Ordering::Relaxed) + 1;
+        info!("PUSH #{n} pushed    wake_address={address} env={} → APNs OK  (total pushed: {pushed})",
+              send_env.as_db_str());
+    } else if ApnsSender::should_invalidate(result.http_code, result.reason.as_deref()) {
+        let failed = state.push_fail.fetch_add(1, Ordering::Relaxed) + 1;
+        if send_env == env {
+            state.db.lock().unwrap().push_invalidate(token, env).ok();
+            warn!("PUSH #{n} purged    wake_address={address} env={} — stale token (reason={:?}), total failed: {failed}",
+                  send_env.as_db_str(), result.reason);
+        } else {
+            info!("PUSH #{n} fanout    wake_address={address} env={} rejected token (reason={:?}) — expected, not purging",
+                  send_env.as_db_str(), result.reason);
+        }
+    } else {
+        let failed = state.push_fail.fetch_add(1, Ordering::Relaxed) + 1;
+        error!("PUSH #{n} FAILED    wake_address={address} env={} — HTTP {} reason={:?}  (total failed: {failed})",
+               send_env.as_db_str(), result.http_code, result.reason);
+    }
+}
+
 /// The wake in a decoded wake map (RFed-spec Notify.md "Wake packet"), or
 /// `None` without a 16-byte `receiver`. A hash of the wrong length is left
 /// out, and the wake goes on without it.
@@ -565,13 +725,22 @@ mod tests {
 
     use reticulum_rust::destination::Destination;
 
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+
     use super::{
-        map_get_bin, parse_msgpack_map, wake_from_map,
+        dispatch_push, dispatch_wake, map_get_bin, parse_msgpack_map, push_sent, wake_from_map, BridgeState,
         LEGACY_REGISTER_APP, LEGACY_REGISTER_ASPECT,
         RELAY_APP, RELAY_ASPECT,
         REGISTER_APP, REGISTER_ASPECT,
         UNREGISTER_APP, UNREGISTER_ASPECT,
     };
+    use crate::apns::{ApnsSender, SendResult};
+    use crate::db::{ApnsEnv, Filed, TokenDB, PUSH_TOKEN_LIFE_SECS};
+    use crate::push;
 
     /// Identity hash used by the canonical aspect pin tests across the
     /// workspace (matches `rfed::destinations::tests::TEST_IDENTITY_HASH`).
@@ -675,6 +844,196 @@ mod tests {
         assert_eq!(map_get_bin(&map, "subscriber_hash"), Some(subscriber));
     }
 
+    // ── The new form at rfed.push ────────────────────────────────────────
+
+    const PROD_HOST: &str = "https://api.push.apple.com";
+    const SANDBOX_HOST: &str = "https://api.sandbox.push.apple.com";
+
+    /// A bridge's state in a folder of this test's own, writing its pushes
+    /// to the file `pushes` there.
+    fn state(name: &str) -> (BridgeState, PathBuf) {
+        let folder = crate::apns::tests::folder_with_a_key(name);
+        let apns = ApnsSender::new(&crate::apns::tests::config(), &folder.join("key.p8"), Some(&folder.join("pushes"))).unwrap();
+        let db = TokenDB::open(&folder.join("tokens.db")).unwrap();
+        let state = BridgeState {
+            db:           Arc::new(Mutex::new(db)),
+            apns:         Arc::new(apns),
+            notify_count: AtomicU64::new(0),
+            wake_count:   AtomicU64::new(0),
+            push_count:   AtomicU64::new(0),
+            push_fail:    AtomicU64::new(0),
+        };
+        (state, folder)
+    }
+
+    fn pushes(folder: &Path) -> Vec<serde_json::Value> {
+        let written = std::fs::read_to_string(folder.join("pushes")).unwrap();
+        written.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    fn body(push: &serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(push["body"].as_str().unwrap()).unwrap()
+    }
+
+    fn wake_packet(wake_address: &[u8], id: &[u8], wake: &[u8]) -> Vec<u8> {
+        let mut packet = Vec::new();
+        write_value(
+            &mut packet,
+            &Value::Array(vec![
+                Value::Binary(wake_address.to_vec()),
+                Value::Binary(id.to_vec()),
+                Value::Binary(wake.to_vec()),
+            ]),
+        )
+        .unwrap();
+        packet
+    }
+
+    #[test]
+    fn a_wake_packet_gives_one_push_to_the_token_filed_under_its_wake_address() {
+        let (state, folder) = state("push-one");
+        let (address, id) = ([0xa1u8; 16], [0x1du8; 16]);
+        state.db.lock().unwrap().push_register(&hex(&address), "the token", ApnsEnv::Production).unwrap();
+
+        dispatch_push(wake_packet(&address, &id, b"encrypted"), 260, &state);
+
+        let pushes = pushes(&folder);
+        assert_eq!(pushes.len(), 1, "one push, once");
+        assert_eq!(pushes[0]["host"], json!(PROD_HOST));
+        assert_eq!(pushes[0]["token"], json!("the token"));
+        assert_eq!(pushes[0]["headers"]["apns-collapse-id"], json!(hex(&id)));
+        assert_eq!(body(&pushes[0])["rfed"], json!({ "id": hex(&id), "wake": "ZW5jcnlwdGVk" }));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_sandbox_tokens_push_goes_to_both_hosts_as_todays_does() {
+        let (state, folder) = state("push-sandbox");
+        let (address, id) = ([0xa2u8; 16], [0x2du8; 16]);
+        state.db.lock().unwrap().push_register(&hex(&address), "the token", ApnsEnv::Sandbox).unwrap();
+
+        dispatch_push(wake_packet(&address, &id, b"encrypted"), 260, &state);
+
+        let pushes = pushes(&folder);
+        let hosts: Vec<&str> = pushes.iter().map(|push| push["host"].as_str().unwrap()).collect();
+        assert_eq!(hosts, [SANDBOX_HOST, PROD_HOST]);
+        assert_eq!(pushes[0]["body"], pushes[1]["body"]);
+        assert_eq!(pushes[0]["headers"], pushes[1]["headers"]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_wake_for_an_unknown_wake_address_and_a_packet_of_another_form_are_dropped() {
+        let (state, folder) = state("push-dropped");
+        let (address, other, id) = ([0xa3u8; 16], [0xb3u8; 16], [0x3du8; 16]);
+        let db = |f: &dyn Fn(&TokenDB)| f(&state.db.lock().unwrap());
+        db(&|db| db.push_register(&hex(&address), "the token", ApnsEnv::Production).unwrap());
+        // A token of the old form under the same hash is no token of the new form.
+        db(&|db| db.register(&hex(&other), &"ab".repeat(32), ApnsEnv::Production).unwrap());
+
+        dispatch_push(wake_packet(&other, &id, b"encrypted"), 260, &state);
+        dispatch_push(wake_packet(&address[..15], &id, b"encrypted"), 260, &state);
+        dispatch_push(wake_packet(&address, &id[..15], b"encrypted"), 260, &state);
+        dispatch_push(vec![0xc0], 100, &state);
+        dispatch_push(Vec::new(), 100, &state);
+        // An old wake is no wake packet of the new form, and the reverse.
+        let mut old_wake = Vec::new();
+        write_value(&mut old_wake, &Value::Map(vec![(Value::String("receiver".into()), Value::Binary(other.to_vec()))])).unwrap();
+        dispatch_push(old_wake, 100, &state);
+        dispatch_wake(wake_packet(&address, &id, b"encrypted"), &state);
+        assert_eq!(pushes(&folder).len(), 0);
+
+        // A token whose year is over gives no push, and is removed when the wake looks at it.
+        let long_ago = 1_700_000_000 - PUSH_TOKEN_LIFE_SECS;
+        db(&|db| db.push_register_at(&hex(&address), "the token", ApnsEnv::Production, long_ago).unwrap());
+        dispatch_push(wake_packet(&address, &id, b"encrypted"), 260, &state);
+        assert_eq!(pushes(&folder).len(), 0);
+        db(&|db| assert_eq!(db.push_count().unwrap(), 0));
+        db(&|db| assert_eq!(db.count().unwrap(), 1, "the old form's token stays"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_old_wake_and_a_new_wake_each_give_the_push_of_their_own_form() {
+        let (state, folder) = state("push-both");
+        let (address, id) = ([0xa4u8; 16], [0x4du8; 16]);
+        let old_token = "cd".repeat(32);
+        state.db.lock().unwrap().register(&hex(&address), &old_token, ApnsEnv::Production).unwrap();
+        state.db.lock().unwrap().push_register(&hex(&address), "the new token", ApnsEnv::Production).unwrap();
+
+        let mut old_wake = Vec::new();
+        write_value(
+            &mut old_wake,
+            &Value::Map(vec![
+                (Value::String("receiver".into()), Value::Binary(address.to_vec())),
+                (Value::String("message".into()), Value::Binary(vec![0x22; 32])),
+            ]),
+        )
+        .unwrap();
+        dispatch_wake(old_wake, &state);
+        dispatch_push(wake_packet(&address, &id, b"encrypted"), 260, &state);
+
+        let pushes = pushes(&folder);
+        assert_eq!(pushes.len(), 2);
+        assert_eq!(pushes[0]["token"], json!(old_token));
+        assert_eq!(body(&pushes[0])["rfed"], json!({ "receiver": hex(&address), "message": "22".repeat(32) }));
+        assert_eq!(pushes[0]["headers"]["apns-collapse-id"], json!("22".repeat(32)));
+        assert_eq!(pushes[1]["token"], json!("the new token"));
+        assert_eq!(body(&pushes[1])["rfed"], json!({ "id": hex(&id), "wake": "ZW5jcnlwdGVk" }));
+        assert_eq!(pushes[1]["headers"]["apns-collapse-id"], json!(hex(&id)));
+        assert_eq!(body(&pushes[0])["aps"], body(&pushes[1])["aps"]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_token_that_apple_reports_dead_is_removed_as_todays_is() {
+        let (state, folder) = state("push-dead");
+        let address = hex(&[0xa5u8; 16]);
+        let token = "ef".repeat(32);
+        let filed = |state: &BridgeState| state.db.lock().unwrap().push_token(&address).unwrap();
+        let answer = |http_code: u16, reason: Option<&str>| SendResult {
+            success: false,
+            http_code,
+            reason: reason.map(str::to_string),
+        };
+        // The same token in the old form's table is not the new form's to remove.
+        state.db.lock().unwrap().register(&address, &token, ApnsEnv::Sandbox).unwrap();
+        state.db.lock().unwrap().push_register(&address, &token, ApnsEnv::Sandbox).unwrap();
+
+        // Another failure removes nothing.
+        push_sent(1, &address, &token, ApnsEnv::Sandbox, ApnsEnv::Sandbox, &answer(500, None), &state);
+        push_sent(1, &address, &token, ApnsEnv::Sandbox, ApnsEnv::Sandbox, &answer(400, Some("PayloadTooLarge")), &state);
+        push_sent(1, &address, &token, ApnsEnv::Sandbox, ApnsEnv::Sandbox, &answer(0, Some("no answer")), &state);
+        assert_eq!(filed(&state), Filed::Token(token.clone(), ApnsEnv::Sandbox));
+
+        // Nor does the other environment's host, which a sandbox token's push is sent to as well.
+        push_sent(1, &address, &token, ApnsEnv::Sandbox, ApnsEnv::Production, &answer(400, Some("BadDeviceToken")), &state);
+        push_sent(1, &address, &token, ApnsEnv::Sandbox, ApnsEnv::Production, &answer(410, Some("Unregistered")), &state);
+        assert_eq!(filed(&state), Filed::Token(token.clone(), ApnsEnv::Sandbox));
+
+        // The host of the token's own environment reports it dead: it is removed.
+        push_sent(1, &address, &token, ApnsEnv::Sandbox, ApnsEnv::Sandbox, &answer(400, Some("BadDeviceToken")), &state);
+        assert_eq!(filed(&state), Filed::None);
+        state.db.lock().unwrap().push_register(&address, &token, ApnsEnv::Sandbox).unwrap();
+        push_sent(1, &address, &token, ApnsEnv::Sandbox, ApnsEnv::Sandbox, &answer(410, Some("Unregistered")), &state);
+        assert_eq!(filed(&state), Filed::None);
+
+        assert_eq!(
+            state.db.lock().unwrap().get_token(&address).unwrap(),
+            Some((token, ApnsEnv::Sandbox)),
+            "the old form's token stays",
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn rfed_push_hash_is_pinned() {
+        assert_eq!(
+            hex(&dest_hash(push::APP, push::ASPECT)),
+            "b75d805c23910a38e5a99f71fbee4b69",
+        );
+    }
+
     // ── Aspect / destination-hash pins ───────────────────────────────────
     //
     // The wire form is `<app>.<aspect>`. If any of these tests fail an
@@ -731,7 +1090,9 @@ mod tests {
         let triples = [
             (RELAY_APP,      RELAY_ASPECT),
             (REGISTER_APP,   REGISTER_ASPECT),
+            (LEGACY_REGISTER_APP, LEGACY_REGISTER_ASPECT),
             (UNREGISTER_APP, UNREGISTER_ASPECT),
+            (push::APP,      push::ASPECT),
         ];
         for i in 0..triples.len() {
             for j in (i + 1)..triples.len() {

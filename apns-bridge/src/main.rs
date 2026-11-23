@@ -2,6 +2,10 @@
 //!
 //! Connects the rfed notify system to Apple APNs.
 //!
+//! It takes two forms side by side: today's (`apns.relay`, `apns.register`,
+//! `rfed.apns`, `apns.unregister`) and the new form of RFed.md sections 6.3
+//! and 6.4 at one address, `rfed.push`.
+//!
 //! Usage:
 //!   apns_bridge [--config apns_bridge.conf] [--debug]
 //!
@@ -23,6 +27,7 @@ mod bridge;
 mod config;
 mod db;
 mod jwt;
+mod push;
 
 use std::path::Path;
 use std::process;

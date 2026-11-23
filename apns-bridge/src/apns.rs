@@ -8,6 +8,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use serde_json::{json, Map, Value};
 
 use crate::config::ApnsConfig;
@@ -128,11 +130,40 @@ impl ApnsSender {
     ) -> SendResult {
         let ep  = self.endpoint(env);
         let url = format!("{}/3/device/{}", ep.host, apns_token);
-        let body = self.build_payload(wake);
-        let headers = self.headers(wake);
+        self.post(ep, &url, apns_token, &self.headers(wake), self.build_payload(wake))
+    }
 
+    /// Send the push of the new form (RFed.md section 6.4) through the
+    /// gateway matching `env`: under `rfed` it carries `id` as 32 hex
+    /// characters and the encrypted wake as base64, and `id` is its collapse
+    /// id. Everything else is as `send` has it. A token of the new form is
+    /// any string, so it is written into the URL as one segment of the path.
+    pub fn send_wake(
+        &self,
+        apns_token:   &str,
+        env:          ApnsEnv,
+        id:           &[u8],
+        wake:         &[u8],
+    ) -> SendResult {
+        let ep  = self.endpoint(env);
+        let url = format!("{}/3/device/{}", ep.host, path_segment(apns_token));
+        let id  = hex::encode(id);
+        let body = self.payload(json!({ "id": id, "wake": STANDARD.encode(wake) }));
+        self.post(ep, &url, apns_token, &self.headers_with(Some(&id)), body)
+    }
+
+    /// One push, once: to the file where `write_pushes_to` names one, and to
+    /// Apple otherwise.
+    fn post(
+        &self,
+        ep:           &EnvClient,
+        url:          &str,
+        apns_token:   &str,
+        headers:      &[(&'static str, String)],
+        body:         String,
+    ) -> SendResult {
         if let Some(file) = &self.to_file {
-            return write_push(file, ep.host, &url, apns_token, &headers, &body);
+            return write_push(file, ep.host, url, apns_token, headers, &body);
         }
 
         let token = {
@@ -142,9 +173,9 @@ impl ApnsSender {
 
         let mut request = ep
             .client
-            .post(&url)
+            .post(url)
             .header("Authorization", format!("bearer {token}"));
-        for (name, value) in &headers {
+        for (name, value) in headers {
             request = request.header(*name, value);
         }
         let resp = request.body(body).send();
@@ -173,29 +204,53 @@ impl ApnsSender {
 
     /// The push's headers in the order they are sent, all but `Authorization`.
     fn headers(&self, wake: &Wake) -> Vec<(&'static str, String)> {
+        self.headers_with(collapse_id(wake))
+    }
+
+    fn headers_with(&self, collapse_id: Option<&str>) -> Vec<(&'static str, String)> {
         let mut headers = vec![
             ("apns-topic", self.bundle_id.clone()),
             ("apns-push-type", self.push_type.clone()),
             ("apns-priority", "10".to_string()),
             ("Content-Type", "application/json".to_string()),
         ];
-        if let Some(id) = collapse_id(wake) {
+        if let Some(id) = collapse_id {
             headers.push(("apns-collapse-id", id.to_string()));
         }
         headers
     }
 
     fn build_payload(&self, wake: &Wake) -> String {
+        self.payload(rfed_dictionary(wake))
+    }
+
+    /// The push's body: `aps` as the settings have it, and `rfed`.
+    fn payload(&self, rfed: Value) -> String {
         json!({
             "aps": {
                 "alert": { "title": self.alert_title, "body": self.alert_body },
                 "sound": "default",
                 "mutable-content": 1
             },
-            "rfed": rfed_dictionary(wake)
+            "rfed": rfed
         })
         .to_string()
     }
+}
+
+/// A token as one segment of a URL's path: every byte that is not a letter,
+/// a digit or one of `-._~` is written as `%XX`. A device token of Apple's
+/// is hex and stays as it is.
+fn path_segment(token: &str) -> String {
+    let mut segment = String::with_capacity(token.len());
+    for byte in token.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            segment.push(byte as char);
+        } else {
+            segment.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    segment
 }
 
 /// Write one push as one line of JSON: the host it would go to, its URL, the
@@ -242,14 +297,14 @@ fn collapse_id(wake: &Wake) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{collapse_id, rfed_dictionary, ApnsSender, Wake, PROD_HOST, SANDBOX_HOST};
+pub mod tests {
+    use super::{collapse_id, path_segment, rfed_dictionary, ApnsSender, Wake, PROD_HOST, SANDBOX_HOST};
     use crate::config::ApnsConfig;
     use crate::db::ApnsEnv;
     use serde_json::{json, Value};
 
     /// A folder of this test's own, with a key made for it: a key of nobody's.
-    fn folder_with_a_key(name: &str) -> std::path::PathBuf {
+    pub fn folder_with_a_key(name: &str) -> std::path::PathBuf {
         let folder = std::env::temp_dir().join(format!("apns-bridge-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
@@ -259,7 +314,7 @@ mod tests {
         folder
     }
 
-    fn config() -> ApnsConfig {
+    pub fn config() -> ApnsConfig {
         ApnsConfig {
             key_file:    String::new(),
             key_id:      "KEY0000000".to_string(),
@@ -338,6 +393,60 @@ mod tests {
             channel:  Some("33".repeat(16)),
             message:  message.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn the_push_of_the_new_form_carries_the_id_and_the_wake() {
+        let folder = folder_with_a_key("new-form");
+        let file = folder.join("pushes.jsonl");
+        let sender = ApnsSender::new(&config(), &folder.join("key.p8"), Some(&file)).unwrap();
+        let id = [0x1fu8; 16];
+        // Base64 with the standard alphabet, padded: "+//+AAE=".
+        let encrypted = [0xfbu8, 0xff, 0xfe, 0x00, 0x01];
+
+        assert!(sender.send_wake("bob's token", ApnsEnv::Sandbox, &id, &encrypted).success);
+        assert!(sender.send_wake(&"ab".repeat(32), ApnsEnv::Production, &id, &[]).success);
+
+        let written = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<Value> = written.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0],
+            json!({
+                "host": SANDBOX_HOST,
+                "url": format!("{SANDBOX_HOST}/3/device/bob%27s%20token"),
+                "token": "bob's token",
+                "headers": {
+                    "apns-topic": "com.example.app",
+                    "apns-push-type": "alert",
+                    "apns-priority": "10",
+                    "Content-Type": "application/json",
+                    "apns-collapse-id": "1f".repeat(16),
+                },
+                "body": format!(
+                    r#"{{"aps":{{"alert":{{"body":"You have a new message waiting.","title":"New message"}},"mutable-content":1,"sound":"default"}},"rfed":{{"id":"{}","wake":"+//+AAE="}}}}"#,
+                    "1f".repeat(16),
+                ),
+            }),
+        );
+        assert_eq!(lines[1]["host"], json!(PROD_HOST));
+        assert_eq!(lines[1]["url"], json!(format!("{PROD_HOST}/3/device/{}", "ab".repeat(32))));
+        let body: Value = serde_json::from_str(lines[1]["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["rfed"], json!({ "id": "1f".repeat(16), "wake": "" }));
+        assert_eq!(body["aps"], serde_json::from_str::<Value>(&sender.build_payload(&wake(None))).unwrap()["aps"]);
+
+        assert!(!sender.sandbox.jwt.lock().unwrap().has_token());
+        assert!(!sender.prod.jwt.lock().unwrap().has_token());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_token_is_one_segment_of_the_path() {
+        let hex_token = "0123456789abcdef".repeat(4);
+        assert_eq!(path_segment(&hex_token), hex_token);
+        assert_eq!(path_segment("bob's token"), "bob%27s%20token");
+        assert_eq!(path_segment("a/b?c#d%e"), "a%2Fb%3Fc%23d%25e");
+        assert_eq!(path_segment("../é"), "..%2F%C3%A9");
     }
 
     #[test]
