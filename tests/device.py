@@ -74,15 +74,20 @@ DISTANCE = 0.05
 class Rig:
     """The orchestrator's own Reticulum instance, and what it hears announced."""
 
-    def __init__(self, log, port, node_loglevel=5):
+    def __init__(self, log, port, node_loglevel=5, far=None):
+        """`far` is given in the run across two computers alone (tests/across.py): the far node's
+        listener, which the rig's Reticulum, every node the rig starts and a Rust bridge then join too."""
         self.log = log
         self.port = port
         self.node_loglevel = node_loglevel
+        self.far = far
         self.answers = []                   # (path, answer): every answer a device was given
+        # Every request that was answered: (the address asked, path, whether the answer came as a Resource, seconds until it was there)
+        self.asked = []
         harness.check_ports_free([port, port + 1, port + 2])
         configdir = os.path.join(log.rundir, "devices", "rns")
         # Its own log shows warnings and errors only; they go to this program's output.
-        harness.write_rns_config(configdir, servers=[("devices", port)], loglevel=2)
+        harness.write_rns_config(configdir, servers=[("devices", port)], loglevel=2, far=far)
         RNS.Reticulum(configdir=configdir)
         # Reticulum took SIGINT and SIGTERM for itself. Take them back, so
         # that a run that is stopped still stops its node.
@@ -190,7 +195,7 @@ class Node:
                                  servers=([("outside", self.outside)] if outside else [])
                                  + ([("nodes", self.listens)] if self.listens else []),
                                  clients=[("to_devices", rig.port)] + [(f"to_{node.name}", node.listens) for node in joins],
-                                 loglevel=loglevel or rig.node_loglevel)
+                                 loglevel=loglevel or rig.node_loglevel, far=rig.far)
         if settings is not None:            # with none, the node has no settings file and runs on its defaults
             self.write_settings(settings)
 
@@ -562,6 +567,7 @@ class Pending:
         if self.failed:
             raise TestFailure(f"{name}: {self.path} failed after {self.seconds:.1f} s")
         self.session.slowest = max(self.session.slowest, self.seconds)
+        self.session.rig.asked.append((self.session.to, self.path, self.as_resource, self.seconds))
         if self.session.of_device:
             self.session.rig.answers.append((self.path, self.answer))
         return self.answer
@@ -575,6 +581,7 @@ class Session:
         self.device = device
         self.of_device = type(device) is Device     # what a node answers another node has other forms (section 9.2)
         self.rig = node.rig
+        self.to = node.hash             # the address this link was opened to
         self.pushes = []                # [path, data] of every push the node sent on this link, in the order they arrived
         self.arrived = 0                # how many pushes Reticulum has handed over
         self.leaving = 0.0              # until when the answer to a push may still be on its way out
@@ -1664,6 +1671,7 @@ class RustBridge(PushBridge, Node):
     """One of the two push bridges that RFed-rust builds, the program as it was built on this machine,
     in the stand-in's place: joined to the rig, and to the node when there is one, by one TCP
     connection each on 127.0.0.1. `kind` is "apple" (the program apns_bridge) or "google" (fcm_bridge).
+    In the run across two computers (`rig.far`) it joins the far node's listener as well.
 
     The rig writes the bridge's settings, in a folder of its own under the run's folder. They name a
     file for the bridge's setting `write_pushes_to`: the bridge then writes each push it would send
@@ -1762,7 +1770,8 @@ class RustBridge(PushBridge, Node):
         self.dropped = {}               # a line about a dropped wake -> how many of them `wait_dropped` has given
         os.makedirs(self.folder)
         joins = [("to_devices", rig.port)] + ([("to_node", port or (tap.listens if tap else node.outside))] if node else [])
-        settings = self.SETTINGS.format(folder=self.folder, interfaces="".join(self.INTERFACE.format(name=n, port=p) for n, p in joins))
+        far = "\n" + "\n".join(harness.far_client(rig.far)) if rig.far else ""      # in the run across two computers: the far node's listener
+        settings = self.SETTINGS.format(folder=self.folder, interfaces="".join(self.INTERFACE.format(name=n, port=p) for n, p in joins) + far)
         settings += self.OWN[kind].format(folder=self.folder, bundle=self.BUNDLE, title=self.TITLE, body=self.BODY, package=self.PACKAGE)
         with open(os.path.join(self.folder, "bridge.conf"), "w", encoding="utf-8") as f:
             f.write(settings)
@@ -1826,9 +1835,7 @@ class RustBridge(PushBridge, Node):
 
     def sockets(self):
         """Every network socket the bridge holds, as lsof names it."""
-        listed = subprocess.run(["lsof", "-a", "-p", str(self.proc.pid), "-i", "-n", "-P"], capture_output=True, text=True).stdout
-        return [line.split()[-2] + " " + line.split()[-1] if line.rstrip().endswith(")") else line.split()[-1]
-                for line in listed.splitlines()[1:]]
+        return harness.sockets(self.proc.pid)
 
     def rows(self, sql, args=()):
         """Rows of the bridge's database, read beside the bridge while it runs or after it has stopped."""

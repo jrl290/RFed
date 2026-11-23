@@ -8,6 +8,10 @@ process with its own config directory:
     share_instance = No      no instance attaches to a Reticulum already running
     TCP on 127.0.0.1 only    no AutoInterface, no outside interface, no discovery
 
+One run has one interface more: in the run across two computers
+(tests/across.py) the rig's Reticulum, the near node and the bridge each
+join the far node's listener on the other computer as well (`far_client`).
+
 Every wait is on an event, and every wait has a bound. The bound only detects
 a failure: a missing event fails the check, and no bound is there to be
 lengthened (DESIGN_PRINCIPLES.md sections 1, 4 and 7).
@@ -68,11 +72,26 @@ def check_ports_free(ports):
         raise TestFailure(f"127.0.0.1 ports already in use: {busy}. Run again with --base-port set to a free range.")
 
 
-def write_rns_config(configdir, *, servers=(), clients=(), loglevel=5):
+def far_client(far):
+    """The lines of the one interface that leaves 127.0.0.1: a TCPClientInterface to the far
+    node's listener, in the run across two computers (tests/across.py). `far` is {"host", "port",
+    "name", "passphrase"}: where the far node listens, and Reticulum's own network name and
+    passphrase for that interface (None for none)."""
+    return ["  [[to_far]]", "    type = TCPClientInterface", "    enabled = Yes",
+            f"    target_host = {far['host']}", f"    target_port = {far['port']}"] + access(far) + [""]
+
+
+def access(far):
+    """Reticulum's network name and passphrase, as the lines of an interface that has them."""
+    return [f"    network_name = {far['name']}", f"    passphrase = {far['passphrase']}"] if far.get("name") else []
+
+
+def write_rns_config(configdir, *, servers=(), clients=(), loglevel=5, far=None):
     """Write a Reticulum config that can only reach 127.0.0.1.
 
     servers: [(name, port)] for TCPServerInterface listening on 127.0.0.1.
     clients: [(name, port)] for TCPClientInterface connecting to 127.0.0.1.
+    far:     with one, the config has one interface more, to the far node's listener (`far_client`).
     """
     os.makedirs(configdir, exist_ok=True)
     lines = [
@@ -96,6 +115,8 @@ def write_rns_config(configdir, *, servers=(), clients=(), loglevel=5):
     for name, port in clients:
         lines += [f"  [[{name}]]", "    type = TCPClientInterface", "    enabled = Yes",
                   "    target_host = 127.0.0.1", f"    target_port = {port}", ""]
+    if far:
+        lines += far_client(far)
     with open(os.path.join(configdir, "config"), "w") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -269,6 +290,14 @@ def same(got, want):
     if isinstance(want, (list, tuple)):
         return len(got) == len(want) and all(same(g, w) for g, w in zip(got, want))
     return got == want
+
+
+def sockets(pid):
+    """Every network socket a process holds, as lsof names it: "host:port (LISTEN)" for a
+    listener, "host:port->host:port (ESTABLISHED)" for a connection."""
+    listed = subprocess.run(["lsof", "-a", "-p", str(pid), "-i", "-n", "-P"], capture_output=True, text=True).stdout
+    return [line.split()[-2] + " " + line.split()[-1] if line.rstrip().endswith(")") else line.split()[-1]
+            for line in listed.splitlines()[1:]]
 
 
 def own_memory(pid):
