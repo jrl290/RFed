@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 it is the node's side: no push bridge and no app is built yet.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4 on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app is built yet.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -14,8 +14,8 @@ below means that node (RFed-rust main, e20c938).
 James decided the first draft's ten open points on 2026-11-19, four more
 that came up afterwards, and three on 2026-11-20 while the node was being
 built. Appendix B records his answers, the
-readings taken of the shorter ones, and what building the node has
-changed.
+readings taken of the shorter ones, and what building the node and the
+bridges has changed.
 
 | | Today | This standard |
 |---|---|---|
@@ -1728,7 +1728,8 @@ are those of the first draft's questions; 11 to 14 came up afterwards, and
     the Rust bridges". So no bridge is built in Python. The two bridges
     that run today, Apple's and Google's, each take `rfed.push` beside the
     addresses they hold for old-version nodes (§11). Item 6 stands for the
-    node. §6.4.
+    node. §6.4. Built on 2026-11-22 (the last block of this appendix, on
+    the bridges).
 17. **How nodes sync with each other.** "Yes, as LXMF does". James read in
     this appendix that two nodes in step send each other their whole list
     every 10 seconds, and asked: "Wasn't this supposed to be a way to be
@@ -1769,7 +1770,8 @@ otherwise.
   what a peer did not want is not offered to it again; a peer that hands
   over an item that does not pass is held off for 180 seconds; and items
   are handed over as a Resource with no answer asked, which was first
-  written as a request with an answer (the end of this appendix). Kept from
+  written as a request with an answer (below, from "The sync of item 17
+  was built"). Kept from
   RFed's own sync: who the peers are, the two limits (now on what a node
   hands over), the waits after a round that failed, and that a node asks
   only for what its own devices have, where an LXMF node takes
@@ -1927,9 +1929,10 @@ listened. From that build:
 
 §6 was built next, on 2026-11-20: the node's side of it, tried against a
 stand-in push bridge and a scripted device that hosts its wake address. No
-push bridge and no app is built (§6.4, §6.5). Whether the bridges are
-rebuilt or changed in place James decided afterwards (item 16). From that
-build:
+push bridge and no app was built then (§6.4, §6.5). Whether the bridges
+are rebuilt or changed in place James decided afterwards (item 16), and
+the two bridges took the new form on 2026-11-22 (the last block of this
+appendix). From that build:
 
 - §6 is met with calls Reticulum documents, and needed no other.
 - Where the standard was silent, the build's reading is now the
@@ -2057,7 +2060,7 @@ old-version nodes (§11). From that build:
   until the operator sets a cost (item 15), the remembered ids, and
   nothing sent with `/rfed/offer`. It has since taken the sync of item 17
   as well, which replaced what was built of §9 between nodes of this
-  standard (the end of this appendix).
+  standard (below, from "The sync of item 17 was built").
 
 With those three changes in the node, sections 4.2, 5.3, 5.5, 8, 10 and
 11 were read against it place by place, on 2026-11-20 (the list is the
@@ -2204,3 +2207,58 @@ says, and the writer ran its checks again the same day. From it:
   been held off or forgotten after the first; a caller forgotten as a
   peer while its link is up, which was read in the code only; and, as
   before, anything but TCP on one computer.
+
+The new form of §6.4 was built at the two push bridges that run today on
+2026-11-22, as item 16 has it: in RFed-rust, on a branch of its own
+(`push-new-form`), which is neither merged nor deployed. Both bridges
+were read against §6.3 and §6.4, by the build (section 8 of the node's
+`REPORT.md`) and by the writer, and the writer ran the checks again the
+same day. No push was sent to Apple or to Google. From it:
+
+- A wake packet from the node, on stock Reticulum, reaches a bridge on
+  the Rust port of Reticulum and opens there. The link identify and the
+  two requests work between a device on stock Reticulum and such a
+  bridge, and the answers arrive as arrays.
+- Every old address, form, push and row of the two bridges is as it was.
+  A bridge with the new form opened a file of tokens written by the
+  unchanged bridge and lost nothing, and the unchanged bridge opened that
+  file again afterwards. So the change can be put in place and taken out
+  again.
+- Where the standard was silent, or could be read two ways, the build's
+  reading is now the standard's (§6.4): the announce has no app_data; a
+  second `/register` replaces the token, and `/unregister` with none
+  filed is `[true]`; any str is taken as a token; `no_identity` comes
+  whatever the data; an error of the bridge's own is `failed`; a token's
+  year is looked at when a wake comes for it, and nothing sweeps; the hex
+  is lower case and the base64 has its padding; a packet of another form
+  and a wake packet on a link are dropped; only Apple's push has the key
+  `rfed` and a collapse id; for a sandbox token Apple's bridge sends to
+  both of Apple's hosts.
+- Found by the build, and now said (§10, §11): a push token still filed
+  in a bridge's old form ties the device's wake address to its Device
+  Address in that bridge's file. An app that changes to this standard
+  removes the old one first.
+- Left as it is: the two bridges take an empty `bin` for the `nil` of
+  `/unregister`, and a `bin` that holds the packed array for the array of
+  `/register`, where §6.4 has both refused. The port of Reticulum under
+  them hands a request's data over as bytes, and telling the two apart
+  needs a change there. A device that sends what §6.4 says does not meet
+  it.
+- Left as it is: the two bridges drop a wake packet with anything behind
+  its array, which the text does not ask.
+- Left as it is: `rfed.push` is the last address a bridge announces after
+  its start, 30 to 40 seconds after it, because the port sends a
+  program's own announces ten seconds apart. A node with a wake due
+  before then drops it and asks the network (§6.3), and the bridge
+  answers a path request at once. The announce carries no ratchet.
+- Left as it is, as at today's bridges: each wake is handled by itself,
+  and nothing bounds how many are under way at once, nor how many tokens
+  a bridge files. Nothing bounds the length of a token either: like any
+  request, `/register` is taken at any size (above).
+- Not tried: a real push through Apple or Google, and what they make of
+  the new push; the removal of a token they report dead, in the new form;
+  production's own file of tokens; the apps, the device being scripted;
+  production's old-version node, the build's being one of 2026-10-18,
+  whose own wake was driven for a post alone; the announce every 6 hours;
+  the images that are built for production, nothing having run on Linux;
+  any distance or load.
