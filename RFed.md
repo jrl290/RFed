@@ -2846,3 +2846,14 @@ handler for packets, whatever the address is set to prove, where stock
 Reticulum goes by the address's setting. So a packet on a link to any of
 a bridge's old addresses is proved, as it was before. The removal of
 §11.4 is one packet sent straight to the address.
+
+Item 24 needed no change in what the node does: it has run with LXMF's
+flexibility at 8 since item 19 (`RFed-python/`, `f401bd6`). Its words now
+follow §8 (`354293c`, with the report in `259c136`), and a run of its own
+showed what §8 rests on. Two nodes had LXMF's settings as the node sets
+them, and a third had LXMF's flexibility set to 3. A chat stamped at
+exactly 8, handed to the first node on a device's link for a device of
+the second, went to the second node by LXMF's own sync, and the device
+there fetched it. The third node was not handed it: LXMF wrote that its
+stamp was below that peer's requirement of 13. The node's checks passed
+875 of 875 on one computer.
