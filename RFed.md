@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, and prove each wake, on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace), but for the stamp setting of §11, which James decided on 2026-11-24. Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, and prove each wake, on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -1023,8 +1023,9 @@ wake address (§6.5) does not depend on them.
 
 An RFed node is a stock LXMF propagation node. Its `lxmf.propagation`
 address, its peers, its store, its stamps, limits and expiry are LXMF's,
-untouched, and serve any LXMF client. RFed adds no element to LXMF's upload
-and changes no LXMF message.
+and serve any LXMF client. The node sets one of LXMF's settings, and only
+while old-version nodes exist: how far below its cost LXMF takes a stamp
+(§11). RFed adds no element to LXMF's upload and changes no LXMF message.
 
 On the link a device has the same two operations without a second link:
 
@@ -1580,22 +1581,25 @@ address to list instead.
 An item taken from an old-version node has no stamp. To new-version nodes
 it is worth 0 (§9.2), so it passes on only to a node that asks no cost.
 For a post that is every node whose operator has set none (§10). For a
-Distro message it is no node whose LXMF settings are left as they come:
-LXMF asks 16 there, less 3. So until the old-version nodes are gone, a
-new-version node gets their Distro messages, and their posts where it
-asks a cost, by listing them itself.
+Distro message it is no node of this standard: its LXMF asks 16, less 8
+(below). So until the old-version nodes are gone, a new-version node gets
+their Distro messages, and their posts where it asks a cost, by listing
+them itself.
 
 A chat message, an LXMF message for a Device Address, goes between the
 two kinds of node by LXMF's own sync, as between any two LXMF propagation
 nodes: each node takes the other for a peer from its announce (§8). A
 node hands a peer only a message whose stamp is worth what that peer
 asks, less its flexibility. Today's node asks 8 of a propagation stamp,
-and today's apps stamp for that; a node whose LXMF settings are left as
-they come asks 16, less 3. So a message that an old app leaves in its
-node's store for a device of this standard stays there and never reaches
-the device, though the app shows it sent. The other way, a device stamps
-for its own node, and its messages reach old apps (Appendix B, the last
-block).
+and today's apps stamp for that. LXMF asks 16, less 3, where its settings
+are left as they come, and cannot be set to ask less than 13. So a node
+of this standard leaves LXMF's cost as it comes and sets LXMF's
+flexibility to 8: it takes a stamp worth 8 or more, from a device and
+from another node alike, and today's node learns so from LXMF's announce.
+Without that setting, a message that an old app leaves in its node's
+store for a device of this standard stays there and never reaches the
+device, though the app shows it sent (Appendix B, item 19). The other
+way, a device stamps for its own node, and its messages reach old apps.
 
 Every other old address, request, payload form and packet lives only on
 old-version nodes. A device of this standard uses only version-3 nodes; an
@@ -1611,7 +1615,7 @@ file ties the device's wake address to its Device Address, which this
 standard keeps from the bridge (§10).
 
 When the last old-version node is gone, this section and `rfed.node` go
-with it.
+with it, and LXMF's flexibility is left as it comes again.
 
 ## Appendix A. What changed from today
 
@@ -1620,7 +1624,7 @@ with it.
 | Today | Now | How, or why |
 |---|---|---|
 | Node: `rfed.link` | kept | The node's one RFed address. Its announce was `[name, channel stamp cost, version, LXMF stamp cost, LXMF limit]`; now `[name, channel stamp cost, 3, backup]`. LXMF's cost and limit are read from LXMF's own announce |
-| Node: `lxmf.propagation` | kept | Stock LXMF |
+| Node: `lxmf.propagation` | kept | Stock LXMF. While old-version nodes exist, LXMF takes a stamp worth 8 or more, the stamps today's apps make (§11) |
 | Node: `rfed.node` | kept for the transition | §11; then gone, sync is on the link |
 | Node: `rfed.channel`, `rfed.delivery`, `rfed.notify`, `rfed.channel.subscribe`, `rfed.channel.unsubscribe`, `rfed.channel.publish`, `rfed.channel.pull`, `rfed.channel.stream`, `rfed.propagation.stream`, `rfed.notify.register`, `rfed.notify.unregister`, `rfed.distro.register`, `rfed.distro.unregister`, `rfed.distro.list` | gone | Every operation is on the link. With them go 14 announces at each refresh and the rules for their order |
 | Device: `rfed.delivery` (its inbox) | gone | Decided 11-19: everything is fetched over the link |
@@ -1921,9 +1925,29 @@ after the run across two computers.
     DESIGN_PRINCIPLES §3 records it as a decided exception to its rule
     against sending again. §6, §6.3, §6.4, §6.5. It is built at the node
     and at both bridges (the last block of this appendix).
+19. **The stamp a node of this standard takes from today's apps.** The
+    side-by-side device test found that a chat message from today's app,
+    left in today's node's store for a device of this standard, never
+    reaches the device, though the app shows it sent (the last block of
+    this appendix). Today's apps stamp for the 8 that today's node asks,
+    and today's node hands such a message to no node that asks more; a
+    node with LXMF's settings as they come asks 16, less 3. LXMF cannot be
+    set to ask less than 13, but it has a setting for how far below its
+    cost it takes a stamp. Asked "Should the new node accept the stamps
+    today's apps make?", with the suggestion that it keep asking 16 and
+    take a stamp worth 8 or more while old nodes are around, its guard
+    against floods then no stronger than today's node's, James answered:
+    "Yes, set it". §8, §11.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
+
+- *"Yes, set it"* (item 19) is read as the suggestion put to him: a node
+  leaves LXMF's cost as it comes and sets LXMF's flexibility to 8. LXMF
+  applies it to a device's stamp and to another node's alike. "While old
+  nodes are around" is read as the time of §11: the setting goes with
+  that section. A node does not look for old-version nodes before it sets
+  it, since today's nodes find it by LXMF's announce, not by its list.
 
 - The last two answers of item 18 are read as §6.3 has them, and as
   DESIGN_PRINCIPLES §3 records them: three tries; a try has failed when
@@ -2664,7 +2688,9 @@ it:
   of four. The app found no way straight to the device, and left the
   message in today's node's store with a stamp worth 8 to 11. Today's
   node dropped it from its sync to the new node, whose LXMF asks 13 (16
-  less 3), and kept it (§11).
+  less 3), and kept it. James decided on 2026-11-24 that a node of this
+  standard takes such a stamp (item 19, §11); the crossing is to be run
+  again with that setting.
 - Not shown: production's shape, where today's node runs transport and
   sits behind the house's gateway; a push; a slow link; more than one
   channel, one device and one computer.
