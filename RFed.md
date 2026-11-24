@@ -1990,7 +1990,12 @@ after the run across two computers.
 22. **The transition in a section of its own.** Told of items 20 and 21,
     James wrote on 2026-11-24: "Make sure any transitional notes in the
     standard are in a separate section. It should be a pretty light
-    weight transition as not much has adopted RFed yet." §11.
+    weight transition as not much has adopted RFed yet." Told that most
+    of §11 is the new node's sync with old-version nodes, which keeps
+    posts and Distro messages crossing between people who have updated
+    and people who have not, and that without it only chats are sure to
+    cross, he was asked "Keep the new node syncing with the old node
+    during the transition?". He answered the same day: "Keep it". §11.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
@@ -2000,9 +2005,8 @@ otherwise.
   old-version nodes exist is in §11, and sections 1 to 10 neither name the
   old version nor depend on it. The appendices keep their record of it.
   *"It should be a pretty light weight transition"* is read as no more
-  than §11 holds. Most of §11 is the sync with old-version nodes (§11.2),
-  which keeps posts and Distro messages crossing between people who have
-  updated and people who have not; whether to keep it is put to him.
+  than §11 holds, with its sync with old-version nodes (§11.2) kept, as
+  he then answered.
 
 - *"Bridge confirms it"* (item 20) is read for the old removal address
   alone: a bridge proves every packet that reaches it, as at `rfed.push`,
