@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, and prove each wake, on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -1630,8 +1630,8 @@ A bridge that still serves old-version nodes keeps its old addresses for
 them beside `rfed.push`. Its old forms file a push token under the Device
 Address, and such a token never ends by age. Of the old addresses, the
 old removal address, `apns.unregister` or `fcm.unregister`, proves every
-packet that reaches it, as `rfed.push` does (§6.4); the others prove
-nothing, as today.
+packet that reaches it, as `rfed.push` does (§6.4); the others prove no
+packet sent straight to them, as today.
 
 As a rule an app has the same token from Apple or Google before and after
 its update. While the token is filed in both forms, the bridge's file
@@ -2006,12 +2006,13 @@ otherwise.
 
 - *"Bridge confirms it"* (item 20) is read for the old removal address
   alone: a bridge proves every packet that reaches it, as at `rfed.push`,
-  and its other old addresses prove nothing, as today. "Acted on" is read
-  by §1: a removal that is not proved is logged and sent again with the
-  next event, never on a timer, and not three times, since the three tries
-  of item 18 are a wake's alone. The app keeps the order of §11 and
-  registers in the new form only once a removal is proved, so that the
-  bridge never files the token under both addresses at once.
+  and its other old addresses prove no packet sent straight to them, as
+  today. "Acted on" is read by §1: a removal that is not proved is logged
+  and sent again with the next event, never on a timer, and not three
+  times, since the three tries of item 18 are a wake's alone. The app
+  keeps the order of §11 and registers in the new form only once a removal
+  is proved, so that the bridge never files the token under both addresses
+  at once.
 
 - *"Yes, set it"* (item 19) is read as the suggestion put to him: a node
   leaves LXMF's cost as it comes and sets LXMF's flexibility to 8. LXMF
@@ -2781,3 +2782,18 @@ found three things this standard had not said, and it now says them:
   ended, and a device with no record of it leaves it to expire (§3.2);
 - how an app knows that its old token was removed at the bridge: the
   bridge proves the removal (item 20, §11).
+
+Item 20 was built at both bridges the same day (`push-new-form`,
+`0c5bf8e`: one call in each, which sets the old removal address to prove
+all), with its checks in `RFed-python/` `cec51b3` and its report in
+`fc10ddd`. The bridges' checks passed 227 of 227 on one computer. A
+removal of a filed token, one where none is filed, and packets of other
+forms were each proved within 0.02 seconds of their sending, and handled
+and logged as before; an old wake for the removed token then made no
+push. The other old addresses proved none of the packets sent straight to
+them. Read from the code and not changed: the port of Reticulum under the
+bridges proves a packet that comes on a link whenever the link has a
+handler for packets, whatever the address is set to prove, where stock
+Reticulum goes by the address's setting. So a packet on a link to any of
+a bridge's old addresses is proved, as it was before. The removal of
+§11.4 is one packet sent straight to the address.
