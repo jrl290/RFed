@@ -172,11 +172,18 @@ class Rig:
 class Node:
     """The node under test: the real program, in a folder of its own."""
 
-    def __init__(self, rig, name, settings=None, outside=False, loglevel=None, listens=None, joins=()):
+    def __init__(self, rig, name, settings=None, outside=False, loglevel=None, listens=None, joins=(), shared=False):
         """`listens` is a number, 0 or more: the node then listens for other nodes, each of which
-        joins it by naming it in its own `joins`. Start a node before the ones that join it."""
+        joins it by naming it in its own `joins`. Start a node before the ones that join it.
+        With `shared` the node has no Reticulum of its own: a stock instance in a process of the
+        rig holds the interfaces (tests/shared.py), and the node joins it as a program does."""
         self.rig = rig
         self.name = name
+        # With `shared`: the instance's name and its two ports, and the instance once it runs.
+        self.shared = (f"rfed-check-{rig.port}", rig.port + 3, rig.port + 4) if shared else None
+        self.instance = None
+        if shared:
+            harness.check_ports_free(self.shared[1:])
         self.outside = rig.port + 1 if outside else None    # where an Outsider joins the node
         self.listens = rig.port + 3 + listens if listens is not None else None      # where other nodes join it
         if self.listens:
@@ -195,7 +202,7 @@ class Node:
                                  servers=([("outside", self.outside)] if outside else [])
                                  + ([("nodes", self.listens)] if self.listens else []),
                                  clients=[("to_devices", rig.port)] + [(f"to_{node.name}", node.listens) for node in joins],
-                                 loglevel=loglevel or rig.node_loglevel, far=rig.far)
+                                 loglevel=loglevel or rig.node_loglevel, far=rig.far, shared=self.shared)
         if settings is not None:            # with none, the node has no settings file and runs on its defaults
             self.write_settings(settings)
 
@@ -242,6 +249,12 @@ class Node:
         before = len(self.rig.heard)
         mark = len(self.lines)
         self.starts += 1
+        if self.shared and self.instance is None:
+            # The shared instance first: the node's Reticulum joins the one it finds running.
+            self.instance = harness.Child(self.rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "shared.py"),
+                                                         "--name", f"{self.name}-instance", "--config", self.rnsconfig],
+                                          f"{self.name}-instance")
+            self.instance.wait_event("ready", START_BOUND)
         self.proc = subprocess.Popen(self.command(), cwd=self.source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf-8")
         self.ended = None
@@ -309,13 +322,17 @@ class Node:
 
     def wait_log(self, text, bound, mark=0):
         """The first line the program writes, from line `mark` on, that holds `text`."""
-        look = self._gather(mark, lambda line: text in line)
+        return self.wait_line(lambda line: text in line, bound, mark, f"\"{text}\"")
+
+    def wait_line(self, wanted, bound, mark=0, what="the line that was waited for"):
+        """The first line the program writes, from line `mark` on, that `wanted` says yes to."""
+        look = self._gather(mark, wanted)
         with self.wrote:
             self.wrote.wait_for(lambda: look() or self.proc.poll() is not None, bound)
             found = list(look())
         if not found:
             ended = f"it exited with {self.proc.returncode}" if self.proc.poll() is not None else "it is still running"
-            raise TestFailure(f"{self.name} did not write \"{text}\" within {bound:.1f} s ({ended}); see {self.folder}")
+            raise TestFailure(f"{self.name} did not write {what} within {bound:.1f} s ({ended}); see {self.folder}")
         return found[0]
 
     def log_lines(self, text, mark=0):
@@ -351,6 +368,10 @@ class Node:
         self.ended = time.time()
         self.reader.join(NETWORK_BOUND)     # so that `lines` holds everything the program wrote, to its last line
         return f"{self.name} {how} ({self.proc.returncode})"
+
+    def stop_instance(self):
+        """Stop the shared instance the node was a program on."""
+        return f"{self.name}-instance {self.instance.stop() if self.instance else 'was never started'}"
 
     def kill(self):
         """End the program at once (SIGKILL), as a crash or a power cut would."""
@@ -438,6 +459,8 @@ class Alias:
         self.address = RNS.Destination.hash(self.identity, "rfed", "notify")
         self.hosted = None          # the wake address as the device hosts it (section 6.5), once it does
         self.packets = []           # (data, size of the whole packet) of every packet that arrived at the wake address
+        self.arrived = []           # when each of them arrived
+        self.skip = 0               # for the checks: how many of the next packets it leaves unproved; -1 for all
         self.woken = threading.Condition()
 
     def host(self, announce=True, ratchets=False):
@@ -449,6 +472,10 @@ class Alias:
             self.hosted.enable_ratchets(os.path.join(self.rig.log.rundir, "devices", f"{self.identity.hexhash}.ratchets"))
             self.hosted.enforce_ratchets()
         self.hosted.set_packet_callback(self._arrived)
+        # Section 6.5: the device sets its wake address to prove all. Reticulum then proves every
+        # packet that reaches the address, and the node that sent a wake learns that it arrived.
+        self.hosted.set_proof_strategy(RNS.Destination.PROVE_ALL)
+        self.hosted.set_proof_requested_callback(self._proof_asked)
         if announce:
             self.rig.announce(self.hosted)
         return self
@@ -457,7 +484,27 @@ class Alias:
         # Reticulum has decrypted the packet for the wake address: `data` is what the node packed.
         with self.woken:
             self.packets.append((data, len(packet.raw)))
+            self.arrived.append(time.time())
             self.woken.notify_all()
+
+    def proves(self, skip):
+        """For the checks of a wake's proof (section 6.3), as no device does: leave the next `skip`
+        packets that reach the wake address unproved, with -1 all of them; with 0 prove all again."""
+        self.skip = skip
+        self.hosted.set_proof_strategy(RNS.Destination.PROVE_APP if skip else RNS.Destination.PROVE_ALL)
+
+    def _proof_asked(self, packet):
+        # Reticulum asks whether to prove a packet, once the address has been told to leave some unproved.
+        if self.skip == 0:
+            return True
+        self.skip -= 1 if self.skip > 0 else 0
+        return False
+
+    def gone(self):
+        """The device has gone: the rig's Reticulum hosts its wake address no longer. A packet for it
+        ends at the rig, and nobody answers a path request for it. A node that had the path keeps it."""
+        RNS.Transport.deregister_destination(self.hosted)
+        self.hosted = None
 
     def wait_wakes(self, count, bound=NETWORK_BOUND):
         """The wakes that arrived straight at the wake address, each as [node, message, channel],
@@ -1062,7 +1109,9 @@ class Tap:
     passes nothing on, in either direction, and says nothing to either node, as a radio link that
     is lost. Both keep their connection to the tap, and whatever they send is gone. `light` ends it.
     (The tap does not close the connections for that: stock RNS 1.5.2 takes a TCP interface whose
-    send fails out of use until Reticulum is restarted, and writes errors.)
+    send fails out of use until Reticulum is restarted, and writes errors.) A dead line does not
+    tell one end that the other has gone, either: where one of them closes its connection while
+    the line is dead, the other keeps its own.
 
     A line that dies loses whole packets: no node is handed half of one. So the tap ends what it
     passes, and begins again, between two packets. For that alone it looks at the bytes: Reticulum
@@ -1176,7 +1225,9 @@ class Tap:
                     sink.sendall(send)
         except OSError:
             pass
-        self._close(source, sink)
+        with self.lock:
+            dead = self.dark
+        self._close(*([source] if dead else [source, sink]))       # a dead line says nothing of one end to the other
 
     @staticmethod
     def _close(*sockets):
@@ -1246,6 +1297,11 @@ class Tap:
             self.dark_after = (direction, self.passed[direction] + after)
             return self.went_dark
 
+    def cut(self):
+        """The line goes dead now: in each direction behind the packet that is passing."""
+        with self.lock:
+            self.dark_after, self.dark, self.dark_at = None, True, time.time()
+
     def light(self):
         """The line is back, in each direction from the next packet that begins. What the nodes sent
         meanwhile is lost."""
@@ -1286,6 +1342,55 @@ def announces_in(packets):
                  + RNS.Identity.SIGLENGTH) // 8 + 10
         found.append([packet[at:at + 16], packet[at + 16] == RNS.Packet.PATH_RESPONSE, ratchet, len(packet) - (at + 17) - fixed])
     return found
+
+
+def sent_to(packets, address):
+    """The data packets for `address` among Reticulum packets as they travelled (`Tap.packets` with
+    `times`), in order: of each (the hash a proof of it names, when it came). A wake is one such
+    packet. Read as `announces_in` reads a packet. The hash a proof names is the first 16 bytes of
+    SHA-256 over the packet without what changes on its way: the upper half of its flags, its
+    hops, and a second address before the destination's (Reticulum's manual, "Wire Format";
+    RNS.Packet.get_hashable_part)."""
+    # UNDOCUMENTED for a program's use: the constants `RNS.Packet.DATA` and `PROOF`. RNS hands a
+    # program the packets for an address it hosts, never one it only saw pass.
+    found = []
+    for packet, when in packets:
+        at = 2 + (16 if packet[0] & 0x40 else 0)
+        if len(packet) >= at + 17 and packet[0] & 0x03 == RNS.Packet.DATA and packet[at:at + 16] == address:
+            found.append((RNS.Identity.full_hash(bytes([packet[0] & 0x0F]) + packet[at:])[:16], when))
+    return found
+
+
+def proofs_in(packets, sizes=False):
+    """The proofs among such packets, in order: of each (the hash of the packet it proves, when it
+    came), and with `sizes` the bytes of data it carries as a third. A proof is a packet of its own
+    type, addressed to that hash. Its data is a signature of 64 bytes, or the proved packet's whole
+    hash of 32 bytes and then the signature: Reticulum takes either."""
+    found = []
+    for packet, when in packets:
+        at = 2 + (16 if packet[0] & 0x40 else 0)
+        if len(packet) >= at + 17 and packet[0] & 0x03 == RNS.Packet.PROOF:
+            found.append((packet[at:at + 16], when) + ((len(packet) - at - 17,) if sizes else ()))
+    return found
+
+
+def proof_time(address, more=0):
+    """The seconds stock RNS gives a packet for `address` for its proof, as the rig's own Reticulum
+    works them out for its own path there: its time for the first hop, and its time for each hop.
+    With `more`, for a path that many hops longer than the rig's own."""
+    # UNDOCUMENTED constant `RNS.Packet.TIMEOUT_PER_HOP`: the reference names the first hop's time
+    # (`get_first_hop_timeout`) and not the constant Reticulum adds for each hop.
+    return (RNS.Reticulum.get_instance().get_first_hop_timeout(address)
+            + RNS.Packet.TIMEOUT_PER_HOP * (RNS.Transport.hops_to(address) + more))
+
+
+def asked_in(packets, address):
+    """When each path request for `address` came, among such packets. A path request is a data
+    packet for Reticulum's own address `rnstransport.path.request`, which is no one's and is not
+    encrypted: its data begins with the address that is asked for."""
+    asks = RNS.Destination.hash_from_name_and_identity("rnstransport.path.request", None)
+    return [when for packet, when in packets
+            if len(packet) >= 35 and packet[0] & 0x43 == RNS.Packet.DATA and packet[2:18] == asks and packet[19:35] == address]
 
 
 # ---- a real old-version node, and a device of the old protocol ------------------
@@ -1618,13 +1723,15 @@ class PushBridge:
 class Bridge(PushBridge):
     """A stand-in for a push bridge, in a process of its own (tests/bridge.py), joined to the rig and to
     the node. It files tokens and writes each push to a file; nothing in it talks to Apple or Google.
-    With `announces` false it announces nothing, and is known to none until it is asked for."""
+    With `announces` false it announces nothing, and is known to none until it is asked for.
+    With `tap`, a `Tap`, it joins the node through it, and the tap keeps every packet that passes
+    between the two."""
 
-    def __init__(self, rig, node, name, announces=True):
+    def __init__(self, rig, node, name, announces=True, tap=None):
         self.rig = rig
         self.name = name
         self.child = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "bridge.py"), "--name", name,
-                                             "--rundir", rig.log.rundir, "--ports", str(rig.port), str(node.outside)]
+                                             "--rundir", rig.log.rundir, "--ports", str(rig.port), str(tap.listens if tap else node.outside)]
                                    + ([] if announces else ["--silent"]), name)
         ready = self.child.wait_event("ready", START_BOUND)
         self.address = bytes.fromhex(ready["address"])      # its rfed.push address
@@ -1657,6 +1764,24 @@ class Bridge(PushBridge):
 
     def no_push(self, token, within=QUIET):
         return self.child.no_event("push", within, token=token)
+
+    def proves(self, skip):
+        """For the checks of a wake's proof (section 6.3), as no bridge does: leave the next `skip`
+        packets that reach rfed.push unproved, with -1 all of them; with 0 prove all again. The
+        stand-in goes on writing a push for each."""
+        return self.child.request("proves", skip=skip)
+
+    def wait_arrivals(self, token, count, bound):
+        """The next `count` pushes the bridge writes for `token`, each as (when the bridge wrote it,
+        the push); fewer when `bound` has passed first."""
+        found, ends = [], time.time() + bound
+        while len(found) < count and time.time() < ends:
+            try:
+                event = self.child.wait_event("push", max(0.0, ends - time.time()), token=token)
+            except TestFailure:
+                break
+            found.append((event["t"], event["push"]))
+        return found
 
     def wait_dropped(self, why, bound=NETWORK_BOUND, **fields):
         return self.child.wait_event("dropped", bound, why=why, **fields)
@@ -1768,6 +1893,7 @@ class RustBridge(PushBridge, Node):
         self.environments = {}          # token -> the environment it was last registered with here
         self.given = {}                 # token -> how many of its pushes `wait_push` has given
         self.dropped = {}               # a line about a dropped wake -> how many of them `wait_dropped` has given
+        self.sent = []                  # each packet the rig sent straight to one of its addresses: [the address's name, Reticulum's receipt, when]
         os.makedirs(self.folder)
         joins = [("to_devices", rig.port)] + ([("to_node", port or (tap.listens if tap else node.outside))] if node else [])
         far = "\n" + "\n".join(harness.far_client(rig.far)) if rig.far else ""      # in the run across two computers: the far node's listener
@@ -1876,7 +2002,7 @@ class RustBridge(PushBridge, Node):
         returned, for the caller to close once it has seen what came of the packet."""
         data = value if isinstance(value, bytes) else umsgpack.packb(value)
         if not link:
-            RNS.Packet(self.to(name), data).send()
+            self.sent.append([name, RNS.Packet(self.to(name), data).send(), time.time()])
             return None
         up = threading.Event()
         opened = RNS.Link(self.to(name), established_callback=lambda link: up.set())
@@ -1885,6 +2011,24 @@ class RustBridge(PushBridge, Node):
         time.sleep(DISTANCE)
         RNS.Packet(opened, data).send()
         return opened
+
+    def proofs(self):
+        """What came of each packet the rig has sent straight to one of the bridge's addresses, once
+        Reticulum at the rig has its proof or has reported none: {the address's name: [how many
+        were proved, how many were not]}. Stock RNS keeps a receipt for each packet it sends, gives
+        it its own time for the proof, and looks at its receipts once a second."""
+        found = {}
+        for name, receipt, when in self.sent:
+            # UNDOCUMENTED attribute `PacketReceipt.timeout`: the time Reticulum gave this receipt.
+            ends = when + (receipt.timeout if receipt else 0.0) + NETWORK_BOUND
+            while receipt and receipt.get_status() == RNS.PacketReceipt.SENT and time.time() < ends:
+                time.sleep(0.05)
+            proved = bool(receipt) and receipt.get_status() == RNS.PacketReceipt.DELIVERED
+            if not proved and not (receipt and receipt.get_status() == RNS.PacketReceipt.FAILED):
+                raise TestFailure(f"Reticulum at the rig said neither that a packet for {self.name}'s {name} was proved nor that it "
+                                  f"was not ({receipt.get_status() if receipt else 'it gave the packet no receipt'})")
+            found.setdefault(name, [0, 0])[0 if proved else 1] += 1
+        return found
 
     def pushed(self):
         """Every line of the bridge's file of pushes, in the order it was written."""

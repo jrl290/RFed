@@ -306,7 +306,8 @@ def body(args):
         # ---- the other side
         told = {"far": at, "there": there, "computer": this_computer()}
         side = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=5", there,
-                                 f"cd {THERE_REPO} && {THERE_PYTHON} -u tests/across_rig.py --bridge {args.bridge}"],
+                                 f"cd {THERE_REPO} && {THERE_PYTHON} -u tests/across_rig.py --bridge {args.bridge}"
+                                 + (" --ask" if args.ask else "")],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace")
         writing = threading.Lock()
@@ -368,5 +369,9 @@ if __name__ == "__main__":
     p.add_argument("--access", action="store_true",
                    help="give the far node's listener, and the three ends that join it, a network name and a passphrase made for "
                         "the run. The Rust bridge cannot use them: the run fails where the bridge is to be reached")
+    p.add_argument("--ask", action="store_true",
+                   help="have both nodes learn the bridge by asking the network, the near node in the second after the far node, "
+                        "so that the far node is misled about the way to the bridge (REPORT.md, point 214): its next wake through "
+                        "the bridge is then not proved, and the run shows its second try on a way asked afresh (section 6.3)")
     code = harness.run("across", body(p.parse_args()))
     os._exit(code)

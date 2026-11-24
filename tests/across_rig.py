@@ -30,7 +30,11 @@ question at the other and name itself as the way to the bridge, a way on which i
 
     python tests/across_rig.py --near --ask
 
-runs that way, and fails where the far node's wake is to reach the bridge.
+runs that way on purpose: the far node is then misled about the way to the bridge, and its next
+wake through the bridge is lost. The run shows what section 6.3 has a node do about it: the wake
+is not proved, the node drops the path, asks afresh when Reticulum's time for the proof has
+passed once more, and the wake's second try goes on the way the answer brings (tests/across.py
+--ask does the same across the two computers).
 """
 
 import argparse
@@ -39,6 +43,7 @@ import json
 import os
 import platform
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -50,10 +55,11 @@ import RNS
 import bridges
 import harness
 from across import ASK, LOOK_BOUND, MEMORY_LIMIT, SETTINGS, access, write_far
-from device import (Alias, Device, Distro, Node, Rig, RustBridge, channel, pn_stamp, post_hash, stamp, stamp_value, transient_id, unpack,
-                    upload, wake_id)
+from device import (QUIET, Alias, Device, Distro, Node, Rig, RustBridge, channel, pn_stamp, post_hash, proof_time, stamp, stamp_value,
+                    transient_id, unpack, upload, wake_id)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
-from run import HELLO, at_rest, fetch, gave, gave_in_all, hosting, listing, logs, not_given_live, pretty, register, relay, subscribe, tails, the_end
+from run import (HELLO, at_rest, ended, fetch, gave, gave_in_all, hosting, listing, logs, not_given_live, pretty, register, relay,
+                 seconds_in, subscribe, tails, the_end, wake_of)
 
 NEED = 4                # what a post's stamp must be worth at these nodes: their cost 6 less their flexibility 2
 LARGE = 990_000         # bytes of each of the three posts of the large hand-over
@@ -251,6 +257,10 @@ def a_device(node, c, where, clock, since):
                         "link address and the message's hash",
             same(answer, [True]) and same(wakes, [[node.hash, transient_id(message), None]])
             and logs(node, not_given_live(carol, "an LXMF message", carol.address, "a wake goes to its 1 relay(s)"), mark), [answer, wakes])
+    told, after = ended(node, carol.alias, transient_id(message), mark), proof_ms(node, carol.alias, transient_id(message), mark)
+    c.check("6.3", at + f"the node asked for Reticulum's proof of that packet, and the device's wake address proves all (section "
+                        f"6.5): the node's Reticulum took the proof, {after} ms after the packet left as it counts them, and the "
+                        f"wake is done at its first try", told == ["try 1", "proved 1"] and after is not None, told)
     sc, hello = carol.hello(node)
     with clock(f"{where}: the device fetches the message (LXMF's /get, three requests)"):
         got = fetch(sc)
@@ -260,6 +270,35 @@ def a_device(node, c, where, clock, since):
     for session in (sa, sb, sc):
         session.close()
     return ann, len(pushed)
+
+
+def proof_ms(node, alias, hash, mark):
+    """After how many ms Reticulum's proof of a wake came, as the node's own line about it says."""
+    lines = node.log_lines(f"{wake_of(alias, hash)} was proved, ", mark)
+    found = re.search(r"its proof came after (\d+) ms", lines[-1]) if lines else None
+    return int(found.group(1)) if found else None
+
+
+def fresh_way(c, far, bridge, alias, hash, mark, told, two_hops):
+    """With the far node misled about the way to the bridge (REPORT.md, point 214): what section 6.3
+    has it do when its wake is then not proved. `told` is the story of that wake as the far node
+    wrote it, from its line `mark` on; `two_hops` what Reticulum gives a packet two hops away."""
+    about = wake_of(alias, hash)
+    left, failed = far.log_lines(about + " left, ", mark), far.log_lines(about + " was not proved, ", mark)
+    left_at, done_at = far.when(about + " left, ", mark), far.when(about + " was proved, ", mark) + far.when(about + " was not delivered", mark)
+    ways = far.log_lines(f"Destination {pretty(bridge.address)} is now", mark)
+    T = seconds_in(failed[0], "Reticulum gave") if failed else None
+    waited = seconds_in(left[1], "try 2,") if len(left) >= 2 else None
+    took = round(done_at[0] - left_at[0], 1) if done_at and left_at else None
+    c.check("6.3", f"(the way that fails, on purpose) the far node's next wake through the bridge leaves on that way as its try 1, "
+                   f"and ends at the near node. Reticulum reports no proof when the {T} s it gives a packet two hops away are "
+                   f"over. The far node drops the path, and when that time has passed once more it asks the network afresh; the "
+                   f"bridge answers, and the far node's way is the one hop over the bridge's own connection again. Try 2 goes "
+                   f"{waited} s after the failure, reaches the bridge and is proved: the wake is done {took} s after its first "
+                   f"packet left",
+            told == ["try 1", "unproved 1", "asked", "try 2", "proved 2"] and T is not None and abs(T - two_hops) < 0.001
+            and waited is not None and T <= waited < T + 0.5 and bool(ways) and all("is now 1 hops away" in line for line in ways),
+            [told, T, waited, took, tails(ways)])
 
 
 def joined(c, far, near, bridge, source, when):
@@ -360,8 +399,8 @@ def the_parts(rig, c, cleanup, far, near, kind, source, clock, since, times, ask
     with_far = f"A round with peer {pretty(far.hash)} "
     rounds = near.wait_rounds(far.hash, 2, marks[near], BULK_BOUND)
     taken = far.wait_lines(f"Peer {pretty(near.hash)} handed over ", 1, marks[far])
-    began, ended = near.when(with_far + "begins", marks[near]), near.when(with_far + "worked: ", marks[near])
-    took = ended[0] - max([at for at in began if at <= ended[0]] or [ended[0]]) if ended else 0.0
+    began, worked = near.when(with_far + "begins", marks[near]), near.when(with_far + "worked: ", marks[near])
+    took = worked[0] - max([at for at in began if at <= worked[0]] or [worked[0]]) if worked else 0.0
     times[f"a hand-over of {size:.2f} MB from the near node to the far node, from the round's beginning to its end"] = round(took, 3)
     c.check("9.2", f"the offer and the hand-over, from the near node to the far node: three posts of {LARGE} bytes are still to "
                    f"offer when the near node starts. Its first round finds no path to the node it lists and asks the network, "
@@ -394,6 +433,14 @@ def the_parts(rig, c, cleanup, far, near, kind, source, clock, since, times, ask
         bridges.introduce(far, c, bridge, bridge_marks[far])
         time.sleep(1.0 - time.time() % 1.0)
         bridges.introduce(near, c, bridge, bridge_marks[near])
+        time.sleep(QUIET)       # what the near node's Reticulum sent on to the far node has arrived by now
+        ways = far.log_lines(f"Destination {pretty(bridge.address)} is now", bridge_marks[far])
+        sent_on = near.log_lines("answering waiting discovery path request", bridge_marks[near])
+        c.check("6.3", "(the way that fails, on purpose: REPORT.md, point 214) each node learnt the bridge's rfed.push by asking the "
+                       "network, the near node in the second after the far node. The near node's Reticulum, with its transport "
+                       "off, sent the bridge's answer on to the far node as an answer of its own, and the far node's Reticulum "
+                       "took it: its way to the bridge is now 2 hops, through the near node, which carries nothing sent that way",
+                bool(ways) and "is now 2 hops away via" in ways[-1] and bool(sent_on), tails(ways + sent_on))
     else:
         # Both nodes take the bridge's rfed.push from the bridge's own announce, and neither asks
         # the network for it.
@@ -459,10 +506,22 @@ def the_parts(rig, c, cleanup, far, near, kind, source, clock, since, times, ask
     sf, _ = friend.hello(far)
     message = friend.message_to(bob.identity, "for bob, who holds no link")
     its_stamp = pn_stamp(message, at_least=1)
+    mark = len(far.lines)
     began = time.time()
     answer = sf.ask("/propagation/upload", upload(message, its_stamp))
+    if ask:
+        two_hops = proof_time(bridge.address, more=1)       # what Reticulum gives a packet for its proof on a way one hop longer than the rig's own
+        told = ended(far, bob.alias, transient_id(message), mark, bound=6 * two_hops + 3 * NETWORK_BOUND)
+        fresh_way(c, far, bridge, bob.alias, transient_id(message), mark, told, two_hops)
     push, data, packet = bridge.wait_push("bob's token")
-    since("a message is left at the far node for a device that holds no link, and its push is in the bridge's file", began)
+    since("a message is left at the far node for a device that holds no link, and its push is in the bridge's file"
+          + (", after the wake's second try (the way that fails, on purpose)" if ask else ""), began)
+    if not ask:
+        told, after = ended(far, bob.alias, transient_id(message), mark), proof_ms(far, bob.alias, transient_id(message), mark)
+        c.check("6.3", f"({bridge.label}) the far node asked for Reticulum's proof of that packet, and the bridge's rfed.push proves "
+                       f"all: the far node's Reticulum took the proof the port of Reticulum under the bridge made, {after} ms "
+                       f"after the packet left as it counts them, and the wake is done at its first try",
+                told == ["try 1", "proved 1"] and after is not None, told)
     carried, id = unpack(data), wake_id(bob.alias.address, transient_id(message))
     c.check("6.3", f"({bridge.label}) a wake from the far node through the bridge: the device registers its token at the bridge "
                    f"and a relay through the bridge at its home node, the far node. A message is left there while the device "
@@ -494,6 +553,7 @@ def the_parts(rig, c, cleanup, far, near, kind, source, clock, since, times, ask
     sp, _ = poster.hello(far)
     post = b"news for the app, made at its home node"
     its_stamp, hash = stamp(news, post, at_least=NEED), post_hash(news, post)
+    marks = {far: len(far.lines), near: len(near.lines)}
     began = time.time()
     answer = sp.ask("/channel/publish", [news, post, its_stamp])
     one = bridge.wait_push("the app's token")[0]
@@ -501,6 +561,10 @@ def the_parts(rig, c, cleanup, far, near, kind, source, clock, since, times, ask
     two = bridge.wait_push("the app's token")[0]
     since("and the push of the other node's wake for it, after node peer sync brought the post to the backup node (near)", began)
     sp.close()
+    told = [ended(node, app.alias, hash, marks[node]) for node in (far, near)]
+    c.check("6.3", f"({bridge.label}) each node's wake is proved by itself: the far node's Reticulum and the near node's each took "
+                   f"the bridge's proof of its own packet, and each wake is done at its first try",
+            told == [["try 1", "proved 1"]] * 2, told)
     wakes, id = [app.alias.open(push) for push in (one, two)], wake_id(app.alias.address, hash)
     c.check("6.4", f"({bridge.label}) a message woken for by both the home node and the backup node has one id. The app is "
                    f"registered at its home node, the far node, and has activated its registration at its backup node, the "
@@ -538,12 +602,20 @@ def the_parts(rig, c, cleanup, far, near, kind, source, clock, since, times, ask
                     + (f"; the most `ps` showed of it: {load['most']} MB" if load["most"] is not None else "") + ")"
                     + (f", it used {load['cpu']} of processor time, and the computer's load averages are {load['load']}" if load["cpu"] else "")
                     + f". The run would have stopped it at {load['limit']} MB", held and max(held) < load["limit"], load)
-    ways = [line for node in (far, near) for line in node.log_lines(f"Destination {pretty(bridge.address)} is now", bridge_marks[node])]
+    ways = {node: node.log_lines(f"Destination {pretty(bridge.address)} is now", bridge_marks[node]) for node in (far, near)}
     onward = [line for node in (far, near) for line in node.log_lines("answering waiting discovery path request")]
-    c.check("6.3", "to the end each node's way to the bridge's rfed.push is the one hop over the bridge's own connection, and "
-                   "over the whole run neither node's Reticulum answered a path request of the other's with an announce it had "
-                   "taken in, which would name itself as the way (REPORT.md, point 214)",
-            len(ways) >= 2 and all("is now 1 hops away" in line for line in ways) and not onward, tails(ways + onward))
+    if ask:
+        c.check("6.3", f"(the way that fails, on purpose) at the end the far node's way to the bridge's rfed.push is the one hop over "
+                       f"the bridge's own connection again, and the near node's was that one hop throughout. Over the run the two "
+                       f"nodes' Reticulum sent {len(onward)} announce(s) on as an answer to a path request of the other's",
+                bool(ways[far]) and "is now 1 hops away" in ways[far][-1] and bool(ways[near])
+                and all("is now 1 hops away" in line for line in ways[near]), tails(ways[far] + ways[near] + onward))
+    else:
+        c.check("6.3", "to the end each node's way to the bridge's rfed.push is the one hop over the bridge's own connection, and "
+                       "over the whole run neither node's Reticulum answered a path request of the other's with an announce it had "
+                       "taken in, which would name itself as the way (REPORT.md, point 214)",
+                all(ways.values()) and all("is now 1 hops away" in line for each in ways.values() for line in each) and not onward,
+                tails(ways[far] + ways[near] + onward))
     sockets = bridge.sockets()
     panics = [line for line in bridge.lines if "panicked" in line or "PANIC" in line]
     c.check("6.4", f"({bridge.label}) every network socket the bridge holds is on 127.0.0.1 or its one connection to the far "
@@ -674,9 +746,10 @@ if __name__ == "__main__":
                    help="with --near: give the far node's listener, and the three ends that join it, a network name and a "
                         "passphrase. The Rust bridge cannot use them: the run fails where the bridge is to be reached")
     p.add_argument("--ask", action="store_true",
-                   help="with --near: have both nodes learn the bridge's rfed.push by asking the network, the near node in the "
-                        "second after the far node. Stock Reticulum at the near node then answers the far node with itself as "
-                        "the way: the run fails where the far node's wake is to reach the bridge (REPORT.md, point 214)")
+                   help="have both nodes learn the bridge's rfed.push by asking the network, the near node in the second after "
+                        "the far node. Stock Reticulum at the near node then answers the far node with itself as the way "
+                        "(REPORT.md, point 214): the far node's next wake through the bridge is not proved, and the run shows "
+                        "its second try on a way asked afresh (section 6.3)")
     p.add_argument("--base-port", type=int, default=47360,
                    help="the 127.0.0.1 port the rig listens on; the near node's outside interface takes the next one, and with "
                         "--near the far node listens nine above it (default %(default)s)")

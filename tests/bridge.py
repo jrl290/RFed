@@ -4,7 +4,8 @@ It is not a bridge: it holds no key of Apple's or Google's and talks to
 neither. It runs as a child of tests/run.py (the `Bridge` of tests/device.py)
 and speaks section 6.4 as written, on stock RNS:
 
-    one address, rfed.push, announced at its start
+    one address, rfed.push, announced at its start and set to prove all:
+      Reticulum proves every packet that reaches it
     a device registers its push token on a link to that address, identified
       with its alias:      /register    [str token, str environment or nil]   [true]
                            /unregister  nil                                   [true]
@@ -19,6 +20,10 @@ and speaks section 6.4 as written, on stock RNS:
 It is joined to the rig, where the scripted devices are, and to the node, by
 one TCP connection each. Nothing of RFed is in this program.
 
+For the checks of a wake's proof (section 6.3) it can be told to leave packets
+unproved, as no bridge does: the next few that reach it, or all of them. It
+goes on writing a push for each.
+
 It speaks JSON lines (tests/harness.py): one command a line on stdin, one
 event a line on stdout.
 
@@ -27,8 +32,10 @@ event a line on stdout.
               unregistered
               push         a push it wrote, as it stands in the file, and what the wake packet carried
               dropped      a wake packet it sent no push for, and why
+              unproved     a packet that reached it and that it left unproved
 
     commands  announce, tokens
+              proves       `skip`: how many of the next packets it leaves unproved; -1 for all, 0 for none
 """
 
 import argparse
@@ -58,6 +65,8 @@ def main():
     RNS.Reticulum(configdir=os.path.join(folder, "rns"))
 
     address = RNS.Destination(RNS.Identity(), RNS.Destination.IN, RNS.Destination.SINGLE, "rfed", "push")
+    address.set_proof_strategy(RNS.Destination.PROVE_ALL)      # section 6.4: a bridge proves every packet that reaches rfed.push
+    skip = [0]          # for the checks: how many of the next packets are left unproved; -1 for all
     tokens = {}         # wake address -> (token, environment)
     pushes = os.path.join(folder, "pushes")
     open(pushes, "w").close()
@@ -109,6 +118,20 @@ def main():
         events.emit("push", push=push, token=token, data=data, packet=len(packet.raw))
     address.set_packet_callback(wake_packet)
 
+    def proof_asked(packet):
+        """Reticulum asks whether to prove a packet, once the stand-in has been told to leave some unproved."""
+        if skip[0] == 0:
+            return True
+        skip[0] -= 1 if skip[0] > 0 else 0
+        events.emit("unproved", packet=len(packet.raw))
+        return False
+    address.set_proof_requested_callback(proof_asked)
+
+    def proves(skip_next):
+        skip[0] = skip_next
+        address.set_proof_strategy(RNS.Destination.PROVE_APP if skip_next else RNS.Destination.PROVE_ALL)
+        return True
+
     def announce():
         address.announce()
         return True
@@ -116,7 +139,7 @@ def main():
     if not args.silent:
         announce()
     events.emit("ready", address=address.hash, pushes=pushes)
-    harness.serve_commands(events, {"announce": announce,
+    harness.serve_commands(events, {"announce": announce, "proves": lambda skip: proves(skip),
                                     "tokens": lambda: {wake_address.hex(): list(filed) for wake_address, filed in tokens.items()}})
     os._exit(0)
 

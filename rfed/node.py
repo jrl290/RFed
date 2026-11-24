@@ -125,4 +125,5 @@ class Node:
         self.stopping.set()
         self.peers.stop()
         self.links.close_all()
+        self.wakes.stop()
         RNS.log("RFed node stopped", RNS.LOG_NOTICE)

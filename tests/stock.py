@@ -14,9 +14,12 @@ back on the link the device opened.
 
 The last part tries what the node's wakes lean on (section 6.3): how Reticulum
 encrypts a packet to a single destination, what it does with a packet it has
-no path for, and how a path and a key are asked of the network. There the near
-end hosts the wake addresses and a push bridge's address, and the far end
-sends what a node would send. A check that fails there names rfed/wakes.py.
+no path for, and how a path and a key are asked of the network. Then what a
+wake's proof and its three tries lean on: the receipt Reticulum keeps of a
+packet and its two calls on it, the time it gives a proof, and a path that is
+dropped and asked afresh. There the near end hosts the wake addresses and a
+push bridge's address, and the far end sends what a node would send. A check
+that fails there names rfed/wakes.py.
 
 The part after it tries what node peer sync leans on (section 9): an answer of
 megabytes sent as a Resource, what the asking end is told when such an answer
@@ -212,6 +215,37 @@ def far_main(args):
     def limits():
         return {"encrypted_mdu": RNS.Packet.ENCRYPTED_MDU, "mtu": RNS.Reticulum.MTU}
 
+    # ---- a wake's proof and its tries (section 6.3)
+    def proved_packet(aspects, data, key):
+        # As `packet`, with Reticulum's receipt kept, as a node keeps it for a wake: its two calls
+        # are told as they come. Reticulum makes the first once it has checked the proof.
+        to = RNS.Destination(holder_of(key), RNS.Destination.OUT, RNS.Destination.SINGLE, *aspects)
+        left = time.time()
+        receipt = RNS.Packet(to, bytes.fromhex(data)).send()
+        if not receipt:
+            return {"sent": False}
+        receipt.set_delivery_callback(lambda receipt: events.emit("proof", to=to.hash, came=True, after=time.time() - left))
+        receipt.set_timeout_callback(lambda receipt: events.emit("proof", to=to.hash, came=False, after=time.time() - left))
+        # UNDOCUMENTED attribute `PacketReceipt.timeout`: the time Reticulum gave this receipt for its proof.
+        return {"sent": True, "given": receipt.timeout, "to": to.hash}
+
+    def own_times(address):
+        # Reticulum's own times, as a node takes them. UNDOCUMENTED constants `Packet.TIMEOUT_PER_HOP`
+        # and `Transport.PATH_REQUEST_TIMEOUT`.
+        own, address = RNS.Reticulum.get_instance(), bytes.fromhex(address)
+        return {"first_hop": own.get_first_hop_timeout(address), "each_hop": RNS.Packet.TIMEOUT_PER_HOP, "hops": RNS.Transport.hops_to(address),
+                "path_request": RNS.Transport.PATH_REQUEST_TIMEOUT, "medium": own.get_medium_path_timeout()}
+
+    def drop(address):
+        # What a node does after a wake's first failure. UNDOCUMENTED method `Reticulum.drop_path`,
+        # which `rnpath -d` calls. Then: how long Reticulum still says that it has the path.
+        address = bytes.fromhex(address)
+        said = RNS.Reticulum.get_instance().drop_path(address)
+        still, started = RNS.Transport.has_path(address), time.time()
+        while RNS.Transport.has_path(address) and time.time() < started + NETWORK_BOUND:
+            time.sleep(0.002)
+        return {"said": said, "still": still, "gone": not RNS.Transport.has_path(address), "after": time.time() - started}
+
     # ---- a host that stops answering (section 9.1: a peer that has stopped)
     gone = RNS.Destination(RNS.Identity(), RNS.Destination.IN, RNS.Destination.SINGLE, APP, "gone")
 
@@ -285,7 +319,8 @@ def far_main(args):
         return True
 
     events.emit("ready", destination=destination.hash)
-    harness.serve_commands(events, {"push": push, "teardown": teardown, "take_order": take_order,
+    harness.serve_commands(events, {"proved_packet": proved_packet, "own_times": own_times, "drop": drop,
+                                    "push": push, "teardown": teardown, "take_order": take_order,
                                     "open_gate": open_gate, "announce": announce, "path": path,
                                     "ask_path": ask_path, "packet": packet, "seal": seal, "limits": limits,
                                     "announce_gone": announce_gone, "stop_answering": stop_answering, "resources": resources})
@@ -511,8 +546,16 @@ def body(args):
         from RNS.vendor import umsgpack
         IN, SINGLE = RNS.Destination.IN, RNS.Destination.SINGLE
 
+        told = []       # when each address of the near end's was made
+
         def host(name, aspect, ratchets=False, announce=True):
-            """An address of the near end's own, with what arrives at it."""
+            """An address of the near end's own, with what arrives at it. Reticulum counts the
+            announces that arrive on an interface, path responses too. From the third on, where
+            they have come at more than 3 a second since the first, it holds back those of
+            addresses it has no path to and has not asked for. So these come 2 a second at most."""
+            if len(told) >= 2:
+                time.sleep(max(0.0, told[0] + (len(told) + 1) / 2.0 - time.time()))
+            told.append(time.time())
             holder = RNS.Identity()
             at = RNS.Destination(holder, IN, SINGLE, "rfed", aspect)
             if ratchets:
@@ -607,6 +650,48 @@ def body(args):
                             f"packet, which may carry {limits['encrypted_mdu']}",
                      sent["sent"] and bytes.fromhex(sent["to"]) == bridge_at.hash and arrives(bridge_got) == through
                      and len(through) <= limits["encrypted_mdu"], sent)
+
+        # A wake's proof and its tries: Reticulum's receipt of a packet and its two calls, the
+        # time it gives a proof, and a path that is dropped and asked afresh.
+        proving, proving_at, proving_got = host("proving", "notify")
+        proving_at.set_proof_strategy(RNS.Destination.PROVE_ALL)       # as a device's wake address and a bridge's rfed.push do
+        silent, silent_at, silent_got = host("silent", "notify")        # it proves nothing, which is Reticulum's default
+        own = far.request("own_times", address=proving_at.hash.hex())
+        sent = far.request("proved_packet", key=key(proving), aspects=["rfed", "notify"], data=other_wake.hex())
+        proof = far.wait_event("proof", to=proving_at.hash.hex())
+        checks.check("6.3", f"a packet to an address that is set to prove all: Reticulum at the sender keeps a receipt of it and "
+                            f"gives it {sent.get('given', 0):.4f} s for its proof, which is its time for the first hop "
+                            f"({own['first_hop']:.4f} s) and {own['each_hop']} s for each of the {own['hops']} hop(s). It calls the "
+                            f"receipt's delivery callback when it has the proof, {proof['after'] * 1000:.0f} ms after the packet left",
+                     sent["sent"] and proof["came"] and arrives(proving_got) == other_wake
+                     and abs(sent["given"] - (own["first_hop"] + own["each_hop"] * own["hops"])) < 1e-6, [sent, proof, own])
+        unproved = far.request("proved_packet", key=key(silent), aspects=["rfed", "notify"], data=other_wake.hex())
+        there = arrives(silent_got) == other_wake
+
+        # While that packet's time runs: the path is dropped, and asked afresh.
+        dropped = far.request("drop", address=proving_at.hash.hex())
+        checks.check("6.3", f"`drop_path`, which a node calls after a wake's first failure: right after it Reticulum still says "
+                            f"that it has the path, and has none {dropped['after'] * 1000:.0f} ms later, at its next look at its "
+                            f"tables. So a node notes the drop itself, until Reticulum hears of the address again or its time "
+                            f"for the path request is over",
+                     dropped["still"] and dropped["gone"] and dropped["after"] < 1.0, dropped)
+        far.request("ask_path", address=proving_at.hash.hex())
+        far.wait_event("heard", address=proving_at.hash.hex())
+        state = far.request("path", address=proving_at.hash.hex())
+        again = far.request("proved_packet", key=key(proving), aspects=["rfed", "notify"], data=post_wake.hex())
+        proof = far.wait_event("proof", to=proving_at.hash.hex())
+        checks.check("6.3", "asked afresh, the address's host answers with a new announce, which Reticulum hands to the program's "
+                            "announce handler: the path is there again, and the next packet is proved",
+                     state == {"path": True, "key": True} and again["sent"] and proof["came"] and arrives(proving_got) == post_wake,
+                     [state, proof])
+        proof = far.wait_event("proof", unproved["given"] + NETWORK_BOUND, to=silent_at.hash.hex())
+        checks.check("6.3", f"a packet to an address that proves nothing arrives all the same, and no proof comes: Reticulum calls "
+                            f"the receipt's timeout callback when its time for the proof is over, {proof['after']:.3f} s after "
+                            f"the packet left (it looks at its receipts once a second). Its time for a path request is "
+                            f"{max(own['path_request'], own['medium']):g} s (PATH_REQUEST_TIMEOUT, or a round trip of its largest "
+                            f"packet on its slowest interface where that is longer: here {own['medium']:.4f} s)",
+                     there and unproved["sent"] and not proof["came"] and unproved["given"] <= proof["after"] < unproved["given"] + 1.5,
+                     [unproved, proof, own])
 
         # ---- 3.4: an answer that comes back before Link.request has returned
         # Link.request sends the request and notes it as pending afterwards. An answer that is

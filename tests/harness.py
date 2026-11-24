@@ -12,6 +12,11 @@ One run has one interface more: in the run across two computers
 (tests/across.py) the rig's Reticulum, the near node and the bridge each
 join the far node's listener on the other computer as well (`far_client`).
 
+One run has a shared instance (`shared` of tests/run.py): the node there is a
+program on a stock Reticulum that runs in a process of the rig
+(tests/shared.py), with an instance name and two ports of the run's own on
+127.0.0.1, so that it meets no other Reticulum on the computer.
+
 Every wait is on an event, and every wait has a bound. The bound only detects
 a failure: a missing event fails the check, and no bound is there to be
 lengthened (DESIGN_PRINCIPLES.md sections 1, 4 and 7).
@@ -86,20 +91,26 @@ def access(far):
     return [f"    network_name = {far['name']}", f"    passphrase = {far['passphrase']}"] if far.get("name") else []
 
 
-def write_rns_config(configdir, *, servers=(), clients=(), loglevel=5, far=None):
+def write_rns_config(configdir, *, servers=(), clients=(), loglevel=5, far=None, shared=None):
     """Write a Reticulum config that can only reach 127.0.0.1.
 
     servers: [(name, port)] for TCPServerInterface listening on 127.0.0.1.
     clients: [(name, port)] for TCPClientInterface connecting to 127.0.0.1.
     far:     with one, the config has one interface more, to the far node's listener (`far_client`).
+    shared:  (instance name, port, control port): the instance that starts first with this config
+             holds the interfaces, and a program that starts with it afterwards joins that one
+             (tests/shared.py). With none, no instance attaches to another.
     """
     os.makedirs(configdir, exist_ok=True)
     lines = [
         "# Written by RFed-python/tests/harness.py. Loopback only: no AutoInterface,",
-        "# no shared instance, no interface discovery.",
+        "# no interface discovery" + (", no shared instance." if shared is None else
+                                    ", and a shared instance with a name and ports of the run's own."),
         "[reticulum]",
         "  enable_transport = No",
-        "  share_instance = No",
+        *(["  share_instance = No"] if shared is None else
+          ["  share_instance = Yes", f"  instance_name = {shared[0]}",
+           f"  shared_instance_port = {shared[1]}", f"  instance_control_port = {shared[2]}"]),
         "  panic_on_interface_error = Yes",
         "  discover_interfaces = No",
         "  respond_to_probes = No",

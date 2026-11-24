@@ -20,7 +20,11 @@ neither Apple nor Google, holds no key of anybody's, and is stopped with the run
                             rig sends as a node would: both refusals in every form, a second
                             /register, /unregister, another alias, an unknown wake address,
                             packets of other forms, a long token, old and new at one bridge at
-                            once, a restart, and a token's year.
+                            once, a restart, and a token's year. And the proof (section 6.3):
+                            every wake packet is proved by the bridge's rfed.push and the proof
+                            taken by stock RNS at the node; a wake whose proof is lost on the way
+                            is sent again and gives two pushes with one id; the old addresses
+                            prove nothing.
     apple-db, google-db     a database written by the bridge as it is on RFed-rust's main, opened
                             by the bridge with the new form, and then by the unchanged one again.
     apple-real, google-real a real old-version node (the program RFed-rust built on this machine
@@ -44,8 +48,9 @@ from RNS.vendor import umsgpack
 
 import harness
 import run
-from device import QUIET, Alias, Device, Node, OldDevice, RealOldNode, Rig, RustBridge, Tap, announces_in, channel
-from harness import TestFailure, same
+from device import (QUIET, Alias, Device, Node, OldDevice, RealOldNode, Rig, RustBridge, Tap, announces_in, channel, proof_time, proofs_in,
+                    sent_to, transient_id)
+from harness import NETWORK_BOUND, TestFailure, same
 
 OLD = "old"         # the section a check of the old forms is filed under: they are in no section of RFed.md
 YEAR = 365 * 24 * 60 * 60       # section 10: a year is 365 days
@@ -386,6 +391,12 @@ def old_run(kind):
         c.check(OLD, f"the bridge stops when it is told to; started again it holds every token it held ({len(rows)} rows, each as it "
                      f"was), and an old wake gives the same push as before", bridge.stopped(how) and rows and again == rows and lines == expected(),
                 [how, len(rows), len(again), lines])
+        proofs = bridge.proofs()
+        c.check(OLD, f"the bridge's old addresses prove nothing, as before: of the {sum(sum(each) for each in proofs.values())} packets "
+                     f"the rig sent straight to them in this run ({', '.join(f'{sum(each)} to {name}' for name, each in proofs.items())}), "
+                     f"none was proved. Stock RNS at the rig kept a receipt for each, and reported each unproved when its time for a "
+                     f"proof was over ({proof_time(bridge.address):.0f} s to an address one hop away)",
+                proofs and "rfed.push" not in proofs and all(proved == 0 and unproved > 0 for proved, unproved in proofs.values()), proofs)
         panics = [line for line in bridge.lines if "panicked" in line or "PANIC" in line]
         c.check(OLD, "the bridge wrote no panic", not panics, panics[:3])
     return body
@@ -455,8 +466,8 @@ def its_address(rig, c, bridge):
 def introduce(node, c, bridge, mark):
     """Have the node come to know the bridge's rfed.push the way a node does in use: the bridge's
     announces leave it one at a time from its start, rfed.push last, and a node that has a wake due
-    through the bridge before it has heard that one learns it by asking (section 6.3). `mark` is
-    the node's line before the bridge started."""
+    through the bridge before it has heard that one learns it by asking (section 6.3): the wake
+    waits for the answer, goes, and is proved. `mark` is the node's line before the bridge started."""
     rig = node.rig
     time.sleep(QUIET)       # what the node's Reticulum takes in of the announces at the bridge's start, it has by now
     took = [name for name, address in bridge.addresses.items() if node.log_lines(f"Destination {run.pretty(address)} is now", mark)]
@@ -467,20 +478,23 @@ def introduce(node, c, bridge, mark):
     session.close()
     s, _ = sender.hello(node)
     at = len(node.lines)
-    run.hand_up(s, sender.message_to(scout.identity, "the first wake that is due through the bridge"))
+    first = run.hand_up(s, sender.message_to(scout.identity, "the first wake that is due through the bridge"))
     s.close()
+    told = run.ended(node, scout.alias, transient_id(first), at)
     if "rfed.push" in took:
         c.check("6.3", f"({bridge.label}) the node's Reticulum took in the bridge's rfed.push from the announces at the bridge's start "
-                       f"(of its {len(bridge.addresses)} addresses it took in: {', '.join(took)})", True)
+                       f"(of its {len(bridge.addresses)} addresses it took in: {', '.join(took)}): the first wake that is due through "
+                       f"the bridge goes at once and is proved", told == ["try 1", "proved 1"], told)
         return
-    asked = run.logs(node, f"A wake for {run.pretty(scout.alias.address)} was dropped: no path to the bridge {run.pretty(bridge.address)}, "
-                           f"or no key for it yet. The network was asked", at)
-    learned = run.logs(node, f"Destination {run.pretty(bridge.address)} is now", at)
+    learned = run.in_turn(node, at, f"waits for a path to the bridge {run.pretty(bridge.address)} and for its key: the network was asked",
+                          f"Destination {run.pretty(bridge.address)} is now", f"{run.wake_of(scout.alias, transient_id(first))} left, ")
     c.check("6.3", f"({bridge.label}) the port of Reticulum under the bridge sends the bridge's own announces one at a time, some seconds "
                    f"apart, and rfed.push is the last of its {len(bridge.addresses)}: half a second after the bridge's start the node's "
                    f"Reticulum has taken in {', '.join(took) or 'none'}. A wake that is due through the bridge before the node has heard "
-                   f"its rfed.push is dropped, the node asks the network, the bridge answers with the announce of its rfed.push, and "
-                   f"the node has the path and the key", asked and learned and "rfed.push" not in took, [took, asked, learned])
+                   f"its rfed.push waits: the node asks the network, the bridge answers with the announce of its rfed.push, the node "
+                   f"has the path and the key, and then the wake's first packet goes and is proved. The bridge holds no token for "
+                   f"that wake and sends no push, and proves the packet like any other (section 6.4)",
+            told == ["asked", "try 1", "proved 1"] and learned and "rfed.push" not in took, [took, told, learned])
 
 
 def late_bridge(rig, c, node, kind, cleanup):
@@ -512,7 +526,78 @@ def late_bridge(rig, c, node, kind, cleanup):
     c.note("6.4", f"when each of those announces left {late.label}, in seconds after its start (the port of Reticulum under it sends a "
                   f"program's own announces one at a time on a connection)", [[each[0], each[4]] for each in left])
     line.light()
+    late.line = line
     return late
+
+
+def lost_proof(node, c, late):
+    """Sections 6.3 and 6.4 at a Rust bridge, read from the line between the node and the bridge: the
+    proofs of the wakes that went through it, and a wake that arrives while its proof does not.
+    `late` is the second bridge of `run.no_path`, which joined the node through a line of the rig's
+    that keeps every packet. Every time here is Reticulum's own."""
+    rig, line = node.rig, late.line
+
+    def from_node():
+        return sent_to(line.packets(1, times=True), late.address)
+
+    def from_bridge():
+        return proofs_in(line.packets(0, times=True), sizes=True)
+
+    # ---- the two wakes of `no_path`, each proved at once
+    time.sleep(QUIET)
+    packets, proofs = from_node(), from_bridge()
+    sizes = sorted({size for _, _, size in proofs})
+    form = {64: "a signature of 64 bytes, as stock Reticulum sends it", 96: "the packet's whole hash and a signature, 96 bytes"}
+    c.check("6.3", f"({late.label}) the two wakes that went through this bridge, read from the line between the node and the bridge: each "
+                   f"was one packet for the bridge's rfed.push, and the port of Reticulum under the bridge sent one proof for each, "
+                   f"which names that packet's hash and came after it. A proof's data is "
+                   f"{' or '.join(form.get(size, f'{size} bytes') for size in sizes) or 'not seen'}. Stock RNS at the node took both: the "
+                   f"node wrote that each wake was proved at its first try",
+            len(packets) == 2 and [proof[0] for proof in proofs] == [hash for hash, _ in packets]
+            and all(proof[1] >= packet[1] for proof, packet in zip(proofs, packets)) and set(sizes) <= set(form),
+            [len(packets), len(proofs), sizes])
+
+    # ---- a wake that arrives, and its proof does not
+    moe, sender = Device("moe"), Device("lost-proof sender")
+    moe.alias = Alias(rig, "moe's alias")
+    late.register(moe.alias, "moe's token", "production" if late.kind == "apple" else None)
+    session, _ = moe.hello(node)
+    run.relay(session, moe.alias, late)
+    session.close()
+    s, _ = sender.hello(node)
+    mark = len(node.lines)
+    dark = line.goes_dark(1, 1)         # the line dies behind the node's next packet: the wake arrives, and its proof finds no way back
+    message = run.hand_up(s, sender.message_to(moe.identity, "arrives, and its proof does not"))
+    s.close()
+    first = late.wait_push("moe's token")[0]
+    went = dark.wait(NETWORK_BOUND)
+    time.sleep(QUIET)                   # the bridge's proof has come to the line by now, and ended there
+    line.light()
+    hash = transient_id(message)
+    told = run.ended(node, moe.alias, hash, mark, bound=2 * proof_time(late.address) + 2 * NETWORK_BOUND)
+    second = late.wait_push("moe's token")[0]
+    packets, proofs = from_node()[len(packets):], from_bridge()[len(proofs):]
+    failed = node.log_lines(f"{run.wake_of(moe.alias, hash)} was not proved, ", mark)
+    left = node.log_lines(f"{run.wake_of(moe.alias, hash)} left, ", mark)
+    T = run.seconds_in(failed[0], "Reticulum gave") if failed else None
+    waited = run.seconds_in(left[1], "try 2,") if len(left) == 2 else None
+    c.check("6.3", f"({late.label}) a wake that arrives while its proof does not (the line between the node and the bridge went dead "
+                   f"behind the wake's packet, and was back half a second later): the bridge wrote its push and sent its proof, "
+                   f"which was lost. Reticulum at the node reported no proof when its {T} s were over; the node dropped the path, "
+                   f"asked the network when those seconds had passed once more, had the bridge's answer, and sent the wake again "
+                   f"{waited} s after the failure, as a new packet. That one was proved: two packets left the node, and the "
+                   f"bridge sent a proof for each",
+            told == ["try 1", "unproved 1", "asked", "try 2", "proved 2"] and went and len({hash for hash, _ in packets}) == 2
+            and [proof[0] for proof in proofs] == [hash for hash, _ in packets]
+            and T is not None and waited is not None and T <= waited < T + 0.5, [told, len(packets), len(proofs), T, waited])
+    ids, id = [push["payload"]["rfed"]["id"] for push in (first, second)], run.wake_id(moe.alias.address, hash)
+    c.check("6.4", f"({late.label}) a wake that reaches a bridge more than once makes a push each time, all with that one id: the bridge "
+                   f"does not look whether it has seen a wake before. Two pushes for the device's token, and both carry the id of "
+                   f"that wake" + (", which is the collapse id of both: Apple shows one notification" if late.collapses else
+                                   ": the app shows one notification for one id"),
+            ids == [id.hex()] * 2 and [push["collapse_id"] for push in (first, second)] == [id.hex() if late.collapses else None] * 2
+            and all(same(moe.alias.open(push), [node.hash, hash, None]) for push in (first, second)) and late.no_push("moe's token"),
+            [ids, id.hex()])
 
 
 def added(rig, c, bridge):
@@ -830,12 +915,25 @@ def new_run(kind):
 
         # ---- the checks of section 6 that run against the stand-in, with this bridge in its place
         run.through_a_bridge(node, c, bridge)
-        run.no_path(node, c, cleanup, lambda: late_bridge(rig, c, node, kind, cleanup))
+        late = run.no_path(node, c, cleanup, lambda: late_bridge(rig, c, node, kind, cleanup))
 
         # ---- what is added to them
         added(rig, c, bridge)
         both_forms(rig, c, bridge)
         restart_and_year(rig, c, bridge)
+        lost_proof(node, c, late)
+        how = late.stop()
+        c.check("node", f"the second {late.label.removeprefix('the ')} stops when it is told to", late.stopped(how), how)
+        proofs = bridge.proofs()
+        new = proofs.pop("rfed.push", [0, 0])
+        c.check("6.4", f"({bridge.label}) rfed.push proves every packet that reaches it and opens there, whatever it holds and whatever "
+                       f"the bridge does with it: stock RNS at the rig has the proof of each of the {new[0]} packets it sent there "
+                       f"itself in this run, wakes for an address the bridge does not know and packets of other forms among them. "
+                       f"The bridge's old addresses prove nothing, as before: of the {sum(sum(each) for each in proofs.values())} "
+                       f"packets the rig sent straight to them "
+                       f"({', '.join(f'{sum(each)} to {name}' for name, each in proofs.items())}), none was proved",
+                new[0] > 0 and new[1] == 0 and proofs and all(proved == 0 and unproved > 0 for proved, unproved in proofs.values()),
+                [new, proofs])
         sockets = bridge.sockets()
         c.check("6.4", f"({bridge.label}) after all those pushes every network socket the bridge holds is on 127.0.0.1: it contacted "
                        f"neither Apple nor Google", sockets and all("127.0.0.1:" in each and "->127.0.0.1:" in each for each in sockets), sockets)
