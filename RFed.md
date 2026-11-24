@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace), but for the proof of a wake and sending it again (§6.3), which James decided on 2026-11-23 and which is built nowhere yet. Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4 on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app is built yet. All that is built has run on one computer and, in one run, across two computers in one house.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, and prove each wake, on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app is built yet. All that is built has run on one computer and across two computers in one house.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -677,7 +677,6 @@ node sets none, so its §4 is not touched.
     try 1:  send the wake, asking Reticulum for its proof
         the proof comes             ->  the wake is done
         Reticulum reports no proof  ->  log it; drop the path to the relay
-                                        and ask the network for another
     try 2:  when T has passed since that failure and a path is known,
             send the wake in a new packet, asking for its proof
         the proof comes             ->  the wake is done
@@ -688,16 +687,31 @@ node sets none, so its §4 is not touched.
         Reticulum reports no proof  ->  log "not delivered"; give the
                                         wake up
 
-    whenever a wake has no path to its relay (as it comes due, after the
-    drop, or when a wait is over):
+    whenever a wake has no path to its relay (as it comes due, or when a
+    wait is over):
         ask the network for one, and go on when it is known
         none in Reticulum's own time for a path request
                                     ->  log "not delivered: no path";
                                         give the wake up
 
+The path is dropped at the first failure, and the network is asked for
+another only when the wait before the second try is over: that wait ends
+with no path known, so the node asks then, and the second try goes when
+the answer is in. A node does not ask at the failure. Told to drop a
+path, Reticulum keeps it a moment more (up to a quarter of a second in
+1.5.2), and a question that comes in that moment is answered from it. A
+Reticulum that the node shares with other programs then answers the node
+from the very path it was told to drop and asks no one, and all three
+tries are lost (Appendix B, the last block).
+
 A relay has a path when Reticulum has one to its address and, for a
-bridge, the node knows the bridge's key. The two times are Reticulum's.
-In stock Reticulum 1.5.2 they are:
+bridge, the node knows the bridge's key. A relay whose path the node has
+dropped has none, even where Reticulum still says it has one, until the
+node has asked and Reticulum has handed it an announce of the relay's
+address, or until Reticulum's own time for that asking is over. The node
+notes the drop itself: a node that shares its Reticulum with other
+programs keeps a table of paths of its own, which the drop leaves as it
+was. The two times are Reticulum's. In stock Reticulum 1.5.2 they are:
 
 | Reticulum's own time | In 1.5.2 |
 |---|---|
@@ -708,20 +722,35 @@ The two waits take their length from the first of these: T, the time
 Reticulum gave try 1 for its proof, and twice T. Each counts from the
 failure before it, and neither has a random part.
 
+T is the time of the first try for both waits, also where a later try
+goes by a longer or a shorter path. For the proof of each try Reticulum
+gives its own time, by the path that try goes by. Its time for a path
+request bounds each asking, not the wake as a whole.
+
 So a relay that answers costs one packet and its proof. To a relay one
 hop away on a fast link, a wake that is never proved goes out three
 times, about 25 and 60 seconds after the first, and is given up about 75
-seconds after it came due. A relay that has gone, with no one to answer
-for its path, costs one wake and one path request, and the wake is given
-up after about 27 seconds; one that comes due with no path, and gets no
-answer, after 15. On a slow link each of these times is longer, because
-Reticulum's are.
+seconds after it came due. Reticulum looks at its receipts once a second,
+so each report of no proof comes up to a second and a quarter after the
+time for that proof is over. A relay that has gone, with no one to
+answer for its path, costs one wake and one path request, and the wake
+is given up after about 39 seconds: 12 for the proof, 12 of waiting, and
+15 for the asking. One that comes due with no path, and gets no answer,
+is given up after 15. On a slow link each of these times is longer,
+because Reticulum's are.
 
 A wake that is given up is never sent later. The node says in its log
 each try that was not proved and each wake it gives up, with the relay,
 and nothing else follows: the relay stays, and the item waits and comes
 with the device's next start or wake. A node keeps a wake it has not
 finished in memory only, so a node that stops forgets it.
+
+Three rules close what the steps leave open. A try that Reticulum cannot
+send at all, so that there is no receipt to wait by, ends the wake at
+once, and the log says so. A proof that comes after Reticulum has
+reported none does not count: Reticulum has let the receipt go by then,
+and the wake is tried again. And a receipt that Reticulum ends early,
+because it keeps those of 1,024 packets at most, counts as no proof.
 
 A node hands Reticulum no packet it has no path for: Reticulum would send
 such a packet out of every interface. The answer to its asking is the
@@ -739,8 +768,12 @@ asks afresh, as above, and an announce of the address's own that reaches
 the node puts it right too. It was met between two nodes that are joined
 to each other and each to the same bridge, with no transport node among
 them, when a wake was still sent once (Appendix B, the run across two
-computers). Whether asking afresh then brings the right path has not
-been tried.
+computers). Forced again with the three tries, on one computer and
+across two, the first try was lost and the second was proved every time:
+the answer to the fresh asking was the bridge's own announce. That a
+node is misled a second time by that answer was not seen, and nothing
+rules it out. Such a wake ends "not delivered" after its three tries,
+and the next one starts anew.
 
 A device that gets a wake decrypts it with its alias. If `node` is its home
 node or its backup node, it opens the link there, says hello and pulls
@@ -1874,8 +1907,8 @@ after the run across two computers.
     tried again, three tries at most: after the first failure its path is
     asked for afresh, and the wait before a try doubles.
     DESIGN_PRINCIPLES §3 records it as a decided exception to its rule
-    against sending again. §6, §6.3, §6.4, §6.5. It is not built yet
-    (the last block of this appendix).
+    against sending again. §6, §6.3, §6.4, §6.5. It is built at the node
+    and at both bridges (the last block of this appendix).
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
@@ -1890,13 +1923,23 @@ otherwise.
     third is twice that;
   - *"checking for another path after the first failure"* is read for
     the first failure alone. After the second the node keeps the path it
-    has;
+    has. The path is dropped at that failure and asked for when the wait
+    before the second try is over, not at the failure: asked at once,
+    Reticulum can answer from the path it was just told to drop (§6.3,
+    and the last block of this appendix). James was told so on
+    2026-11-23;
   - each wait counts from the failure before it. The second try goes when
-    its wait is over and a path is known, whichever comes later;
+    its wait is over and a path is known, whichever comes later. Both
+    waits are as long as Reticulum gave the first try, whatever path a
+    later try goes by;
   - a wake that comes due with no path asks the network and waits for the
     answer, for Reticulum's own time for a path request, as a wake does
-    after its first failure. Its first packet is its first try. The node
-    as built drops such a wake at once;
+    before its second try. Its first packet is its first try. Before
+    item 18 a node dropped such a wake at once. That time bounds each
+    asking, not the wake as a whole;
+  - a relay whose path the node dropped has no path for the node until it
+    has asked and been handed an announce of that relay, or the time for
+    that asking is over. The node notes the drop itself (§6.3);
   - LXMF's schedule, which his answer before had taken, is gone from
     this standard with all its numbers;
   - the proof says that the packet arrived, and no more. A bridge proves
@@ -1907,11 +1950,20 @@ otherwise.
     when it stops, as stock LXMF forgets a message it has yet to send
     (§6.1, §6.3);
   - each wake tries for itself. One that drops the path of a relay
-    leaves any other wake for that relay to ask for the path again;
+    leaves any other wake for that relay to ask for the path again, and
+    each drops the path at its own first failure, whoever's asking
+    brought that path. A device with two relays has its wake tried for
+    each by itself: one relay's proof does not end the tries at the
+    other;
   - a wake that arrived, whose proof did not, is sent again, and a bridge
-    then sends another push with the same `id` (§6.4);
+    then sends another push with the same `id` (§6.4). A proof that
+    comes after Reticulum has reported none counts as none;
+  - a try that Reticulum cannot send at all ends the wake at once. A
+    receipt that Reticulum ends early counts as no proof (§6.3);
   - each try that is not proved, and each wake given up, is said in the
-    node's log, and nothing else follows from it (§6.3);
+    node's log, at a level a node shows by default, and nothing else
+    follows from it (§6.3). A wake that is proved at once writes nothing
+    there;
   - nothing ends a wake but its proof or its last try. A device that says
     hello in between can still get a push for an item it already has, as
     it can today when a wake and a hello cross;
@@ -2492,31 +2544,88 @@ From it:
   running; a transport node anywhere; an old-version node, or a third
   node, across a link.
 
-Item 18 was written into §6 on 2026-11-23 and is built nowhere yet. The
-node as built sends each wake once and asks no proof, and the two
-bridges prove nothing. The blocks above tell of that node and those
-bridges: where they say that a wake is dropped or sent once, they say
-what was built then. What is known before the build:
+Item 18 was built on 2026-11-23, the day it was decided: at the node
+(`RFed-python/`, `3f846a1`, with its report in `9aeb6e3`) and at both
+bridges (`push-new-form`, `51adf14`: one call in each, which sets
+`rfed.push` to prove all). The writer read the node's code against §6.3
+and ran the checks again the same day, on one computer and across two.
+The blocks above tell of the node and the bridges before it: where they
+say that a wake is dropped or sent once, they say what was built then.
+From the build:
 
-- Both ends have what it takes. Stock Reticulum keeps a receipt for a
-  packet, calls on its proof, and calls when its time for the proof is
-  over; it proves by itself at an address set to prove all. The port of
-  Reticulum under the bridges has that setting and proves by it too, and
-  the bridges do not set it today. Whether stock Reticulum takes a proof
-  that the port makes has not been tried.
+- It works as §6.3 says, with every time taken from Reticulum. Stock
+  Reticulum at the node takes the proof that the port of Reticulum under
+  the bridges makes, and nothing in the port was changed for it. To a
+  relay one hop away T was 12 seconds. A wake that was never proved left
+  again 24 and 61 seconds after its first packet and was given up after
+  73. A relay that had gone was given up 39 to 40 seconds after the
+  wake's one packet. A wake whose proof was lost was proved at its
+  second try, and a Rust bridge then sent two pushes with one `id`.
+- The case that lost wakes in the run across two computers was forced
+  again, six times on one computer and three times across two. Each time
+  the first try ended at the instance that carries nothing, the node
+  dropped that path, the bridge's own announce answered its asking, and
+  the second try was proved. T was 18 seconds there, for a path of two
+  hops, and the second try left 18 seconds after the failure.
+- One thing was built differently from §6.3 as it stood, and §6.3 now
+  says it: the node asks for a path when the wait before the second try
+  is over, not at the first failure. The writer of this standard read it
+  from stock Reticulum, and a run of the node as a program on a shared
+  instance, a Reticulum that several programs on one computer share,
+  then showed it. Told to drop the path, the shared instance kept it
+  until it next looked at its tables, up to a quarter of a second. The
+  node's question came before that, and the shared instance answered
+  its own program from that path, with the announce it had kept, and
+  asked no interface. The node's own Reticulum knew that announce and
+  handed the node nothing. Then the path went. The second and third
+  tries ended at the shared instance, which had no path for them, and
+  the wake was lost with the network never asked. With the asking at
+  the end of the wait, the question left the shared instance 12 seconds
+  after the failure, the bridge answered, and the second try was proved.
+- The same run showed why a node notes a dropped path itself (§6.3): as a
+  program on a shared instance it keeps that path in a table of its own.
+  Run once without the note, the second try left with nothing asked, and
+  was lost.
 - What it costs. A relay that cannot be reached cost one path request for
   each item that would have woken through it. It now costs one wake and
   one path request, or the path request alone where no path was known. A
-  relay that takes the packets and proves none costs three wakes. A wake
-  that arrives costs one packet more, its proof.
+  relay that takes the packets and proves none costs three wakes and one
+  path request. A wake that arrives costs one packet more, its proof.
 - On a radio link each of those is airtime, and a device that hosts its
   wake address and is switched off can draw three wakes for an item
   where it drew one. No try leaves before Reticulum's own time for the
   proof of the one before it is over, on any kind of link.
-- Reticulum keeps the receipts of 1,024 packets at most and ends the
-  oldest beyond that, reporting no proof for it before its time. A proof
-  that comes after Reticulum has reported none does not count, and the
-  wake is tried again.
+- Before a node of this version meets real relays, a bridge has to be
+  built from `51adf14` of `push-new-form` or later, and an app that hosts
+  its wake address has to set it to prove all (§6.5). A relay that takes
+  wakes and proves none gets each wake three times, and the node logs
+  each as not delivered. An earlier build of that branch is such a
+  bridge. Neither is out: the branch is unmerged, and no app speaks this
+  protocol.
+- Read from Reticulum's code and the node's, and not run:
+  - on a shared instance, a relay that has gone. When the time for the
+    asking is over, the node's own table still has the path, so the
+    second and third tries leave and end at the shared instance. The
+    wake ends "none of its 3 tries was proved", where a node with a
+    Reticulum of its own gives it up after one packet, with "no path";
+  - on a shared instance, an asking that a transport node answers from
+    an announce it has stored. The node's own Reticulum knows that
+    announce and hands the node nothing, so the second try leaves when
+    Reticulum's time for a path request is over, 15 seconds late;
+  - both would end if such a node dropped the path in its own table too.
+    That is not built: no run needed it;
+  - more than 1,024 packets out at once. Reticulum keeps that many
+    receipts at most, for all the packets a node has out, and ends the
+    oldest early. Each wake among them counts as not proved, drops the
+    path to its relay and is tried again, though its packet may have
+    arrived. A node that sends that many faster than their proofs come
+    back would so send wakes again, and ask for paths, for nothing.
+    Nothing bounds it;
+  - a try that Reticulum cannot send at all.
+- Not tried: an app, every device being scripted; a real push; the proof
+  through production's gateway, a transport node on the port of
+  Reticulum, which has to carry it back; a transport node anywhere; a
+  slow link; and on a shared instance anything but a lost proof and the
+  first wake after the node's restart, with one bridge on one computer.
 - LXMF's schedule stood in §6.3 for a few hours of 2026-11-23, in the
-  two commits before this text, and was built nowhere.
-- Not tried, because not built: any of it.
+  two commits before the text of item 18, and was built nowhere.
