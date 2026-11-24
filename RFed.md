@@ -13,11 +13,11 @@ below means that node (RFed-rust main, e20c938).
 
 James decided the first draft's ten open points on 2026-11-19, four more
 that came up afterwards, three on 2026-11-20 while the node was being
-built, one on 2026-11-23, after the run across two computers, and three on
-2026-11-24: one after the side-by-side device test, and two as the apps
-began to move to this standard. Appendix B records his answers, the
-readings taken of the shorter ones, and what building the node and the
-bridges, and running them across two computers, has changed.
+built, one on 2026-11-23, after the run across two computers, and four on
+2026-11-24: one after the side-by-side device test, two as the apps began
+to move to this standard, and one on the transition. Appendix B records
+his answers, the readings taken of the shorter ones, and what building the
+node and the bridges, and running them across two computers, has changed.
 
 | | Today | This standard |
 |---|---|---|
@@ -65,8 +65,7 @@ Outside this standard:
 
 - Every payload is one msgpack value. Bytes are always msgpack `bin`, never
   hex text and never a packed value inside a `bin`
-  (CHECK_THESE_THINGS_FIRST §11). `bin(16)` is a `bin` of 16 bytes. §11 has
-  the one exception, and it goes with the old-version nodes.
+  (CHECK_THESE_THINGS_FIRST §11). `bin(16)` is a `bin` of 16 bytes.
 - An address is a 16-byte Reticulum destination hash. A public key is the
   64-byte Reticulum public key. "Hash" with no other word is SHA-256, 32
   bytes.
@@ -86,8 +85,7 @@ Outside this standard:
 
 A node has one RFed address, for links: "heavy link for heavy use". A
 device has one RFed address, for wakes: "light weight notify for light
-weight use". A device has no inbox and no other RFed address. During the
-transition a node also keeps `rfed.node` (§11).
+weight use". A device has no inbox and no other RFed address.
 
 The app_data of a node's link announce is a msgpack array:
 
@@ -96,11 +94,9 @@ The app_data of a node's link announce is a msgpack array:
 `name` is the node's display name in UTF-8. `cost` is the stamp cost of a
 channel post (§4.2), `nil` when the node asks none. A device learns it
 here, as LXMF learns a stamp cost: from the announce. It is second in the
-array, where the announce of an LXMF address has its cost. `version` is 3.
-It stays third, where old-version nodes have theirs (1 or 2), so that one
-look tells the two apart: a device or node of this standard uses only
-nodes that announce 3. `backup` says whether the node takes backup
-registrations (§7).
+array, where the announce of an LXMF address has its cost. `version` is 3,
+and a device or node of this standard uses only nodes that announce 3.
+`backup` says whether the node takes backup registrations (§7).
 
 ## 3. The link
 
@@ -560,8 +556,7 @@ other devices here, not back to the caller:
 The first count is of what waits for the device under the Distro: messages
 for the Distro and Distro Sync messages together, the new one included.
 The second is of the whole queue, all devices together. While either
-bound is met, each further Distro Sync message brings a wake, as it does
-at today's node.
+bound is met, each further Distro Sync message brings a wake.
 
 So a user's own traffic wakes none of their devices; they fetch it at
 their next start or wake. The mark travels with the message to other
@@ -830,8 +825,7 @@ Reticulum proves every packet that reaches the address and opens there,
 whatever it holds and whatever the bridge does with it. The proof tells a
 node that its packet reached the bridge (§6.3). It does not say that a
 push was sent: a wake for an address the bridge does not know is proved
-like any other. Of a bridge's old addresses, its old removal address
-proves all in the same way (§11), and the others prove nothing, as today.
+like any other.
 
 For each wake packet (§6.3) whose wake address it holds a token for, the
 bridge sends one push. The push carries `id` as 32 hex characters in
@@ -844,9 +838,8 @@ drops a wake for an address it does not know, a packet of another form,
 and a wake packet that comes on a link. It can read neither the device's
 address nor what the wake is for.
 
-The two bridges that run today take this form beside their old ones
-(§11). They build and send each push as they do today, but for what it
-carries:
+A bridge sends each push through Apple's or Google's service, in the way
+that service asks, and the push carries:
 
     Apple    body    { "aps": as the bridge's settings have it,
                        "rfed": { "id": id, "wake": wake } }
@@ -856,7 +849,7 @@ carries:
 Apple shows one notification for one collapse id. A Google data message
 is shown by the app, which shows one notification for one `id`. For a
 sandbox token Apple's bridge sends the push to each of Apple's two hosts,
-once, as it does today. An Apple bridge refuses an `environment` that is
+once. An Apple bridge refuses an `environment` that is
 neither of the two with `invalid`. A Google bridge does not read it.
 
 ### 6.5 A device's own wake address
@@ -1037,9 +1030,8 @@ wake address (§6.5) does not depend on them.
 
 An RFed node is a stock LXMF propagation node. Its `lxmf.propagation`
 address, its peers, its store, its stamps, limits and expiry are LXMF's,
-and serve any LXMF client. The node sets one of LXMF's settings, and only
-while old-version nodes exist: how far below its cost LXMF takes a stamp
-(§11). RFed adds no element to LXMF's upload and changes no LXMF message.
+and serve any LXMF client. RFed adds no element to LXMF's upload and
+changes no LXMF message.
 
 On the link a device has the same two operations without a second link:
 
@@ -1094,10 +1086,6 @@ travels with its stamp, and every node checks it for itself (§9.3), as
 LXMF does with a message's stamp. Where this section leaves something
 open, a node does as a standard LXMF propagation node does with its peers.
 
-Old-version nodes sync another way. §11 has what a node of this standard
-does with them, and the rest of this section is about nodes of this
-standard.
-
 ### 9.1 Peers and rounds
 
 A node's peers are the nodes listed in its settings and the nodes whose
@@ -1111,12 +1099,10 @@ one, as with LXMF: the node asked for it itself. A node keeps its peers
 over a restart, each with the wait that was running and with what is
 still to offer it.
 
-A listed address is the `rfed.link` address of a node of this standard, or
-the `rfed.node` address of an old-version node (§11). The node tells which
-by the identity Reticulum knows for the address. Until it knows one it
-asks the network for the path and opens no link to the address. What it
-stores meanwhile it keeps as still to offer that address, and it drops
-that again if the address proves an old-version node's.
+A listed address is the `rfed.link` address of a node of this standard.
+Until the node knows the identity Reticulum has for the address, it asks
+the network for the path and opens no link to the address. What it stores
+meanwhile it keeps as still to offer that address.
 
 For each peer a node keeps the ids of the items it has still to offer that
 peer, as LXMF keeps a peer's unhandled messages:
@@ -1137,9 +1123,7 @@ So a new peer is offered what the node stores from then on, and nothing
 from before. And what a peer has turned down, or has been handed, it is
 not offered again (§9.2). A node therefore gets a channel's posts, and a
 Distro's messages, from the time one of its own devices subscribes or
-registers: what it turned down before does not come again. Today's node
-fetches what its peers hold, up to 30 days back, when the first of its
-devices subscribes.
+registers: what it turned down before does not come again.
 
 These rules cross an item off for a peer only once that peer has offered
 or handed it while the node holds it. So an item is now and then offered
@@ -1286,9 +1270,9 @@ A node hands over up to its limits (§10): 100 MB in one hand-over, and
 1000 MB an hour to all nodes together. The limits count each item as the
 data lays it out, a megabyte being 1,000,000 bytes as LXMF counts its
 own, and they count it when the data is made, whether or not it arrives.
-The hour is one for every node, the callers at `rfed.node` among them
-(§11). The first begins when the node starts, and each next one with the
-first hand-over 3600 seconds or more after the last began. An offer holds
+The hour is one for every node. The first begins when the node starts,
+and each next one with the first hand-over 3600 seconds or more after the
+last began. An offer holds
 no more than the limits would let the node hand over if the peer wanted
 all of it: an item that does not fit is passed over for this offer, and
 the ones after it are still looked at. An item larger than one hand-over
@@ -1388,12 +1372,10 @@ A node remembers the id of every item it has stored for 180 days after
 the item arrived, six times the 30 days, as LXMF remembers the messages it
 has had. An item whose id it remembers is not taken in again, whichever
 way it comes: it is answered `[true]` to a device that hands it in, and
-wanted from no node (§9.2, §11). Without that memory an item a node has
+wanted from no node (§9.2). Without that memory an item a node has
 dropped, at its 30 days or for the storage limit, would come back from a
-node that still holds it: from a peer that has not offered it yet, or
-from an old-version node, which lists everything it holds at every round
-(§11). It would then be handed to the devices a second time. An id an
-old-version node gave (§11) is remembered with its item's.
+peer that still holds it and has not offered it yet, and would be handed
+to the devices a second time.
 
 ### Limits
 
@@ -1466,8 +1448,6 @@ daemon's 500 MB.
   push token.
 - A bridge knows a wake address, its push token, and when a wake came. It
   does not know the device's address, the node, the channel or the message.
-  One thing can tell it the device's address: the same push token still
-  filed in its old form, which files a token under that address (§11).
 - The network sees a node's announces, a Distro's announce coming from
   where its node is, and the wake address of a device that hosts it
   (§6.5), which nothing in its announce ties to the device or its Distro.
@@ -1478,13 +1458,11 @@ daemon's 500 MB.
   also to a peer that takes none of them. What a node asks for shows which
   of them its own devices have. A peer is not a trusted party: unless a
   node takes only its listed peers, any node whose announce it has heard
-  is one, as with LXMF. For as long as `rfed.node` is kept, a node also
-  answers any caller there, with the list of everything it stores and
-  with any item asked for (§11).
+  is one, as with LXMF.
 - A Distro Sync message carries its mark in the open, so that every node
   can leave the user's devices asleep for it (§5.5). A peer that is handed a
   Distro's messages can therefore tell which of them the user's own
-  devices sent. Today only the node a device hands one to can tell.
+  devices sent.
 - Anyone who learns an announced wake address can send it a packet. A
   device therefore acts only on a wake that names its home or backup node,
   and all it then does is link and say hello. The device proves that
@@ -1495,11 +1473,30 @@ daemon's 500 MB.
 
 ## 11. Transition
 
-Old-version nodes will exist for a while, and they find and sync with a
-peer only at `rfed.node`. They sync as they do today: every 10 seconds a
-node asks each peer for the list of everything that peer holds, and
-fetches what it wants of it. Until the last of them is gone a new-version
-node also does the following, and nothing else of the old protocol:
+Today's nodes and apps, the old version, will run for a while beside
+those of this standard. James decided on 2026-11-19 that an old-version
+node runs beside a new-version node until the three outside nodes that
+sync with production today have changed over
+(`../RFED-SIMPLIFICATION-2026-11-19.md`). Everything this standard asks
+for that time is in this section, and nothing in sections 1 to 10 depends
+on it. When the last old-version node is gone, this section goes, and
+with it `rfed.node`, the LXMF setting of §11.3 and the bridges' old
+addresses.
+
+### 11.1 Which node a device uses
+
+A device of this standard uses only nodes that announce version 3 (§2),
+and an old app uses only old-version nodes. A node's version stays third
+in its announce, where old-version nodes have theirs (1 or 2), so that one
+look tells the two apart. Every old address, request, payload form and
+packet lives only on old-version nodes, but for what this section names.
+
+### 11.2 Posts and Distro messages between the two kinds of node
+
+Old-version nodes find and sync with a peer only at `rfed.node`. Every 10
+seconds such a node asks each peer for the list of everything that peer
+holds, and fetches what it wants of it. A node of this standard does the
+following with them, and nothing else of the old protocol:
 
 1. It holds `rfed.node` under its identity and announces it as an
    old-version node does, with each of its own announces and with the
@@ -1508,7 +1505,9 @@ node also does the following, and nothing else of the old protocol:
    The two LXMF values are never `nil` at a node of this standard, which
    always runs LXMF's propagation node.
 2. It answers there `/rfed/offer` and `/rfed/get` as an old-version node
-   does: to any caller, with no identity asked.
+   does: to any caller, with no identity asked. So for as long as it
+   holds `rfed.node`, anyone can have from it the list of everything it
+   stores, and any item it stores.
 
    `/rfed/offer`. What comes with it is not read, as no old-version node
    reads it. Answer: one pair `[hash, id]` for every item the node
@@ -1567,15 +1566,20 @@ node also does the following, and nothing else of the old protocol:
 On `rfed.node`, in both directions, every byte string of `/rfed/offer` and
 `/rfed/get` (each `hash`, each `id`, and the whole answer of `/rfed/get`)
 is written as a msgpack array of integers 0 to 255, one for each byte, and
-not as `bin`. Old-version nodes write them so and read nothing else.
+not as `bin` as §1 has it. Old-version nodes write them so and read
+nothing else.
 
 An old-version node gives a post a random id, and a Distro message the id
 of §5.3. A new-version node stores every item under the id this standard
 gives it (§4.2, §5.3). For every item an old-version node hands it, also
 one it already has or remembers, it keeps the id that node gave beside
-the item's own: it does not ask for that id again, and on `rfed.node` it
-names the item by the first such id it was given. Every other item it
-names there by its own id; an old-version node takes any id.
+the item's own, and remembers it as long as the item's (§10): it does not
+ask for that id again, and on `rfed.node` it names the item by the first
+such id it was given. Every other item it names there by its own id; an
+old-version node takes any id. An old-version node lists everything it
+holds at every round, so without that memory an item the node has
+dropped would come back from it and be handed to the devices a second
+time.
 
 The id an old-version node gave stays at the node that took the item from
 it. The next node of this standard knows the item only by this standard's
@@ -1584,7 +1588,10 @@ standard lie between two old-version nodes, the second old-version node
 can come to hold a post twice and hand it to its devices twice. That is
 left as it is for the time the two kinds run side by side.
 
-An operator lists an old-version node by its `rfed.node` address. Such a
+An operator lists an old-version node by its `rfed.node` address. The
+node tells such an address from that of a node of this standard by the
+identity Reticulum knows for it (§9.1), and drops what it kept as still
+to offer an address that turns out to be an old-version node's. Such a
 node hosts an `rfed.link` address too and answers there in the old forms:
 listed by that address, every round with it fails. A node of this
 standard is listed by its link address. Listed by its `rfed.node` address
@@ -1596,9 +1603,11 @@ An item taken from an old-version node has no stamp. To new-version nodes
 it is worth 0 (§9.2), so it passes on only to a node that asks no cost.
 For a post that is every node whose operator has set none (§10). For a
 Distro message it is no node of this standard: its LXMF asks 16, less 8
-(below). So until the old-version nodes are gone, a new-version node gets
+(§11.3). So until the old-version nodes are gone, a new-version node gets
 their Distro messages, and their posts where it asks a cost, by listing
 them itself.
+
+### 11.3 Chat messages between the two kinds of node
 
 A chat message, an LXMF message for a Device Address, goes between the
 two kinds of node by LXMF's own sync, as between any two LXMF propagation
@@ -1615,34 +1624,29 @@ store for a device of this standard stays there and never reaches the
 device, though the app shows it sent (Appendix B, item 19). The other
 way, a device stamps for its own node, and its messages reach old apps.
 
-Every other old address, request, payload form and packet lives only on
-old-version nodes. A device of this standard uses only version-3 nodes; an
-old app uses only old-version nodes. A bridge that still serves old-version
-nodes keeps its old addresses for them beside `rfed.push`.
+### 11.4 Push bridges, and an app that changes to this standard
 
-A bridge's old forms file a push token under the Device Address, and such
-a token never ends by age. As a rule an app has the same token from Apple
-or Google before and after its update. So an app that changes to this
-standard removes its token at the bridge in the old form, and only then
-registers it in the new one (§6.4). While both are filed, the bridge's
-file ties the device's wake address to its Device Address, which this
-standard keeps from the bridge (§10).
+A bridge that still serves old-version nodes keeps its old addresses for
+them beside `rfed.push`. Its old forms file a push token under the Device
+Address, and such a token never ends by age. Of the old addresses, the
+old removal address, `apns.unregister` or `fcm.unregister`, proves every
+packet that reaches it, as `rfed.push` does (§6.4); the others prove
+nothing, as today.
 
-The removal goes in the old form, as one packet to the bridge's old
-removal address, `apns.unregister` or `fcm.unregister`, and the app asks
-for Reticulum's proof of it. A bridge that takes the new form sets that
-address to prove all, as it does `rfed.push` (§6.4). The proof says that
-the removal reached the bridge, and no more: a removal for a Device
-Address that holds no token there is proved like any other. The app
-registers in the new form once the removal is proved. A removal that is
-not proved is written in the app's log and sent again with the next
-event, as any request is (§1), and the new form waits for its proof
-(Appendix B, item 20). At its first start after the update, the app also
-asks its old-version node once, in the old form, to forget the device
-(item 21).
+As a rule an app has the same token from Apple or Google before and after
+its update. While the token is filed in both forms, the bridge's file
+ties the device's wake address to its Device Address, which this standard
+keeps from the bridge (§10). So an app that changes to this standard
+first removes its token in the old form, as one packet to the old removal
+address, and asks for Reticulum's proof of it. The proof says that the
+removal reached the bridge, and no more: a removal for a Device Address
+that holds no token there is proved like any other. The app registers the
+token in the new form (§6.4) once the removal is proved. A removal that is
+not proved is written in the app's log and sent again with the next event
+(§1), and the new form waits for its proof (Appendix B, item 20).
 
-When the last old-version node is gone, this section and `rfed.node` go
-with it, and LXMF's flexibility is left as it comes again.
+At its first start after the update, the app also asks its old-version
+node once, in the old form, to forget the device (Appendix B, item 21).
 
 ## Appendix A. What changed from today
 
@@ -1983,9 +1987,22 @@ after the run across two computers.
     2026-11-24: "Tell it once", the suggestion that the app ask it on its
     first start after the update, keeping today's request for just that.
     §11.
+22. **The transition in a section of its own.** Told of items 20 and 21,
+    James wrote on 2026-11-24: "Make sure any transitional notes in the
+    standard are in a separate section. It should be a pretty light
+    weight transition as not much has adopted RFed yet." §11.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
+
+- *"Make sure any transitional notes in the standard are in a separate
+  section"* (item 22) is read for sections 1 to 10: what holds only while
+  old-version nodes exist is in §11, and sections 1 to 10 neither name the
+  old version nor depend on it. The appendices keep their record of it.
+  *"It should be a pretty light weight transition"* is read as no more
+  than §11 holds. Most of §11 is the sync with old-version nodes (§11.2),
+  which keeps posts and Distro messages crossing between people who have
+  updated and people who have not; whether to keep it is put to him.
 
 - *"Bridge confirms it"* (item 20) is read for the old removal address
   alone: a bridge proves every packet that reaches it, as at `rfed.push`,
