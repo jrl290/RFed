@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, and prove each wake, on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app is built yet. All that is built has run on one computer and across two computers in one house.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, and prove each wake, on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -1585,6 +1585,18 @@ LXMF asks 16 there, less 3. So until the old-version nodes are gone, a
 new-version node gets their Distro messages, and their posts where it
 asks a cost, by listing them itself.
 
+A chat message, an LXMF message for a Device Address, goes between the
+two kinds of node by LXMF's own sync, as between any two LXMF propagation
+nodes: each node takes the other for a peer from its announce (§8). A
+node hands a peer only a message whose stamp is worth what that peer
+asks, less its flexibility. Today's node asks 8 of a propagation stamp,
+and today's apps stamp for that; a node whose LXMF settings are left as
+they come asks 16, less 3. So a message that an old app leaves in its
+node's store for a device of this standard stays there and never reaches
+the device, though the app shows it sent. The other way, a device stamps
+for its own node, and its messages reach old apps (Appendix B, the last
+block).
+
 Every other old address, request, payload form and packet lives only on
 old-version nodes. A device of this standard uses only version-3 nodes; an
 old app uses only old-version nodes. A bridge that still serves old-version
@@ -2629,3 +2641,30 @@ From the build:
   first wake after the node's restart, with one bridge on one computer.
 - LXMF's schedule stood in §6.3 for a few hours of 2026-11-23, in the
   two commits before the text of item 18, and was built nowhere.
+
+The side-by-side device test ran on 2026-11-23 and 24, as James asked
+("Side by side now", with the iPad left out). Today's node, built from
+the set production runs, had a node of this standard beside it; two of
+today's apps, unchanged, ran in an iOS simulator and an Android
+emulator, and then the phone took the emulator's place; a scripted
+device of this standard used the new node. Everything ran on one
+computer, on its own loopback address, with a stock Reticulum with
+transport on between the apps and today's node (`RFed-python/`,
+`75b0b7e`, its report's section 11). Nothing reached production. From
+it:
+
+- Today's apps kept working when the new node joined: posts and chat
+  messages between two apps arrived, each once, before it and after.
+- Posts crossed both ways, and so did Distro messages, each once. A post
+  from the device reached the apps by today's node's own sync, with no
+  stamp, as §11 says.
+- A chat message from the device reached the apps, by LXMF's sync from
+  the new node to today's node.
+- A chat message from an app for the device did not arrive, four times
+  of four. The app found no way straight to the device, and left the
+  message in today's node's store with a stamp worth 8 to 11. Today's
+  node dropped it from its sync to the new node, whose LXMF asks 13 (16
+  less 3), and kept it (§11).
+- Not shown: production's shape, where today's node runs transport and
+  sits behind the house's gateway; a push; a slow link; more than one
+  channel, one device and one computer.
