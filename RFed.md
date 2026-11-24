@@ -13,10 +13,11 @@ below means that node (RFed-rust main, e20c938).
 
 James decided the first draft's ten open points on 2026-11-19, four more
 that came up afterwards, three on 2026-11-20 while the node was being
-built, and one on 2026-11-23, after the run across two computers.
-Appendix B records his answers, the readings taken of the shorter ones,
-and what building the node and the bridges, and running them across two
-computers, has changed.
+built, one on 2026-11-23, after the run across two computers, and three on
+2026-11-24: one after the side-by-side device test, and two as the apps
+began to move to this standard. Appendix B records his answers, the
+readings taken of the shorter ones, and what building the node and the
+bridges, and running them across two computers, has changed.
 
 | | Today | This standard |
 |---|---|---|
@@ -203,6 +204,14 @@ wants. It pulls each entry of list 4 that it still wants, and fetches from
 LXMF when 5 is not zero. Nothing else is said at a start, except a Distro's
 announce when one is due (§5.2).
 
+A device tells the entries of list 4 apart by lists 1 and 2 of the same
+answer, or by its own record. It pulls a channel's with `/channel/pull`,
+and the Distros' all at once with one `/distro/pull` (§4.4, §5.4). An
+entry that is in neither list is left from a subscription or a
+registration that has ended, and what is queued under it stays until it
+expires (§3.5, §10). A device with no record of it, after a reinstall or
+with an identity brought from another device, leaves it to expire.
+
 ### 3.3 Requests
 
 A request is a Reticulum link request: a path, and one msgpack value as
@@ -256,9 +265,13 @@ filter. A device whose registration is silent is sent nothing (§7.2).
 The device's `[true]` is the proof of delivery. Anything else (`[false,
 ...]`, no answer within Reticulum's own request timeout, the link closing
 first) means the item was not delivered, and the node goes on as if the
-device held no link (§4.3, §5.3, §8). A push is never sent a second time
-on the link. Two pushes may reach a device in either order, since
-Reticulum hands each request over by itself (§3.1).
+device held no link (§4.3, §5.3, §8). A device refuses with the node's own
+reasons (§3.3): `[false, "failed"]` when it cannot keep the item, and
+`[false, "invalid"]` when the data is not what this standard describes.
+The node writes the answer in its log and treats every refusal alike. A
+push is never sent a second time on the link. Two pushes may reach a
+device in either order, since Reticulum hands each request over by itself
+(§3.1).
 
 An item can reach a device twice: pushed and then pulled, or from its home
 node and from its backup node. A device knows an item by its hash, the one
@@ -817,7 +830,8 @@ Reticulum proves every packet that reaches the address and opens there,
 whatever it holds and whatever the bridge does with it. The proof tells a
 node that its packet reached the bridge (§6.3). It does not say that a
 push was sent: a wake for an address the bridge does not know is proved
-like any other. A bridge's old addresses prove nothing, as today (§11).
+like any other. Of a bridge's old addresses, its old removal address
+proves all in the same way (§11), and the others prove nothing, as today.
 
 For each wake packet (§6.3) whose wake address it holds a token for, the
 bridge sends one push. The push carries `id` as 32 hex characters in
@@ -1614,6 +1628,19 @@ registers it in the new one (§6.4). While both are filed, the bridge's
 file ties the device's wake address to its Device Address, which this
 standard keeps from the bridge (§10).
 
+The removal goes in the old form, as one packet to the bridge's old
+removal address, `apns.unregister` or `fcm.unregister`, and the app asks
+for Reticulum's proof of it. A bridge that takes the new form sets that
+address to prove all, as it does `rfed.push` (§6.4). The proof says that
+the removal reached the bridge, and no more: a removal for a Device
+Address that holds no token there is proved like any other. The app
+registers in the new form once the removal is proved. A removal that is
+not proved is written in the app's log and sent again with the next
+event, as any request is (§1), and the new form waits for its proof
+(Appendix B, item 20). At its first start after the update, the app also
+asks its old-version node once, in the old form, to forget the device
+(item 21).
+
 When the last old-version node is gone, this section and `rfed.node` go
 with it, and LXMF's flexibility is left as it comes again.
 
@@ -1630,8 +1657,8 @@ with it, and LXMF's flexibility is left as it comes again.
 | Device: `rfed.delivery` (its inbox) | gone | Decided 11-19: everything is fetched over the link |
 | Device: `rfed.notify` under its own identity, hosted when a Bluetooth radio is set up | changed | Under its alias (§6.2). Hosted with a radio set up, as today, and also on a low data rate connection (§6.5) |
 | Device: `rfed.distro.direct` and `rfed.distro.direct.<random>` | not in this standard | Offline use of a Distro is between clients; no node holds them |
-| Apple bridge: `apns.relay`, `apns.register`, `apns.unregister`, `rfed.apns` | changed | One address, `rfed.push`: wakes as packets, the token on a link |
-| Google bridge: `rfed.notify`, `fcm.register`, `fcm.unregister` | changed | The same one address, `rfed.push` |
+| Apple bridge: `apns.relay`, `apns.register`, `apns.unregister`, `rfed.apns` | changed | One address, `rfed.push`: wakes as packets, the token on a link. While old-version nodes exist the old ones stay, and `apns.unregister` proves every packet it takes; today it proves none (§11) |
+| Google bridge: `rfed.notify`, `fcm.register`, `fcm.unregister` | changed | The same one address, `rfed.push`. The old ones stay as Apple's do, and `fcm.unregister` proves every packet it takes (§11) |
 
 **Requests on the link**
 
@@ -1938,9 +1965,36 @@ after the run across two computers.
     take a stamp worth 8 or more while old nodes are around, its guard
     against floods then no stronger than today's node's, James answered:
     "Yes, set it". §8, §11.
+20. **Knowing that the old push token was removed.** An app that changes
+    to this standard removes its old token at the bridge, in the old form,
+    before it registers the token in the new one (§11), and the bridge's
+    old removal address answered nothing and proved nothing. As the apps
+    began to move, James was told that the app cannot know whether the
+    removal arrived, and that if it is lost the old node's wakes can still
+    reach the phone. Asked "What should happen?", with the suggestion that
+    the bridges' new branch prove the removal, "since your rule has every
+    send acknowledged; a missing proof is logged and acted on", he
+    answered on 2026-11-24: "Bridge confirms it". §6.4, §11.
+21. **The old node's rows for a device that moves.** Told that the old
+    node keeps a device's subscriptions, Distro registration and wake
+    registrations with no end, and after an update keeps queuing items for
+    the device and sends wakes that go nowhere, James was asked "Should
+    the moved app tell its old node once to forget it?". He answered on
+    2026-11-24: "Tell it once", the suggestion that the app ask it on its
+    first start after the update, keeping today's request for just that.
+    §11.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
+
+- *"Bridge confirms it"* (item 20) is read for the old removal address
+  alone: a bridge proves every packet that reaches it, as at `rfed.push`,
+  and its other old addresses prove nothing, as today. "Acted on" is read
+  by §1: a removal that is not proved is logged and sent again with the
+  next event, never on a timer, and not three times, since the three tries
+  of item 18 are a wake's alone. The app keeps the order of §11 and
+  registers in the new form only once a removal is proved, so that the
+  bridge never files the token under both addresses at once.
 
 - *"Yes, set it"* (item 19) is read as the suggestion put to him: a node
   leaves LXMF's cost as it comes and sets LXMF's flexibility to 8. LXMF
@@ -2697,3 +2751,16 @@ it:
 - Not shown: production's shape, where today's node runs transport and
   sits behind the house's gateway; a push; a slow link; more than one
   channel, one device and one computer.
+
+The apps began to move to this standard on 2026-11-24, as James asked
+("Start moving the apps to the new protocol"). Building their first stage
+found three things this standard had not said, and it now says them:
+
+- the reason a device gives when it refuses a push: the node's own,
+  `failed` or `invalid` (§3.4);
+- how a device tells a channel's entry in the hello's list 4 from a
+  Distro's: by lists 1 and 2 of the same answer, or by its own record. An
+  entry in neither is left from a subscription or registration that has
+  ended, and a device with no record of it leaves it to expire (§3.2);
+- how an app knows that its old token was removed at the bridge: the
+  bridge proves the removal (item 20, §11).
