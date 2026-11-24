@@ -325,3 +325,40 @@ the wait before try 2 is over, and reach the bridge with the wake's second
 try, 18 seconds after the failure.
 `REPORT.md`, section 9, tells what ran where, what each step took, and what
 is not proven; section 10 tells the proof and the three tries.
+
+### Today's apps beside the two kinds of node (`tests/side_by_side.py`)
+
+A device test on one computer, on 127.0.0.1 only: today's apps join a stock
+Reticulum hub with transport on (`tests/hub.py`), the hub joins today's node
+(the Rust `rfed`), and the new node joins today's node beside it, with a
+scripted device of the new protocol on the new node. `REPORT.md`, section
+11, tells what it showed. It needs, on the test computer:
+
+- today's node as built (`RFED_OLD_NODE`, or `--old-node`, names the
+  program; production's set is the one to use);
+- the iOS app built for the simulator in `$W/dd-ios`, and `seed-interfaces`
+  in `$W/ios` (compiled as `tests/apps/SeedInterfaces.swift` says);
+- the Android app's debug build in `$W/apps/Retichat-android`.
+
+`W` is the working folder, `~/Offline/side-by-side-ws` by default. Then, in
+this order (the apps are never started before they are pointed):
+
+```
+tests/apps/ios.sh make; tests/apps/android.sh make    # devices made for the test; the emulator's radios off
+../.venv/bin/python -u tests/side_by_side.py serve --old-node <rfed> > $W/logs/rig.log &
+tests/apps/ios.sh point <today's node's identity> 47305      # from the rig's first lines
+tests/apps/android.sh point <today's node's identity> 47305
+tests/apps/ios.sh start; tests/apps/ios.sh drive build; tests/apps/android.sh start
+tests/side_by_side.py say join | device | subscribe name=… | post … | send … | distro | wait … | lines …
+tests/side_by_side.py say stop; tests/apps/ios.sh remove; tests/apps/android.sh remove
+```
+
+`ios.sh drive '<json>'` presses and types in the iOS app
+(`tests/apps/simdriver`); `android.sh do distro --es op …` uses the Android
+app's own debug receiver (`channel_join`, `channel_post`, `send`, `import`).
+A phone in use takes the emulator's place with `tests/apps/phone.sh`:
+`before` backs up its app and data, `point` switches its radios off and
+points it, `DEVICE=<serial> LOG=<file> android.sh start` runs it over the
+USB cable, and `back` puts the package, the data and the radios back as
+they were and compares every file. Read the store versions of the two
+builds first, as `phone.sh` says.

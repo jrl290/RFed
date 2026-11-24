@@ -5941,3 +5941,270 @@ node does; the others are places where 6.3 is silent or less exact.
   path request is over, 15 seconds late, and is not lost. Not forced.
 - **That the handler is taken away when no wake waits** is read from the
   code. No check sees Reticulum's list of handlers inside the node.
+
+## 11. Today's apps with the two kinds of node side by side
+
+Written on 2026-11-24. James asked on 2026-11-23 for device tests on the
+M5, and picked "Side by side now": today's apps on a test node of today's
+kind, with the new node beside it, and a scripted device of the new
+protocol on the new node. He left the iPad out, and did not ask for the
+apps to change. Nothing of an app was changed, nothing in `RFed-spec-next`
+or in the old node's source, and nothing was pushed, merged or deployed.
+Everything ran on the M5, on 127.0.0.1. The iPad was not touched.
+
+**In short.** Today's apps keep working when a new node joins: posts and
+chat messages between two apps arrived once each, before and after. Across
+the two nodes, posts arrived both ways, and so did Distro messages, both
+ways. A chat message from a device on the new node arrived at an app. **A
+chat message from an app for a device on the new node did not arrive**, with
+the simulator, the emulator and the phone alike: today's node keeps it and
+does not hand it to the new node, since its stamp is worth less than the 13
+the new node's LXMF asks (point 245).
+
+### The rig
+
+```
+today's apps ── the hub ── today's node ──┬── the new node ── the rig's Reticulum ── the scripted device
+ (127.0.0.1:47305)  (stock RNS,    (transport off) └─ (it joins today's node's listener, 127.0.0.1:47303)
+                    transport on)
+```
+
+238. **Today's node is production's set, built on the M5 for this test**
+     (`rfed=2aded87 reticulum=b5b5755 lxmf=4e1b396 app_links=81ae4a2`, the
+     set STATUS.md gives as deployed on 2026-11-14), at
+     `~/Offline/side-by-side-ws/node/RFed-rust/target/release/rfed`. **The
+     build the checks of sections 8 to 10 used is not that one:** it is
+     `rfed=47caf4d reticulum=c8e938b lxmf=7a23d6e app_links=9fddda2`, of
+     2026-10-18. With production's set the checks of section 11 against a
+     real old node pass 25 of 25 (run `rfed-20261123-230715` on the M5,
+     with `RFED_OLD_NODE` naming the build). Its settings are the rig's
+     Reticulum part with production's node sections (channel stamp cost 8,
+     flexibility 3; peering cost 18; LXMF propagation on, with autopeer),
+     but with transport off, no interface discovery, and an announce every
+     2 minutes instead of 360, so that the new node hears it during a test.
+239. **Why a hub.** Today's app sends a chat message straight to the other
+     app first, through a path that only a transport node answers for, and
+     production's apps reach each other through transport nodes. So the
+     apps join a stock Reticulum with transport on (`tests/hub.py`), and
+     the hub joins today's node, as in the 11-18 device test. Nothing
+     between the two nodes, or between the new node and the scripted
+     device, passed through the hub. Through it went the apps' links to
+     today's node and their chat messages to each other: in the first run
+     its side to the apps took 77,402 bytes and gave 74,138, its side to
+     today's node took 52,577 and gave 47,575; in the second 47,025 and
+     52,281, 31,423 and 43,587. It knew 19 to 20 paths, all one hop.
+240. **Each Reticulum of the test** has its own folder, `share_instance =
+     No`, its own ports (47300 to 47310), and no AutoInterface. The rig
+     checks at its start and at its end that no program of it holds a
+     socket but on 127.0.0.1: it passed in both runs. Each run ended with
+     every program stopped with exit code 0 and nothing listening.
+
+### What the apps were built from, and how each was given the test network alone
+
+241. **iOS 1.36 (37) from `e7145aa`**, built for the simulator in the
+     Release configuration (Info.plist 1.36 / 37), and **Android 0.1.18
+     (20) from `3596f08`**, as a debug build, which has the app's own debug
+     receivers. Their Rust libraries: Reticulum-rust `d38cbbf`, LXMF-rust
+     `4e1b396`, app-links `8dc3578`. No patch of any kind. Neither build
+     has a push bridge's settings file, so neither registered for a push.
+     Each run used a simulator (iPhone 17, iOS 26.5) and an emulator
+     (Pixel 5 profile, Android 16) made for it, deleted afterwards.
+242. **Before an app's first start, its settings and its one row were
+     written.** An app of today that starts with no enabled row and
+     Default TCP on joins public hubs, and its node is production's unless
+     one is set. iOS (`tests/apps/ios.sh point`): with the simulator shut
+     down, one row in the app's store (`SeedInterfaces.swift`, 127.0.0.1:
+     47305) and its preferences (Default TCP, AutoInterface and RTNode
+     Bluetooth off, the privacy filter off, the test node); the same on its
+     command line at each start. Android (`android.sh point`): the
+     emulator's radios off (airplane mode, wifi and mobile data off: no
+     network at all), the same settings written into the app's file before
+     it had ever run, read back and compared, and then the row added by the
+     app's own `staging` operation. Shown before the first start: those
+     settings, the one row, no Reticulum config, no process. Shown after:
+     the Reticulum config each app wrote has that one interface and no
+     other (iOS writes it for its notification extension too), the iOS
+     app's only socket goes to 127.0.0.1:47305, the Android app's only way
+     out is `adb reverse` of that one port, and each says it skips push
+     registration since it has no bridge settings.
+243. **The first Android attempt was not as above.** The first write of the
+     settings file failed without a word, and the app's `staging` operation
+     then ran as its first process without it. It set the node and switched
+     Default TCP off itself; the emulator had no network, and the app's
+     Reticulum never started (no config was written). The app was taken off
+     and pointed again from a clean install, as point 242 says. Nothing
+     could have reached a network. The iOS simulator got an Apple push
+     token from Apple's sandbox at its first start; the app, with no bridge
+     settings, did not register it anywhere.
+
+### The crossings
+
+Times are the M5's clock. The emulator's clock was 0.21 s behind it in the
+first run and 0.49 s ahead in the second, the phone's 1.5 s ahead; app lines
+are given here in the M5's time. "Shown once" is the iOS screen's count of
+the text and, on Android, the one row of it in the app's store.
+
+244. **Steps 1 and 2: between two apps, before and after the new node
+     joined** (first run, simulator and emulator). A post each way and a
+     chat message each way, twice in a row: all sixteen arrived, each shown
+     once. Posts went app, today's node (`[CHANNEL-RX] … fanning out to 2
+     subscriber(s)`), other app, which had each within 0.1 s of the node's
+     line. Chat messages went straight between the apps through the hub,
+     within 1 s (a new link) or at once (a link held); the node was not
+     asked. The new node joined at 00:05:30; today's node took it
+     for a peer from its announce at once, and the eight steps after it
+     went as the eight before. Nothing at the apps was changed.
+245. **Step 3b, app to scripted device: did not arrive.** Seen four times:
+     once from each app in the first run, twice from the phone in the
+     second. The app tries the device straight for 5 s; no path answers,
+     since the device has no address of its own on the network, and the app
+     says so (the Android app also writes its own "DESIGN_PRINCIPLES §1
+     VIOLATION … stuck for 5.01s" line). It then hands the message to
+     today's node's LXMF propagation on rfed.link, and the node holds it
+     (`processed 1 msgs: 1 stored`); the app shows it sent. 1 to 16 s
+     later today's node opens its LXMF sync to the new node and writes
+     `dropped 1 unhandled message(s) for peer … since their stamp value is
+     lower than the peer's requirement of 13`. The stamps the apps made
+     were worth 11, 9, 8 and 11: today's node asks 8 less 3, and the
+     new node's LXMF, left as it comes, 16 less 3. The messages stay in
+     today's node's store. Nothing was changed to make it pass. This is
+     stock LXMF at both nodes (section 8 of the standard): with LXMF's
+     settings as they come, a new-version node takes no message from
+     today's apps by way of an old node.
+246. **Step 3b, scripted device to app: arrived**, six times, each shown
+     once. The device uploads at the new node with a stamp worth 13 or
+     more; the new node offers it to today's node by LXMF sync, which
+     pushes it on the app's rfed.link (`/lxmf/delivery`, `rfed.link pushed
+     recipient …`). The first one waited 48 s: 24 s of it for the new
+     node's peering key for today's node (cost 18), made once. After that,
+     4 to 26 s, the time the new node's LXMF took to come to its next
+     sync. Android: `xcs2a1` 00:18:15.9 to 00:19:03.7, `xcs2a2` 00:19:23.3
+     to 00:19:27.7. iOS: `xcs2i1` 00:19:29.7 to 00:19:51.8, `xcs2i2`
+     00:19:52.5 to 00:20:15.8. The phone: 00:58:36.9 to 00:59:01.4 (with a
+     new peering key, the second run's first), and 00:59:04.5 to 00:59:25.3.
+247. **Step 3a, posts, app to scripted device: arrived**, six times, each
+     once, read as the app made it, its signature good. The eight posts of
+     steps 1 and 2 came too, at 00:07:30, in the first round after the
+     device subscribed. A post goes to today's node, which fans it out to
+     the apps, and the new node takes it in its next round (`… 1 wanted, 1
+     handed over, 1 taken in`), and pushes it: Android `xpa2s1` 00:07:48.5
+     to 00:07:50.7, `xpa2s2` 00:07:50.8 to 00:08:00.7; iOS `xpi2s1`
+     00:13:16.8 to 00:13:21.2, `xpi2s2` 00:13:27.1 to 00:13:31.2; the phone
+     00:56:25.5 to 00:56:30.8 and 00:56:31.0 to 00:56:40.9. Up to 10 s: the
+     new node's rounds come every 10 s.
+248. **Step 3a, posts, scripted device to app: arrived**, four times, each
+     shown once: at both apps in the first run, at the phone in the second. The device publishes at the new node as the
+     new protocol has it, with no stamp; today's node fetches it in its own
+     node peer sync (`[sync] requesting 1 blob(s) …`, `ingested 1`) and fans
+     it out, though it asks a stamp of 8 of a post an app gives it. First
+     run: `xps2a1` 00:13:51.96 to Android 00:14:01.9, iOS 00:14:01.9;
+     `xps2a2` 00:14:18.9 to 00:14:22.2 at both. The phone: 00:56:41.0 to
+     00:56:43.6, 00:56:45.2 to 00:56:54.2. Today's node asks every 3 to 10 s.
+249. **Step 3c, a Distro: tried, and arrived both ways**, 12 times, each
+     shown once. It took two steps and no change to an app: the scripted
+     device made a Distro and registered at the new node (`distro` in the
+     rig: `/distro/register` and `/distro/announce`, answered `[true]`), and
+     the Android app was given the same Distro by its own debug `import`
+     operation. It registered at today's node at once (`[distro] registered
+     device …`, `stored pre-signed announce … (ratchet=false)`). The
+     Distro's announce holds no ratchet, since an app given it would not
+     hold the scripted device's ratchet.
+     - **To the Distro from the scripted device**, at the new node: the
+       device, a holder there, has it at once; today's node fetches it in
+       its node peer sync and fans it out to its holder (`[distro] fanning
+       out LXMF blob (208 bytes)`): the emulator 00:47:13.0 to 00:47:15.9
+       and 00:47:17.4 to 00:47:26.6, the phone 01:00:41.5 to 01:00:47.0 and
+       01:00:47.9 to 01:00:57.6. The app files it as a chat from its sender
+       (`onDistroMessageReceived … via=distro`).
+     - **To the Distro from the iOS app**, which sends to a Distro Address
+       by propagation at once (`dest is a distro address — sending
+       PROPAGATED`): today's node takes it (`[distro] intercepted
+       propagated message`), pushes it to its holder, and the new node
+       takes it in its next round and pushes it to the scripted device:
+       00:48:08.9 to 00:48:10.2, 00:48:17.2 to 00:48:20.2, and with the
+       phone 01:01:04.3 to 01:01:11.2, 01:01:17.1 to 01:01:21.2.
+     - **The app's own copy for its Distro**: an app that holds the Distro
+       and sends a chat message makes a copy for its other devices
+       (`Sent-copy … propagated to the distro`). The scripted device got
+       all four, from the Distro Address with fields 252 (to whom) and 253
+       (which device), signed: 00:48:42.9 to 00:48:50.3, 00:48:50.4 to
+       00:49:00.3, and from the phone 01:01:37.4 to 01:01:41.3, 01:01:41.5
+       to 01:01:51.3. The chat messages themselves reached the iOS app
+       straight, from the Distro Address.
+250. **The phone, in the emulator's place, for step 3** (second run): posts
+     both ways arrived (points 247, 248), the device's chat messages
+     arrived (point 246), Distro messages both ways arrived (point 249),
+     and the phone's chat messages for the device did not (point 245),
+     twice each.
+
+### The phone, before and after
+
+251. **Before** (written down, and its package file and whole data folder
+     backed up, 108 files with the md5 of each): Pixel 5, Android 14; the
+     app 0.1.17 (19), the build the 11-18 test left on it (`4195938`, its
+     package file the same, md5 `2b4d0469…`), not running; airplane mode
+     on with wifi and Bluetooth on, connected to the house wifi; its RFed
+     node `5143274d…` (not production's), Default TCP off, RTNode Bluetooth
+     on, the filter off; one interface row, "Staging RPi" 192.168.2.107:
+     4242, switched off. Both commits have the store at version 19, so the
+     released build ran over its data without changing a table. The way
+     back was rehearsed on the test emulator first.
+252. **For the test** (`tests/apps/phone.sh point`): wifi and Bluetooth
+     off, and the phone shown to have no network, before anything of the
+     app was changed; 0.1.18 installed over it, its data kept; while it was
+     stopped, its settings changed (the test node, RTNode Bluetooth off,
+     AutoInterface off); the app's `staging` operation added the one row
+     and left the old one off. After its start: one interface in its
+     config, 127.0.0.1:47305, reached by `adb reverse` over the USB cable.
+     At its start it did two things of its own: finding no Bluetooth radio,
+     it unregistered its mesh wake relay at the node, and it uploaded two
+     copies for a Distro that its outbox still owed from earlier. Both went
+     to the test node, the only thing it could reach.
+253. **After** (`phone.sh back`, 01:03): the package that was on it, the
+     data folder as backed up (all 108 files as in the backup, so its
+     outbox owes those two copies again and its relay is as it was), the
+     radios as before, the house wifi again, no port forwarded, the app not
+     running. What differs is the time of the last install (2026-11-24
+     01:03:32). The backup stays in `~/Offline/side-by-side-ws/phone-
+     0A011FDD400277` on the M5: it holds the phone's identity and chats,
+     and can be deleted.
+
+### What is not shown
+
+- **A chat message from today's app reaching a device on the new node**,
+  with any settings (point 245). For the standard to weigh: a new-version
+  node with LXMF's settings as they come takes no such message by way of an
+  old node, so a device of the new protocol gets it only where it is
+  pulled from the old node, which section 11 has it not use.
+- **Production's network shape.** Production's node runs transport itself
+  and sits behind the house gateway, a transport node; here today's node
+  ran transport off behind a stock hub. It announced every 2 minutes, not
+  360.
+- **No push, and no bridge.** The apps stayed in front. A Distro holder that
+  has no link is only queued at today's node (`1 queued, 0 woken`).
+- **Steps 1 and 2 ran in the first run only**; the second run was for the
+  Distro and the phone, with new devices pointed and shown as before.
+- **One channel, one scripted device, one computer, on 127.0.0.1.** No
+  slow link, no load.
+- The apps' privacy filter was off, as a user can set it.
+
+### What touched, or could have touched, production
+
+Nothing. Every app had its node and its one interface set before its first
+start, and was shown to have that alone. The emulators and the phone had no
+network but the one forwarded port; the simulator's app had one socket, to
+127.0.0.1:47305. No program of the test used AutoInterface, and none held a
+socket but on 127.0.0.1. No key, token or database of production was used.
+The first Android attempt (point 243) and the phone's own two acts at its
+start (point 252) are told above: neither could reach anything but the test.
+
+### What is kept
+
+On the M5: the two runs' folders, `tests/runs/side-by-side-20261123-235210`
+and `tests/runs/side-by-side-20261124-004441`, each with the apps' logs in
+`apps-logs/`; `~/Offline/side-by-side-ws`, with the builds a second run
+needs (nine worktrees at the commits above, the iOS build, the store tool,
+the driver's build) and the phone's backup; the ref
+`refs/side-by-side/ios-1.36-37` in the M5's Retichat-ios, which holds
+`e7145aa` there. The test's simulator and emulators were deleted; the
+simulator "Retichat-Staging-M5", booted before, is as it was.

@@ -1404,9 +1404,12 @@ class RealOldNode(Node):
     both on 127.0.0.1: a listener that nodes of this run join, and a client of the rig's own
     Reticulum. It is started only with those settings, and it is stopped with the run, as every
     node is. Nothing here builds the program or changes its checkout.
+
+    The program is the one built beside this repository, or the one RFED_OLD_NODE names: a
+    build of another commit, such as the one production runs.
     """
 
-    PROGRAM = os.path.join(os.path.dirname(harness.REPO), "RFed-rust", "target", "release", "rfed")
+    PROGRAM = os.environ.get("RFED_OLD_NODE") or os.path.join(os.path.dirname(harness.REPO), "RFed-rust", "target", "release", "rfed")
     SETTINGS = """[reticulum]
   share_instance = No
   enable_transport = No
