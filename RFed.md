@@ -13,11 +13,12 @@ below means that node (RFed-rust main, e20c938).
 
 James decided the first draft's ten open points on 2026-11-19, four more
 that came up afterwards, three on 2026-11-20 while the node was being
-built, one on 2026-11-23, after the run across two computers, and four on
-2026-11-24: one after the side-by-side device test, two as the apps began
-to move to this standard, and one on the transition. Appendix B records
-his answers, the readings taken of the shorter ones, and what building the
-node and the bridges, and running them across two computers, has changed.
+built, one on 2026-11-23, after the run across two computers, and five on
+2026-11-24: one after the side-by-side device test, three as the apps
+began to move to this standard, and one on the transition. Appendix B
+records his answers, the readings taken of the shorter ones, and what
+building the node and the bridges, and running them across two computers,
+has changed.
 
 | | Today | This standard |
 |---|---|---|
@@ -1642,8 +1643,9 @@ address, and asks for Reticulum's proof of it. The proof says that the
 removal reached the bridge, and no more: a removal for a Device Address
 that holds no token there is proved like any other. The app registers the
 token in the new form (§6.4) once the removal is proved. A removal that is
-not proved is written in the app's log and sent again with the next event
-(§1), and the new form waits for its proof (Appendix B, item 20).
+not proved is written in the app's log and sent again at the app's next
+start, never on a timer, and the new form waits for its proof (Appendix
+B, items 20 and 23).
 
 At its first start after the update, the app also asks its old-version
 node once, in the old form, to forget the device (Appendix B, item 21).
@@ -1996,9 +1998,22 @@ after the run across two computers.
     and people who have not, and that without it only chats are sure to
     cross, he was asked "Keep the new node syncing with the old node
     during the transition?". He answered the same day: "Keep it". §11.
+23. **An old removal that the bridge does not confirm.** Sending it again
+    is a retry, which DESIGN_PRINCIPLES §3 leaves to James, and the three
+    tries of item 18 are a wake's alone. Asked "Should the app send an
+    unconfirmed old-token removal again at its next start?", he answered
+    on 2026-11-24: "Yes, at next start". So a removal that is not proved
+    is logged and sent again at the app's next start, and never on a
+    timer. It is the one re-send decided for that send. §11.4.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
+
+- *"Yes, at next start"* (item 23) is read for every start while the
+  removal is not yet proved, since the new form waits for its proof: a
+  removal sent again and still not proved is sent again at the start
+  after that. Only the app's start brings it, not a wake or the user's
+  act, which §1 counts as events too.
 
 - *"Make sure any transitional notes in the standard are in a separate
   section"* (item 22) is read for sections 1 to 10: what holds only while
@@ -2011,9 +2026,7 @@ otherwise.
 - *"Bridge confirms it"* (item 20) is read for the old removal address
   alone: a bridge proves every packet that reaches it, as at `rfed.push`,
   and its other old addresses prove no packet sent straight to them, as
-  today. "Acted on" is read by §1: a removal that is not proved is logged
-  and sent again with the next event, never on a timer, and not three
-  times, since the three tries of item 18 are a wake's alone. The app
+  today. What "acted on" means was then put to him (item 23). The app
   keeps the order of §11 and registers in the new form only once a removal
   is proved, so that the bridge never files the token under both addresses
   at once.
