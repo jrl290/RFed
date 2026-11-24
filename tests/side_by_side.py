@@ -37,6 +37,8 @@ answer:
     side_by_side.py say wait text=hello bound=30        until a push with that text has arrived
     side_by_side.py say send to=<address> text=hello    an LXMF message, uploaded at the new node
     side_by_side.py say distro                          a Distro the scripted device holds; its key, for an app's own import
+    side_by_side.py say old_upload exactly=6            a message for the scripted device, uploaded at today's node with
+                                                        a stamp of that worth, as today's apps upload one
     side_by_side.py say pushes                          what the scripted device was sent
     side_by_side.py say pull name=public.x              what the new node holds of the channel
     side_by_side.py say lines who=old text="[sync]"     what a program wrote, with the time each line was read
@@ -251,8 +253,9 @@ class Bench:
         self.more = threading.Condition()
         self.stopping = threading.Event()
         self.commands = {"status": self.status, "join": self.join, "device": self.says_hello, "subscribe": self.subscribe,
-                         "post": self.post, "send": self.send, "distro": self.shares, "wait": self.wait, "pushes": self.pushes,
-                         "pull": self.pull, "lines": self.lines, "carried": self.carried, "stop": self.stop}
+                         "post": self.post, "send": self.send, "distro": self.shares, "old_upload": self.old_upload,
+                         "wait": self.wait, "pushes": self.pushes, "pull": self.pull, "lines": self.lines, "carried": self.carried,
+                         "stop": self.stop}
 
     # ---- the control port ------------------------------------------------------
 
@@ -397,6 +400,22 @@ class Bench:
         answer = session.ask("/propagation/upload", upload(message, stamp))
         return {"at": clock(at), "answer": answer, "id": transient_id(message).hex(), "bytes": len(message),
                 "stamp worth": pn_stamp_value(message, stamp)}
+
+    def old_upload(self, text, exactly="6"):
+        """An LXMF message for the scripted device, uploaded at today's node on a link to its
+        rfed.link as today's apps upload one, with a propagation stamp worth exactly `exactly`.
+        Today's node takes a stamp worth its cost 8 less 3. One worth less than the new node asks
+        it drops from its LXMF sync to the new node, and its line says what the new node asks."""
+        self._link()
+        message = self.device.message_to(self.device.identity, text)
+        stamp = pn_stamp(message, exactly=int(exactly))
+        session = Session(self.device, self.old)
+        try:
+            at = time.time()
+            answer = session.ask("/propagation/upload", upload(message, stamp))
+        finally:
+            session.link.teardown()
+        return {"at": clock(at), "answer": answer, "id": transient_id(message).hex(), "stamp worth": pn_stamp_value(message, stamp)}
 
     def _message(self, data):
         to = data[:16]
