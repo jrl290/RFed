@@ -5124,7 +5124,8 @@ address is made (`set_proof_strategy(PROVE_ALL)`, in
 `apns-bridge/src/bridge.rs` and `fcm-bridge/src/bridge.rs`). The port of
 Reticulum under the bridges has that setting and proves by it, and
 nothing in Reticulum-rust was changed. Nothing else changes at a bridge:
-its old addresses prove nothing, and it does not look whether it has seen
+its old addresses prove nothing (since `0c5bf8e` the old removal address
+proves all as well: section 12), and it does not look whether it has seen
 a wake before. The rest of the commit is comments, and a sentence in the
 Google bridge's README. The branch is unmerged and not pushed, as before.
 (The commit was first made as `9e1217e`. Its message said that a node
@@ -6323,3 +6324,103 @@ LXMF, RNS, the old node or the apps was changed.
      anything was done, to start again with `old_upload`. Nothing touched
      production: each app had its node and its one interface set before its
      first start, and nothing used AutoInterface.
+
+## 12. The bridges' old removal address proves what it takes
+
+Written on 2026-11-24. An app that changes to this standard removes its old
+push token at the bridge, in the old form, before it registers the token in
+the new one (RFed.md section 11). The bridges' old removal address answered
+nothing and proved nothing, so the app could not know whether the removal
+arrived. James chose "Bridge confirms it" that day: the bridges' new branch
+proves the removal. The standard has it from `b721056`: section 6.4,
+section 11, and Appendix B item 20 with its reading. The bridges changed at
+`0c5bf8e` on `push-new-form`, and the checks at `cec51b3` here. Nothing
+in `RFed-spec-next`, the node's code, Reticulum-rust or the apps was
+changed, and nothing was pushed, merged or deployed: `push-new-form` stays
+unmerged.
+
+263. **The change.** Each bridge sets its old removal address to prove
+     all, with one call where the address is made, as `51adf14` did for
+     `rfed.push`: `apns.unregister` in `apns-bridge/src/bridge.rs` and
+     `fcm.unregister` in `fcm-bridge/src/bridge.rs`
+     (`set_proof_strategy(PROVE_ALL)`). Reticulum then proves every packet
+     that reaches the address, whatever it holds and whatever the bridge
+     does with it. The removal's form, its handling and its log lines are
+     as they were, and the bridge answers nothing. The other old addresses
+     prove nothing, as before: `apns.register`, `rfed.apns` and
+     `apns.relay` at Apple's bridge, `fcm.register` and `rfed.notify` at
+     Google's. A map without a token at `apns.register`, `rfed.apns` or
+     `fcm.register`, which also removes, is not changed. The Google bridge's README says
+     which of its addresses prove; the Apple bridge has none. `51adf14`
+     added no unit test for the proof of `rfed.push`, so none was added for
+     this one.
+264. **Built on the M5**, in `push-build` as before, from the commit
+     carried there as a bundle: the bridges' unit tests passed, 44 and 39
+     as before, and both programs name `0c5bf8e` as their build, with no
+     change beside it, on Reticulum-rust `d38cbbf`, LXMF-rust `4e1b396`
+     and app-links `8dc3578`. The apps session's runs on the M5 take the
+     Apple bridge from the same folder: from 13:18 that day they run this
+     build, and the old removal they send is proved there.
+265. **The checks** (`tests/bridges.py`), at each bridge, in its run of the
+     old forms:
+     - the removal as an app sends it, the map `{subscriber_hash}` as one
+       packet straight to the removal address, for a subscriber hash with
+       a token filed: stock RNS at the rig had its proof 0.011 s after the
+       send at Apple's bridge and 0.007 s at Google's. The bridge removed
+       the token and said so, as before, and an old wake for that
+       subscriber hash was then skipped and gave no push;
+     - the same removal for a subscriber hash with no token filed: proved
+       (0.013 s and 0.017 s); the bridge said as before that it found
+       none, and its table of tokens was as it was;
+     - packets of other forms, a map whose subscriber hash is 8 bytes and
+       bytes that are no msgpack: each proved (0.008 to 0.013 s), each
+       refused in the log as before, and the table as it was;
+     - the check "the bridge's old addresses prove nothing, as before"
+       became two. The removal address proved every packet the rig sent
+       straight to it in the run, 9 at each bridge: removals of a token
+       and of none, maps with a token in them, and packets of other forms.
+       The other old addresses proved none of theirs: at Apple's bridge 45
+       (32 to `apns.register`, 3 to `rfed.apns`, 10 to `apns.relay`), at
+       Google's 29 (20 to `fcm.register`, 9 to `rfed.notify`). Stock RNS
+       at the rig reported each of those unproved when its time for a
+       proof was over, 12 s to an address one hop away.
+
+     In the runs of the new form, the one check of the proof at
+     `rfed.push` now also says that the removal address proves all in the
+     same way and the others nothing: at each bridge the one packet the
+     rig sent straight to the removal address there (the old form's
+     removal beside a token of the new form) was proved, and none of the
+     7 it sent to the other old addresses.
+266. **The count:** the bridges suite, once on the M5 from `0c5bf8e` and
+     these checks (run `bridges-20261124-132128`): 227 of 227, in 235 s.
+     It was 219 of 219 before. The 8 more are the four of point 265 at
+     each bridge: three new checks, and the one that became two. Nothing
+     else was run: not the node's checks, not the stock ones, and no run
+     across two computers.
+267. **A packet on a link to the removal address is proved too, and was
+     before this change.** Read from the port's code; nothing was built or
+     run for it. The port of Reticulum under the bridges (Reticulum-rust
+     `d38cbbf`) proves a plain packet on a link whenever the link has a
+     packet callback, before it hands the packet on, and does not look at
+     the address's proof strategy (`src/link.rs`, `handle_data_packet`,
+     lines 4138 to 4140; a packet that comes before the callback is set is
+     kept, and proved when it is set, lines 2995 to 3005). Both bridges set
+     that callback on every link to each of their old addresses as the
+     link comes up: Apple's in `bridge.rs` for each address, Google's
+     through app-links' `wire_inbound_destination`. So a removal on a link
+     to `apns.unregister` or `fcm.unregister` is proved, and so is a plain
+     packet on a link to any of the other old addresses. Stock RNS 1.5.2
+     proves a packet on a link by its address's proof strategy (`Link.py`,
+     lines 961 to 968): under it, setting the removal address to prove all
+     would prove the packets on its links, and those on links to the other
+     old addresses would stay unproved. The standard has the app send its
+     removal as one packet, which is what this change proves; how the port
+     proves packets on links is the port's, and this stage left it as it
+     is.
+268. **What touched, or could have touched, production:** nothing. Every
+     program of the run was on the M5, on 127.0.0.1, with its own folder
+     and ports; each bridge wrote its pushes to a file and contacted
+     neither Apple nor Google (each run's check of its sockets). Nothing
+     of the run runs or listens on the M5 now. The apps session's port and
+     folders there were not used; what runs there now is its own run,
+     started at 13:25:26, after this one had ended.
