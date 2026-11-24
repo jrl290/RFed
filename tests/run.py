@@ -4,7 +4,7 @@
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices and
-scripted peers on stock RNS (tests/device.py). Twenty-five runs, each with a
+scripted peers on stock RNS (tests/device.py). Twenty-six runs, each with a
 node or more of its own:
 
     defaults   no settings file: the defaults of section 10, and LXMF's own.
@@ -27,6 +27,10 @@ node or more of its own:
                the node, and LXMF's own sync between the two (about 100 s:
                LXMF's own schedule); what that sync brings for a device whose
                registration is silent
+    chat       section 8 between two nodes of this standard with LXMF's
+               settings as the node sets them, 16 less 8: a chat a device
+               stamps at 8 goes from one to the other by LXMF's own sync, and
+               LXMF hands it to no node whose flexibility is LXMF's own 3
     wakes      section 6: relays, the table of 6.1 in every state, the wake
                straight to a device and through a stand-in for a push bridge
                (tests/bridge.py), no path, and a relay's year
@@ -412,22 +416,22 @@ def defaults(rig, c, cleanup):
 
 
 def lxmf_defaults(node, c):
-    """A node with no settings: LXMF's own defaults, but for the flexibility, which the node sets (sections 8, 10 and 11)."""
+    """A node with no settings: LXMF's own defaults, but for the flexibility, which the node sets (sections 8 and 10)."""
     said = lxmf_says(propagation_address(node))
-    c.check("11", "with no settings LXMF's cost stands and the node sets LXMF's flexibility to 8: the node's lxmf.propagation "
-                  "announce asks a stamp cost of 16 with a flexibility of 8, and takes 256 kB a message",
+    c.check("8", "with no settings LXMF's cost stands and the node sets LXMF's flexibility to 8: the node's lxmf.propagation "
+                 "announce asks a stamp cost of 16 with a flexibility of 8, and takes 256 kB a message",
             said[3] == 256 and same(said[5][:2], [16, 8]), said)
     home = Distro(node.rig, "defaults")
     one, two = Device("member"), Device("second member")
     session = register(one, node, home, stay=True)
     other = register(two, node, home, stay=True)
 
-    message = one.message_to(RNS.Identity(), "at the stamp today's apps make")
-    c.equal("11", "LXMF's cost 16 less the node's flexibility 8: an upload with a stamp worth exactly 8, as today's apps make "
-                  "for today's node, is accepted",
+    message = one.message_to(RNS.Identity(), "at the stamp a device of this standard makes")
+    c.equal("8", "LXMF's cost 16 less the node's flexibility 8: an upload with a stamp worth exactly 8, the stamp a device of "
+                 "this standard makes, is accepted",
             session.ask("/propagation/upload", upload(message, pn_stamp(message, exactly=8))), [True])
     message = one.message_to(RNS.Identity(), "one short of it")
-    c.equal("11", "and one with a stamp worth exactly 7 is refused [false, \"stamp_invalid\"]",
+    c.equal("8", "and one with a stamp worth exactly 7 is refused [false, \"stamp_invalid\"]",
             session.ask("/propagation/upload", upload(message, pn_stamp(message, exactly=7))), [False, "stamp_invalid"])
 
     # LXMF's limit for one message: 256 kB, counted as LXMF stores a message, with its stamp.
@@ -1374,7 +1378,7 @@ def the_lxmf_node(node, c):
     said = lxmf_says(propagation_address(node))
     c.check("8", "the node is an LXMF propagation node: it answers at lxmf.propagation under the node's own identity, and what that "
                  "address announces is what the node's [propagation] settings say (1300 kB a message, a stamp cost of 13 with a "
-                 "flexibility of 10: an operator's own flexibility stands, not the node's 8 of section 11)",
+                 "flexibility of 10: an operator's own flexibility stands, not the node's 8 of section 8)",
             said[2] is True and said[3] == 1300 and same(said[5][:2], [13, 10]), said)
 
 
@@ -2195,7 +2199,7 @@ def peers_run(rig, c, cleanup):
     client = Outsider(rig, node, "lxmf-client", port=peer.port)     # a stock LXMF client, joined to that stock node alone
     cleanup(client.stop)
     need = 10       # the least a propagation stamp may be worth at both nodes: at the stock one LXMF's cost 13 less its own
-                    # flexibility 3; at the node 13 less the node's 8 (section 11), 5
+                    # flexibility 3; at the node 13 less the node's 8 (section 8), 5
 
     family = Distro(rig, "family")
     there, away = Device("there"), Device("away")
@@ -2304,6 +2308,86 @@ def peers_run(rig, c, cleanup):
                  "devices (the one whose registration is silent among them), the one for an address it has no device for, and "
                  "the device's message for the stock client",
             kept, [False, False, True, True, True, True, True])
+
+
+# ==============================================================================
+# chat: section 8 between two nodes of this standard
+# ==============================================================================
+
+FLEXIBILITY_3 = """
+[propagation]
+propagation_stamp_cost_flexibility = 3
+"""
+
+
+def chat_run(rig, c, cleanup):
+    """Section 8 between two nodes of this standard with LXMF's settings as the node sets them: each
+    asks LXMF's cost of 16, with the node's flexibility of 8. A third node sets LXMF's flexibility to
+    LXMF's own 3 in its [propagation] section, so that its LXMF asks 13 (Appendix B, item 24). The
+    other two join the first, whose LXMF makes both its peers by their announces:
+
+        a device -- chat-a -- chat-b -- a device
+                      |
+                    chat-c
+
+    A device at chat-a uploads a chat stamped at 8 for a device whose node is chat-b. LXMF at chat-a
+    hands it to chat-b by its own sync, and the device there fetches it. LXMF hands it to chat-c not.
+    """
+    a = Node(rig, "chat-a", listens=0, loglevel=6)      # log level 6: LXMF says what it hands a peer, and what it drops for one
+    b = Node(rig, "chat-b", joins=[a], loglevel=5)      # log level 5: the node says what came for a device it could not give it to
+    strict = Node(rig, "chat-c", FLEXIBILITY_3, joins=[a])
+    for node in (a, b, strict):
+        cleanup(node.stop)
+        node.start()
+    to = {node: propagation_address(node) for node in (a, b, strict)}
+    said = [lxmf_says(to[node])[5][:2] for node in (a, b, strict)]
+    peered = [logs(a, f"Peered with {pretty(to[node])}", bound=Peer.LXMF_BOUND) for node in (b, strict)]
+    c.check("8", "two nodes with LXMF's settings as the node sets them each announce a stamp cost of 16 with a flexibility of 8 at "
+                 "lxmf.propagation, and a third whose [propagation] section sets LXMF's flexibility to 3 announces 16 with 3. LXMF "
+                 "at chat-a makes the other two its peers by their announces, as any two LXMF propagation nodes do",
+            same(said, [[16, 8], [16, 8], [16, 3]]) and all(peered), [said, peered])
+
+    # ---- a chat stamped at 8, for a device whose node is chat-b
+    sender, receiver = Device("a device at chat-a"), Device("a device whose node is chat-b")
+    # Registered at chat-b by a subscription, so that it stays registered without its link (section 7.1);
+    # it holds no link there from here on, and has no relay.
+    subscribe(receiver, b, channel("chat/news"))
+    up, _ = sender.hello(a)
+    text = "a chat stamped at 8, for a device whose node is another"
+    chat = sender.message_to(receiver.identity, text)
+    id, marks = transient_id(chat), [len(a.lines), len(b.lines)]
+    took = up.ask("/propagation/upload", upload(chat, pn_stamp(chat, exactly=8)))
+    handed = logs(a, f"Syncing 1 messages to peer {pretty(to[b])} completed", marks[0], bound=Peer.LXMF_BOUND)
+    came = logs(b, not_given_live(receiver, "an LXMF message", receiver.address, "no wake, the device has no relay"), marks[1])
+    c.check("8", "a device uploads at chat-a, on its link, a chat for a device whose node is chat-b, with a stamp worth exactly 8, "
+                 "and it is accepted. LXMF at chat-a hands it to chat-b by its own sync (an offer, then the message with its stamp, "
+                 "on LXMF's own schedule), and LXMF at chat-b, asking 16 less 8, takes it: the device is registered at chat-b, "
+                 "holds no link and has no relay, and chat-b says so", same(took, [True]) and handed and came, [took, handed, came])
+    later, answer = receiver.hello(b)
+    listed = later.ask("/propagation/get", [None, None])
+    got = later.ask("/propagation/get", [[id], None])
+    read = receiver.read(got[0]) if type(got) is list and got and type(got[0]) is bytes else harness.brief(got)
+    c.check("8", "the device's next hello at chat-b counts in position 5 the one LXMF message LXMF there holds for its Device "
+                 "Address, and /propagation/get lists it and hands it over, as LXMF's /get does: the chat as the other device made it",
+            answer[5] == 1 and same(listed, [id]) and read == text, [answer[5], listed, read])
+    later.close()
+    dropped = logs(a, f"Dropping unhandled message {pretty(id)} for peer {pretty(to[strict])} since its stamp value is lower than "
+                      f"peer requirement of 13.", marks[0], bound=Peer.LXMF_BOUND)
+    c.check("8", "to chat-c, whose LXMF asks 13 (16 less its flexibility of 3), LXMF at chat-a does not hand the chat: it drops it "
+                 "from what it holds for that peer, and says so", dropped)
+
+    # ---- the counts LXMF keeps, as LXMF at chat-a saved them when its program ended
+    the_end(b, c)
+    the_end(strict, c)
+    the_end(a, c, up)
+    peers = a.lxmf_peers()
+    counts = [[peer.get("offered"), peer.get("outgoing"), id in peer.get("handled_ids", []), id in peer.get("unhandled_ids", [])]
+              for peer in (peers.get(to[b], {}), peers.get(to[strict], {}))]
+    kept = [b.lxmf_keeps(id), strict.lxmf_keeps(id)]
+    c.check("8", "the counts LXMF keeps, as LXMF at chat-a saved them at its end: it offered chat-b 1 message and handed it 1, the "
+                 "chat, which it counts among those chat-b has; it offered chat-c none, handed it none, and holds nothing more for "
+                 "it. LXMF's store at chat-b holds the chat, and chat-c's does not",
+            counts == [[1, 1, True, False], [0, 0, False, False]] and kept == [True, False], [counts, kept])
 
 
 # ==============================================================================
@@ -7392,7 +7476,7 @@ def real_run(rig, c, cleanup):
 
 
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
-        "distros": distros_run, "limits": limits, "peers": peers_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
+        "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
         "backup": backup_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "handover": handover_run,
         "backup-sync": backup_sync_run, "old": old_run, "pieces": pieces_run, "real": real_run}
 

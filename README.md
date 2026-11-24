@@ -177,9 +177,12 @@ hour together `channel_sync_limit_mb` (megabytes of 1,000,000 bytes).
 
 LXMF's own settings stay LXMF's. They go in a section `[propagation]`, each
 under the name LXMF's own daemon (`lxmd`) reads it by, and one that is left
-out is left to LXMF, but for the flexibility: left out, it is 8, where LXMF's
-own is 3. So LXMF keeps asking its cost of 16 and takes a stamp worth 8 or
-more, the stamps today's apps make for today's node (`RFed.md` section 11):
+out is left to LXMF, but for the store, 500 MB as `lxmd` has it, and the
+flexibility: left out, it is 8, where LXMF's own is 3. So LXMF keeps asking
+its cost of 16, which any LXMF client stamps for, and takes a stamp worth 8
+or more: a device of this standard stamps at 8, and LXMF hands a peer only
+what that peer takes, so the 8 is what lets such a chat go on from one node
+to the next (`RFed.md` section 8):
 
     [propagation]
     propagation_message_max_accepted_size = 256     # kilobytes
@@ -222,7 +225,7 @@ node, the program RFed-rust builds, with its own data folder under the run's
 folder and interfaces on 127.0.0.1 alone; where it is not built, that run's
 first check fails and the rest of the run is left out.
 
-    python tests/run.py          # every check, about twenty-three minutes
+    python tests/run.py          # every check, about twenty-five minutes
     python tests/run.py --only main small
     python tests/stock.py        # the stock RNS behaviour the node leans on
     python tests/bridges.py      # the two Rust push bridges, about four minutes (see below)
@@ -255,6 +258,13 @@ It checks a wake that is proved at once, a wake whose first proof is lost
 (the path is dropped, the network is asked when the wait before try 2 is
 over, and the second try is proved), and the first wake after the node
 alone is started again.
+
+`python tests/run.py --only chat` is the run of a chat between two nodes of
+this standard with LXMF's settings as the node sets them, 16 less 8 (section
+8). A device stamps a chat at 8 at one node for a device registered at the
+other; LXMF carries it there by its own sync, and hands it to no node that
+sets LXMF's flexibility to LXMF's own 3, which then asks 13. It takes about
+two minutes, nearly all of them LXMF's own rounds of 24 seconds.
 
 `tests/bridges.py` holds the checks of today's two push bridges, the Rust
 programs `apns-bridge` and `fcm-bridge` of RFed-rust, which take section 6.4

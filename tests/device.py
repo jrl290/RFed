@@ -411,6 +411,22 @@ class Node:
         self._db().close()
         return any(name.startswith(transient_id.hex()) for name in os.listdir(os.path.join(self.folder, "lxmf", "messagestore")))
 
+    def lxmf_peers(self):
+        """The counts LXMF keeps of its peers, as it saved them when the stopped program ended, by each
+        peer's lxmf.propagation address: of the messages it offered the peer (`offered`), handed it
+        (`outgoing`) and took from it (`incoming`), with the ids of those the peer has
+        (`handled_ids`) and of those still to offer it (`unhandled_ids`). The same counts that
+        tests/peer.py reads in a running stock LXMF node."""
+        # UNDOCUMENTED: LXMF's file `peers`, and what LXMPeer.to_bytes writes in it, are LXMF's own and
+        # not documented. They are read here, never written.
+        with open(os.path.join(self.folder, "lxmf", "peers"), "rb") as f:
+            saved = umsgpack.unpackb(f.read())
+        peers = {}
+        for packed in saved:
+            peer = umsgpack.unpackb(packed)
+            peers[peer["destination_hash"]] = peer
+        return peers
+
 
 class Device:
     """A scripted device: one identity. Its Device Address is the `lxmf.delivery` address of that identity."""
