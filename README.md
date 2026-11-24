@@ -11,7 +11,8 @@ It was built in five stages, and all five are here:
 - **Stage 2:** Distros (section 5) and the LXMF propagation node (section 8).
 - **Stage 3:** wakes (section 6): a device's alias and its relays, when a node
   wakes a device, and the wake itself, straight to the device or through a
-  push bridge.
+  push bridge. Since the standard at `70aa102` every wake packet asks for
+  Reticulum's proof, and a wake that is not proved has three tries (below).
 - **Stage 4:** backup (section 7) and the VIP tier (section 10). A device's
   registration at a node is active or silent. For a silent one the node keeps
   everything and queues, pushes and wakes nothing; the hello that makes it
@@ -48,13 +49,37 @@ After stage 5 the node took three changes from the standard at `161a818`:
   standard `/node/offer` carries the offer itself, since the standard at
   `11ca036`.)
 
+With the standard at `70aa102` the node took one more, on 2026-11-23:
+
+- **Every wake is proved, and a wake that is not proved has three tries**
+  (section 6.3). Every wake packet keeps Reticulum's receipt, and "proved"
+  and "no proof" are Reticulum's two calls on it. When Reticulum reports no
+  proof of the first try, the node drops the path to the relay. When the
+  time Reticulum gave try 1 for its proof (T) has passed since that failure,
+  the node asks the network for a path, and try 2 goes when one is known;
+  try 3 goes when twice T has passed since the second failure. After the
+  third the wake is given up. A wake with no path to its relay waits while
+  the network is asked, for the time Reticulum itself gives a path request,
+  and is then given up. The node sets no time of its own: T is 12 seconds to
+  a relay one hop away, a path request has 15. The node asks only when the
+  wait is over, and not at the failure: a Reticulum that the node shares
+  with other programs would answer at once from the path it was just told
+  to drop, and nobody would ask the network. Each try that is not proved
+  and each wake given up is in the node's log with its relay, as a notice
+  or a warning. A wake that is not finished is in memory only, and nothing
+  else follows from one that is given up: the relay stays, and the item
+  waits for the device. A relay proves by setting its address to prove
+  all: a push bridge its `rfed.push` (6.4), a device its own wake address
+  (6.5).
+
 All of it comes with the limits, lifetimes and settings of section 10. That is
 everything the standard asks of a node. A push bridge (section 6.4) is
 another program and is not here: a node only sends it packets. Today's two
-bridges, in RFed-rust, take section 6.4 on a branch there; the checks for
-them are here (`tests/bridges.py`). The apps are not here either. `REPORT.md` says what is built, how it was checked, what is
-left for a bridge and for the apps, and where the standard had to be read
-one way.
+bridges, in RFed-rust, take section 6.4 on a branch there, and set their
+`rfed.push` to prove all; the checks for them are here (`tests/bridges.py`).
+The apps are not here either. `REPORT.md` says what is built, how it was
+checked, what is left for a bridge and for the apps, and where the standard
+had to be read one way.
 
 Our code here is MIT licensed (`LICENSE`). Reticulum and LXMF keep their own
 licenses. The code was written with AI assistance.
@@ -71,7 +96,7 @@ Each part of the standard is in one place, and each rule names its section.
 | `rfed/link.py` | Section 3: the link, the hello, requests, live delivery, pulling, forget me. Section 7: the active and the silent registration |
 | `rfed/channels.py` | Section 4: subscribing, posting and its stamp, Channel Fanout, pulling |
 | `rfed/distros.py` | Section 5: registering, the Distro's announce, catching a message and the Distro Fanout, pulling, Distro Sync |
-| `rfed/wakes.py` | Section 6: the alias and the relays, when a node wakes a device, and the wake |
+| `rfed/wakes.py` | Section 6: the alias and the relays, when a node wakes a device, and the wake with its proof and its three tries |
 | `rfed/propagation.py` | Section 8: the LXMF propagation node, its two requests on the device's link, and what RFed does when LXMF takes in a message |
 | `rfed/peers.py` | Section 9: the peers and what is still to offer each, the rounds and their waits, the offer and the hand-over with their limits, and taking items in |
 | `rfed/old.py` | Section 11: the address `rfed.node`, the two old requests in both directions, the round with an old-version node, and the ids old-version nodes give |
@@ -176,25 +201,28 @@ are RFed's.
 
 `tests/` holds a scripted device on stock RNS and stock LXMF (`device.py`) and
 the checks that drive the running program through every rule of sections 2
-to 11 (`run.py`). Each check names the section it proves. Four more
+to 11 (`run.py`). Each check names the section it proves. Five more
 programs stand around the node as strangers would, with nothing of RFed's code
 in them: a third Reticulum instance with a stock LXMF client (`outsider.py`),
 a stock LXMF propagation node (`peer.py`), a stand-in for a push bridge that
-speaks section 6.4 and sends nothing to Apple or Google (`bridge.py`), and the
-stock RNS behaviour the node leans on, tried by itself (`stock.py`). For node
-peer sync the scripted device's file also holds a scripted peer, which
-answers the node's offers as a check sets it, takes or refuses the Resources
-it is handed and hands items over itself, and a relay that counts every byte
-between two nodes and can let the line go dead; the nodes of a run are
-joined to each other. For section 11 one run starts the
-real old-version node, the program RFed-rust builds, with its own data folder
-under the run's folder and interfaces on 127.0.0.1 alone; where it is not
-built, that run's first check fails and the rest of the run is left out.
+speaks section 6.4 and sends nothing to Apple or Google (`bridge.py`), a stock
+Reticulum that the node joins as a program in one run (`shared.py`), and the
+stock RNS behaviour the node leans on, tried by itself (`stock.py`). The
+stand-in proves every packet, as 6.4 has it, and a check can tell it to
+prove none, or none of its next packets, to see what the node then does.
+For node peer sync the scripted device's file also holds a scripted peer,
+which answers the node's offers as a check sets it, takes or refuses the
+Resources it is handed and hands items over itself, and a relay that counts
+every byte between two nodes and can let the line go dead; the nodes of a run
+are joined to each other. For section 11 one run starts the real old-version
+node, the program RFed-rust builds, with its own data folder under the run's
+folder and interfaces on 127.0.0.1 alone; where it is not built, that run's
+first check fails and the rest of the run is left out.
 
-    python tests/run.py          # every check, about twenty-one minutes
+    python tests/run.py          # every check, about twenty-three minutes
     python tests/run.py --only main small
     python tests/stock.py        # the stock RNS behaviour the node leans on
-    python tests/bridges.py      # the two Rust push bridges, about three minutes (see below)
+    python tests/bridges.py      # the two Rust push bridges, about four minutes (see below)
     python tests/measure.py      # not a check: the bytes between two nodes in step, how fast a node takes items in, a hand-over that is checked for long, the largest hand-over and what it costs both nodes in memory, and a large offer
     python tests/across.py       # one run across two computers, about a minute (see the end of this section)
 
@@ -207,6 +235,23 @@ the M5, never on the M1:
 
 Each run writes a folder under `tests/runs/` with the result (`result.json`),
 each node's output and each node's stores.
+
+`python tests/run.py --only tries` is the run for a wake's proof and its three
+tries (section 6.3): proved at once, a relay that proves nothing, a relay
+that has gone, no path, a proof that is lost, one wake's failure among
+others, and a node that stops with a wake unfinished. It takes 105
+seconds, and nearly all of that is Reticulum's own times: nothing in it sets
+the time of a receipt or a constant of Reticulum's. The cases that only wait
+run side by side, each at a stand-in bridge of its own.
+
+`python tests/run.py --only shared` is the one run in which the node has no
+Reticulum of its own. A stock Reticulum in a process of the rig holds the
+interfaces, with an instance name and two ports of the run's own, and the
+node joins it as a program does on a computer where Reticulum already runs.
+It checks a wake that is proved at once, a wake whose first proof is lost
+(the path is dropped, the network is asked when the wait before try 2 is
+over, and the second try is proved), and the first wake after the node
+alone is started again.
 
 `tests/bridges.py` holds the checks of today's two push bridges, the Rust
 programs `apns-bridge` and `fcm-bridge` of RFed-rust, which take section 6.4
@@ -271,7 +316,12 @@ where the bridge is to be reached.
     ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/across_rig.py --near'
 
 runs the same checks on one computer, with the far node on 127.0.0.1: the
-times to set beside the ones across the link. With `--ask` as well, both
-nodes ask the network for the bridge, and the run fails as point 214 tells.
+times to set beside the ones across the link. With `--ask` as well, which
+`tests/across.py` takes too, both nodes ask the network for the bridge, the
+near node in the second after the far node, and the far node is misled about
+the way to the bridge as point 214 tells. Its next wake through the bridge
+is then not proved. The run shows the node drop the path, ask afresh when
+the wait before try 2 is over, and reach the bridge with the wake's second
+try, 18 seconds after the failure.
 `REPORT.md`, section 9, tells what ran where, what each step took, and what
-is not proven.
+is not proven; section 10 tells the proof and the three tries.

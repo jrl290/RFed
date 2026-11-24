@@ -1,4 +1,4 @@
-# Stages 1 to 5 of the RFed node in Python, with items handed to a peer as a Resource, the new form at the two Rust push bridges, and one run across two computers: report
+# Stages 1 to 5 of the RFed node in Python, with items handed to a peer as a Resource, the new form at the two Rust push bridges, one run across two computers, and the proof of every wake: report
 
 Stage 1 was written on 2026-11-19. Stages 2 to 5, the three changes that
 followed stage 5, and the rebuild of node peer sync were written on
@@ -22,8 +22,22 @@ each step took beside the same step on one computer, what is not proven,
 and, as points 213 to 216, what was met on the way. The node did not
 change for it either: only the rig did.
 
+Section 10 is the proof of every wake and the three tries of a wake that
+is not proved, of 2026-11-23, built from the standard at `70aa102` (James
+that day: "We should know when a packet gets dropped", and to the question
+whether to build it into the node and the push bridges, "Yes, build it").
+It changed the node's wakes (`rfed/wakes.py`) and, by one call each, the
+two Rust bridges. It tells what was built, each check with its times, the
+case of point 214 again, the node as a program on a shared Reticulum
+instance, the two-computer run again, what is not proven, and, as points
+217 to 237, how section 6.3 was read and what was found. In one thing the
+build parts from 6.3 at `70aa102`: after a wake's first failure the node
+asks the network for another path when the wait before try 2 is over, and
+not at the failure (points 235 to 237).
+
 Built from the standard `RFed-spec-next/RFed.md`, branch `next-protocol`.
-The node as it stands is built from commit `c6b3398`. That commit revised
+The node as it stands is built from commit `c6b3398`, but for its wakes,
+which are built from `70aa102` (section 10 of this report). `c6b3398` revised
 section 9: what a peer wants of an offer is handed to it as a Reticulum
 Resource with no answer asked, as LXMF hands its messages over, and the
 request `/node/items` is gone. The commit before it, `11ca036`, had
@@ -146,6 +160,9 @@ either (stage 5, point 1).
   push bridge as one packet `[wake address, id, encrypted wake]`. With no
   path, or for a bridge with no key yet, the node asks the network and
   drops the wake. A wake is sent once, asks no proof and is never kept.
+  *(No longer so. Since the standard at `70aa102` every wake packet asks
+  for Reticulum's proof, a wake that is not proved has three tries, and a
+  wake with no path waits for one: section 10 of this report.)*
 - **The hello (3.2).** List 3 names the caller's relays. A push still
   unconfirmed on a link that the device's new hello replaces is not woken
   for: the item waits, and the hello's answer counts it.
@@ -599,6 +616,9 @@ in a row, `tests/stock.py` after each run of `tests/run.py`:
 | `tests/run.py`, third run | 835 | 0 | 1243.4 s |
 | `tests/stock.py` after it | 39 | 0 | 208.4 s |
 
+*(Since section 10 of this report `tests/run.py` has 863 checks and
+`tests/stock.py` 43: the table there.)*
+
 The three runs name the same 835 checks, and the three of `tests/stock.py`
 the same 39. Four checks name a number that a run measures or counts, and
 those differ from run to run: the seconds after which a round with no answer
@@ -800,10 +820,11 @@ runs of the build before are in `rfed-20261120-171201`,
 `rfed-20261120-163803`. Nothing of this work is left running on the M5, the
 old-version node included.
 
-The checks are twenty-three runs, one after the other. Each has a node or
+The checks are twenty-five runs, one after the other. Each has a node or
 more of its own, the real program with its own settings. The last ten are
-stage 5's; `step` came with the rebuild, and `handover` with the hand-over
-as a Resource:
+stage 5's; `step` came with the rebuild, `handover` with the hand-over as a
+Resource, and `tries` and `shared` with the proof of a wake (section 10 of
+this report):
 
 | Run | Its node | What it checks |
 |---|---|---|
@@ -818,6 +839,8 @@ as a Resource:
 | `peers` | LXMF's cost 13 | a stock LXMF propagation node beside the node: the three cases of section 8 for messages that come from a peer, what a device uploads going out to the peer, a device with a relay woken for what the peer brought, and a device whose registration is silent getting nothing of it |
 | `wakes` | no stamp for a post, LXMF's cost 13 with a flexibility of 13; the stand-in bridge beside the node | section 6 through devices that host their wake address, devices behind the bridge, and one with both: the relays and their limit; every row of the table of 6.1 in every state; both ways a wake travels, with the sizes; no path, and no key for a bridge; the replaced link of 3.2; a node that stops with pushes on their way; the relays' year |
 | `bounds` | the same settings | the two bounds of section 5.5, each from one below it |
+| `tries` | the settings of `wakes`; four stand-in bridges beside the node, each joined to it through a line of the rig's that keeps every packet | the proof of a wake and its three tries (section 6.3), with Reticulum's own times: a wake proved at once, straight and through a bridge; a relay that proves nothing; a relay that has gone; no path as a wake comes due, with a relay that answers and with none; a proof that is lost; one wake's failure among the others for its relay; a node that stops with a wake unfinished |
+| `shared` | the settings of `wakes`; the node as a program on a shared Reticulum instance, which is a stock Reticulum in a process of the rig and has the node's interface; one stand-in bridge, joined to the shared instance through a line of the rig's that keeps every packet | the proof of a wake where the node has no interface of its own (section 6.3): a wake proved at once; a proof that is lost, where the node drops the path, asks when the wait before try 2 is over, and try 2 is proved; the first wake after the node alone is started again |
 | `backup` | a home node and a backup node, both with no stamp for a post and LXMF's cost 13 with a flexibility of 13 | section 7: a silent registration takes every request; every row of the table of 6.1 for a silent device, with its link and without; the hello with `since`, by the clock; back to silent, with pushes on their way; two hellos on one link; the app of 7.3 through a home node that goes down and comes back; the state after a restart; a silent registration's lifetimes |
 | `vip` | two nodes that list two VIP devices: one with the two tiers set apart, and one whose VIP tier asks no stamp, which is then started again with a VIP tier left at its defaults | section 10: each of the six settings for a VIP device and a default device side by side; position 6 as a number, as 0 and as nil; a cost set for the default tier alone asks the VIP devices none; the queue's limits at a hello with `since`; what the node stores for a VIP's post |
 | `sync` | three nodes in a chain, a - b - c. No node runs Reticulum's transport, so a and c never hear each other. b lists a; c lists no one and no one lists c; b announces every 6 seconds; the stand-in bridge beside b | section 9 between real nodes: a listed peer that has never announced, and peers found by their announces; no link opened while nothing is to offer; a post, a Distro message and a Distro Sync message made at a reaching the devices of b; what sync brings pushed, queued and woken for as section 6.1 says, straight and through the bridge, and kept for a silent device; an item offered to a peer once and not offered back; what a node turned down not coming again when a device subscribes later; the kind an entry tells, with a hash that is a Distro Address at one node and a channel at the other; a new peer offered nothing from before; three nodes in a line, each post with each device once; a round with a peer that has stopped, while another peer is served; the peers, a running wait and what is still to offer kept over a restart; the announce that ends a wait |
@@ -1475,6 +1498,10 @@ network. All three are documented.
   path and the key.
 - The straight wake needs no key from the network. The node holds the
   alias's public key from the registration.
+- *(Since section 10 of this report a wake with no path is no longer
+  dropped: it waits while the network is asked, and its first packet goes
+  when the answer is in. The node still hands Reticulum nothing it has no
+  path for.)*
 
 **3. Where the 32-byte `message` hash comes from.** It is taken once, when
 the item arrives and is in hand anyway, and kept with each queue entry. No
@@ -1491,6 +1518,9 @@ wake reads an item, large or small.
 through an undocumented call.** Nothing. Every call `rfed/wakes.py` makes is
 one RNS documents (section 5 below). Four things about stock RNS and LXMF
 came up on the way, for the standard to know: points 53, 54, 61 and 62.
+*(Since section 10 of this report the proof of a wake and its three tries
+lean on three parts of RNS that its documentation does not describe:
+section 5.)*
 
 **5. An alias key that is the caller's own key** is refused `invalid`, as a
 Distro key is. It is a reading (point 49).
@@ -2094,7 +2124,9 @@ touched, and nothing here has been deployed.
 - **The node's side is done.** A wake for a relay with a bridge leaves as
   one packet `[wake address, id, encrypted wake]` to the bridge's
   `rfed.push` address. With no path or no key for the bridge yet, the node
-  asks the network and drops the wake (section 6.3). Stage 5 adds nothing
+  asks the network and drops the wake (section 6.3; since section 10 of
+  this report the wake waits for the answer, and every wake packet asks
+  for the bridge's proof). Stage 5 adds nothing
   here: an item from a peer comes through the same place as any item, so a
   device is woken for it by the same table of 6.1 (checked in the `sync`
   run, straight to a wake address and through the stand-in bridge).
@@ -2120,6 +2152,12 @@ touched, and nothing here has been deployed.
   written anew. James: "add the new form to the Rust bridges" (the
   standard's Appendix B, item 16). It is built on a branch of `RFed-rust`,
   not pushed and not deployed; section 8 tells it.
+- **A bridge sets its `rfed.push` to prove all** (6.4; section 10 of this
+  report). Both Rust bridges do, from `51adf14` of that branch on. A bridge
+  put out from an earlier commit of the branch would take every wake and
+  prove none. The node would then send each wake three times, the bridge
+  would write three pushes with one `id`, and the node would log the wake
+  as not delivered.
 
 **The apps.**
 
@@ -2161,6 +2199,14 @@ touched, and nothing here has been deployed.
 - **Old apps reach only old-version nodes.** At `rfed.node` a node of this
   standard answers the two sync requests and the backup push, and nothing
   else of the old protocol.
+- **A device that hosts its own wake address sets it to prove all** (6.5;
+  section 10 of this report). The node sends a wake up to three times until
+  one of its packets is proved. An app that leaves its wake address proving
+  nothing gets every wake three times, about 25 and 60 seconds after the
+  first, and the node logs each as not delivered. No app does this yet.
+- **One wake can reach a device twice,** where its proof was lost on the
+  way back (through a bridge: two pushes with one `id`). The wake names its
+  item, and fetching for it a second time finds nothing new.
 
 **When the last old-version node is gone.** Section 11 is one module,
 `rfed/old.py`, its two lines in `rfed/node.py`, and one table of the store
@@ -2198,10 +2244,17 @@ Hearing announces (`RNS.Transport.register_announce_handler` with
 `aspect_filter` and `receive_path_responses`), a link out with
 `Link.identify`, `RNS.Link` with its two callbacks, and `Link.request` with
 its callbacks are documented calls.
-Every call `rfed/wakes.py` makes is one RNS documents (`RNS.Transport.has_path` and `request_path`,
-`RNS.Identity.recall`, `Identity.encrypt`, `RNS.Identity.full_hash`,
-`RNS.Destination` and its static `hash`, `RNS.Packet` with `create_receipt`,
-and `Packet.send`).
+Until the proof and the three tries (section 10 of this report) every call
+`rfed/wakes.py` made was one RNS documents (`RNS.Transport.has_path` and
+`request_path`, `RNS.Identity.recall`, `Identity.encrypt`,
+`RNS.Identity.full_hash`, `RNS.Destination` and its static `hash`,
+`RNS.Packet` and `Packet.send`). The proof and the three tries add three
+that RNS does not document, the last three rows of the table. What else
+they use is documented: the receipt `Packet.send` returns, its
+`set_delivery_callback`, `set_timeout_callback`, `get_status` and
+`get_rtt`; `RNS.Transport.register_announce_handler` with `aspect_filter`
+and `receive_path_responses`, and `deregister_announce_handler`; and
+`Reticulum.get_medium_path_timeout`.
 
 | Call | Where | Why there is no documented way |
 |---|---|---|
@@ -2219,6 +2272,9 @@ and `Packet.send`).
 | `LXMRouter.client_propagation_messages_received` (attribute) | `propagation.py`, `Propagation._upload` | LXMF's own count of what clients uploaded, which its upload handler adds to. Kept right so that LXMF's statistics stay true. |
 | `RNS.Transport.interfaces` (list), an interface's `OUT`, `online` and `mode`, and the arguments `packet_type`, `context_flag` and `attached_interface` of `RNS.Packet` | `distros.py`, `Distros.send_on` | Section 5.2 has the node send on an announce it did not sign. RNS documents one way to announce, `Destination.announce`, and it signs with the private key of an address the program answers at. The node holds no Distro's key. A plain announce packet is stopped inside RNS when the address is neither local nor known by a path; a packet with its interface named passes. So the node sends one on each interface RNS would announce a local address on. |
 | `LXMRouter.propagation_destination` (attribute) | `propagation.py`, `Propagation.start` | Only to write the node's `lxmf.propagation` address in the log. |
+| `PacketReceipt.timeout` (attribute) | `wakes.py`, `Wakes._send` | Section 6.3 takes T, the length of a wake's two waits, from the time Reticulum gives try 1 for its proof. RNS documents how to set that time (`set_timeout`) and has no getter for it. The node reads it once for each wake, from the receipt of try 1 (section 10, point 217). |
+| `Reticulum.drop_path` (method) | `wakes.py`, `Wakes._unproved` | Section 6.3 has the node drop the path to a relay after a wake's first failure. RNS documents no call that drops a path. This is the one its own utility `rnpath -d` makes. In a program on a shared instance it drops the path at the shared instance and leaves the program's own table as it is (points 219 and 236). |
+| `Transport.PATH_REQUEST_TIMEOUT` (constant) | `wakes.py`, `path_time` | Section 6.3 bounds the wait for a path by Reticulum's own time for a path request. RNS names that time nowhere a program can ask for it. With the documented `Reticulum.get_medium_path_timeout()` the node takes the larger of the two, as Reticulum's own path discovery does (point 220). |
 
 Used as LXMF's own daemon (`lxmd`) uses them, though LXMF's documentation
 describes none of a propagation node's calls: the arguments of
@@ -2245,6 +2301,12 @@ How an RNS or LXMF update that changes one of these would show:
   device on RFed's link, by a stock LXMF client and a stock LXMF propagation
   node at `lxmf.propagation`, and by a third Reticulum instance that hears
   the announces the node sends on.
+- The three of the proof and the three tries are tried through the node by
+  the `tries` and `shared` runs of `tests/run.py`, whose times are
+  Reticulum's own, and
+  `tests/stock.py` tries each with no RFed code in between: the time a
+  receipt is given, the two calls on it, and a path that is dropped and
+  asked afresh.
 - For stage 5, `tests/stock.py` also tries what a round leans on: an answer
   of 3 MB sent as a Resource, an answer whose Resource fails on a link that
   stays up, and a link to a host that no longer answers, with the reason
@@ -2394,6 +2456,12 @@ readings. Each of those is marked below.
     answered ends by the packet receipt's timeout, and an answer goes as the
     node's own Resource: the same two calls as point 2. No timer of the
     node's ends a round (section 3, stage 5, point 5).
+217. **Section 6.3, T, the path that is dropped, and the time for a path
+    request.** Met and checked. Each needs a part of RNS that its
+    documentation does not describe: the receipt's attribute `timeout`,
+    `Reticulum.drop_path`, and the constant
+    `Transport.PATH_REQUEST_TIMEOUT` (section 5 above). The points
+    themselves are 217, 219 and 220, in section 10 of this report.
 
 ### Read one way: stage 1
 
@@ -2654,7 +2722,8 @@ readings. Each of those is marked below.
     heard a bridge's announce when a device names it. A relay with no bridge
     is taken from any device: the node cannot see whether the device hosts
     its wake address. The node looks when a wake is due. With no path, or no
-    key for the bridge, it asks and drops the wake, as the standard says.
+    key for the bridge, it asks and drops the wake, as the standard says
+    *(since section 10 of this report the wake waits for the answer)*.
     Where the key it knows for the address does not make that address an
     `rfed.push` address, it sends nothing and says so in its log (checked
     with an address of another kind). Nothing tells the device that a relay
@@ -2684,16 +2753,21 @@ readings. Each of those is marked below.
     path requests. The standard says to ask and to drop, and sets no bound on
     the asking. For the standard to decide whether that is wanted where a
     node has a slow interface. *(The standard now says it as it is built:
-    each dropped wake asks once, and nothing spaces the asking.)*
+    each dropped wake asks once, and nothing spaces the asking. Since
+    section 10 of this report a wake is not dropped but waits; it still
+    asks for itself, as it finds no path, and once more where its first
+    try fails and no path is known when the wait before try 2 is over:
+    point 221.)*
 54. **A node that runs no transport has no paths after a restart.**
     Reticulum 1.5.2 loads its path table at its start only in an instance
     that runs transport (read in its code). So at a node that runs none, the
     first wake for each relay after a restart is dropped and asks for the
-    path, and the next one goes out (checked). This is what 6.3 says to do
-    with no path. The standard may want to name it, since a device announces
-    its wake address at most once a day (6.5): after a restart it is the
-    node's path request that brings the path back, not the device's next
-    announce. *(The standard now says this.)*
+    path, and the next one goes out (checked; since section 10 of this
+    report that first wake waits for the answer and goes too). This is
+    what 6.3 says to do with no path. The standard may want to name it,
+    since a device announces its wake address at most once a day (6.5):
+    after a restart it is the node's path request that brings the path
+    back, not the device's next announce. *(The standard now says this.)*
 55. **A node that stops, or starts, wakes no one for what was on its way.**
     A node that is stopped closes its devices' links itself (point 21). A
     push still unconfirmed at that moment is "otherwise" in the table of 6.1,
@@ -4153,6 +4227,37 @@ hand-over as a request, which is gone:
 
 ## 7. Left for later
 
+- **What the proof of a wake leaves** (section 10 of this report, points
+  217 to 237).
+  - For the standard to bring up to date: after a wake's first failure
+    the node drops the path, and asks the network when the wait before
+    try 2 is over and not at the failure. Asked at the failure, a node
+    that is a program on a shared instance is answered from the path it
+    has just dropped, and loses the wake (235 to 237). With the new order
+    a relay that has gone is given up about 39 seconds after the wake's
+    one packet, not about 27.
+  - For the standard to weigh: more than 1,024 wakes out at once, where
+    Reticulum ends receipts early and 6.3 counts each as a failure (the
+    end of section 10); that the tries are a second or so further apart
+    than T and twice T, since Reticulum looks at its receipts once a
+    second (217, 232); and whether a node that is a program on a shared
+    instance drops the path in its own table as well (236, and the cases
+    read for it at the end of section 10).
+  - To say, each with what the node does: 217 (T is that of try 1 for both
+    waits), 219 (a dropped path counts as none until the relay is heard of
+    again), 220 and 224 (Reticulum's time for a path request bounds each
+    asking), 221 (each wake asks and drops for itself), 223 (a packet that
+    cannot be sent), 225 (a late proof) and 227 (two relays).
+  - To know: 218 and 222 (how the node learns of a path, and that nothing
+    runs while no wake is unfinished), 226 (the log), 228 and 229.
+  - Before a node of this stage meets them: a bridge has to prove
+    (`51adf14` of `push-new-form` or later), and an app that hosts its wake
+    address has to set it to prove all. Section 4 says what happens
+    otherwise.
+  - Not proven: no transport node and no slow link was in any run, the
+    node was a program on a shared instance in one case only, and the node
+    being misled a second time was not seen. The list is at the end of
+    section 10.
 - **What the hand-over as a Resource leaves for the standard** (section 6,
   points 186 to 192). To decide: whether a node limits what it accepts in
   one hand-over, as LXMF does and announces (187). To say or to know, each
@@ -4854,7 +4959,9 @@ The points go on from section 8.
     - **Tried on purpose,** on one computer: `tests/across_rig.py --near
       --ask` has both nodes ask, the near node in the second after the far
       node. It failed each of three times, in the same place and with the
-      same lines in both logs. So this is not the link's doing. It needs
+      same lines in both logs *(it passes since section 10 of this
+      report, which checks there what the node now does about it)*. So
+      this is not the link's doing. It needs
       two nodes that hear each other's questions about a third program
       that each of them is joined to, which no run before this one had.
     - **How long it lasts** (read from the same lines, not run). Until a
@@ -4862,7 +4969,9 @@ The points go on from section 8.
       bridge announces its `rfed.push` 30 or 40 seconds after its start,
       and then every 6 hours (point 196). A node that is misled after
       that first announce loses every wake through that bridge for up to
-      6 hours.
+      6 hours. *(No longer so: since section 10 of this report a wake
+      that is not proved drops the path and asks afresh, and in every run
+      of this case its second try was proved. Point 231.)*
     - **What the run does.** Both nodes take the bridge's `rfed.push` from
       the bridge's own announce, and neither asks the network for it. That
       is the wait of 30 or 40 seconds in every pass. Each pass checks at
@@ -4914,7 +5023,921 @@ The points go on from section 8.
 - **The access code with a bridge** (point 213).
 - **Transport nodes.** No program ran Reticulum's transport. What point
   214 tells was seen and tried only among programs with their transport
-  off, and with the timing forced only on one computer.
+  off, and with the timing forced only on one computer. *(Since section
+  10 of this report it was forced across the two computers too: point
+  233.)*
 - **The far node not translated.** On the M1 it ran under Rosetta. The
   node has run natively only on the M5.
 - **The old-version node, or more than two nodes,** across a link.
+
+## 10. Every wake is proved, and a wake that is not proved has three tries
+
+Written on 2026-11-23. Section 9 ended with wakes that were lost with
+nothing at the node to show it (point 214), and a wake was the one thing
+the standard sent with no acknowledgement. James decided the same day
+that it gets one: "We should know when a packet gets dropped." He chose
+"exponential back off", "3 tries max" and "checking for another path after
+the first failure", and to the question whether to build it into the node
+and the push bridges he said "Yes, build it". The standard has it at
+`70aa102`: section 6.3 from "The proof." on, the proof at a bridge in 6.4
+and at a device in 6.5. `DESIGN_PRINCIPLES.md` section 3 carries it as a
+decided exception to "no retries", for wakes alone.
+
+This section tells what was built, each check with its times, how 6.3 was
+read where it is silent, and what is not proven. Nothing in
+`RFed-spec-next` or in Reticulum-rust was changed. No app ran, no real
+push was sent, nothing of production or of the NAS was touched, and
+nothing was deployed or pushed.
+
+**One thing is built differently from 6.3 as it stands at `70aa102`.** The
+session that writes the standard read the build against stock RNS and
+asked for one more check: the node as a program on a shared Reticulum
+instance. That check showed that a node which asks the network at the
+moment it drops the path is answered from the very path it dropped, and
+then loses all three tries with the network never asked. So the node
+drops the path at the first failure and asks only when the wait before
+try 2 is over. The part "The node as a program on a shared instance"
+below tells it (points 235 to 237), and that session brings 6.3 up to
+date from it.
+
+### What was built
+
+**The node** (`rfed/wakes.py`, and one line of `rfed/node.py`). These are
+the steps as built. They are 6.3's, but for the moment at which the
+network is asked after the first failure:
+
+    T = the time Reticulum gives try 1 for its proof
+
+    try 1:  send the wake, asking Reticulum for its proof
+        the proof comes             ->  the wake is done
+        Reticulum reports no proof  ->  log it; drop the path to the relay
+    try 2:  when T has passed since that failure and a path is known,
+            send the wake in a new packet, asking for its proof
+        Reticulum reports no proof  ->  log it
+    try 3:  when 2T has passed since that failure,
+            send the wake in a new packet, asking for its proof
+        Reticulum reports no proof  ->  log "not delivered"; give the wake up
+
+    whenever a wake has no path to its relay (as it comes due, or when a
+    wait is over):
+        ask the network for one, and go on when it is known
+        none in Reticulum's own time for a path request
+                                    ->  log "not delivered: no path"; give the wake up
+
+- **Every wake packet keeps Reticulum's receipt.** "Proved" and "no proof"
+  are Reticulum's two calls on that receipt and come from nowhere else
+  (point 217).
+- **The node sets no time of its own.** T is the time Reticulum gave try
+  1: 12.0004 seconds to a relay one hop away on these interfaces, 18.0004
+  for two hops. The two waits are T and twice T, each counted from the
+  failure before it, with no random part. The wait for a path is bounded
+  by Reticulum's own time for a path request, 15 seconds here (point 220).
+- **After the first failure** the node drops the path (point 219). It asks
+  the network afresh when the wait before try 2 is over, and try 2 goes
+  when the answer is in (point 236). After the second failure it keeps the
+  path it has.
+- **Nothing is handed to Reticulum with no path known,** at any try. A
+  wake that comes due with no path, or for a bridge whose key the node
+  does not have, waits while the network is asked, and its first packet is
+  its try 1 (point 221). Where the key the node knows for a bridge address
+  does not make it an `rfed.push` address, nothing is sent and the wake is
+  given up, as before.
+- **One thread, and nothing that runs while no wake is unfinished** (point
+  222). No request and no callback of Reticulum's waits for a wake, as
+  before: each only leaves a note for the wake thread.
+- **Each try that is not proved, and each wake given up, is in the log
+  with its relay,** at a level a node shows by default (point 226). A wake
+  given up is never sent later, and nothing else follows from it: the
+  relay stays, and the item waits for the device.
+- **A wake that is not finished is in memory only.** A node that stops
+  forgets it and sends none at its next start (point 229).
+- **Nothing more:** no setting for the number of tries, no count for a
+  relay, no list of relays that failed, nothing on disk.
+
+`rfed/wakes.py` grew from 179 lines to 418. Sections 6.1 and 6.2 in it are
+as they were.
+
+**The two Rust bridges** (`RFed-rust`, branch `push-new-form`, commit
+`51adf14`, "Push bridges: rfed.push proves every packet that reaches it").
+Each bridge sets its `rfed.push` to prove all, with one call where the
+address is made (`set_proof_strategy(PROVE_ALL)`, in
+`apns-bridge/src/bridge.rs` and `fcm-bridge/src/bridge.rs`). The port of
+Reticulum under the bridges has that setting and proves by it, and
+nothing in Reticulum-rust was changed. Nothing else changes at a bridge:
+its old addresses prove nothing, and it does not look whether it has seen
+a wake before. The rest of the commit is comments, and a sentence in the
+Google bridge's README. The branch is unmerged and not pushed, as before.
+(The commit was first made as `9e1217e`. Its message said that a node
+sends a wake again "three times at most", which reads as four packets.
+The message was put right, the tree is the same, and the bridges were
+built again from `51adf14` before the runs that are counted here.)
+
+**The checks' own tools** (`tests/`). No app is part of this stage.
+
+- **The stand-in bridge** (`tests/bridge.py`) sets its `rfed.push` to
+  prove all. A check can tell it to prove nothing, or to leave its next n
+  packets unproved. It writes its push either way.
+- **A scripted device that hosts its wake address** sets it to prove all
+  (6.5), and can be told the same two things (`tests/device.py`).
+- **A line that keeps what passes.** A stand-in or a Rust bridge can join
+  the node through a line of the rig's that keeps every packet from either
+  side. A check reads the wake packets, the proofs and the path requests
+  from the line itself, and not from what either end says. The line can be
+  cut, and can go dead right behind the next packet. A dead line tells
+  neither end that the other has gone, so a relay can be stopped behind it
+  while the node keeps its path.
+- **`tests/run.py`:** the new runs `tries` and `shared`. `through_a_bridge`
+  and `no_path`, which `tests/bridges.py` runs against each Rust bridge
+  too, check the proof, and that a wake with no path waits.
+- **A shared instance** (`tests/shared.py`): a stock Reticulum in a process
+  of the rig, with an instance name and two ports of the run's own on
+  127.0.0.1. It holds the interfaces the node otherwise has, and the node
+  of the run `shared` joins it as a program does. Nothing of RFed is in
+  it, and no RNS utility is used.
+- **`tests/bridges.py`:** the proof at each Rust bridge, a wake whose
+  proof is lost, and the old addresses.
+- **`tests/stock.py`:** four checks of what the tries lean on in stock
+  RNS, with no RFed code in between. Its own addresses now come up two a
+  second at most (point 234).
+- **`tests/across_rig.py` and `tests/across.py`:** the proof in each part
+  of the two-computer run, and `--ask`, the case of point 214 with what
+  the node now does about it.
+
+### What the tested bridges were built from
+
+Built on the M5 in `push-build/`, as in section 8, from clones of the four
+repos. Each program says what it was built from, and the rig writes that
+into every run.
+
+| Program | Built from |
+|---|---|
+| The two bridges | `RFed-rust` `51adf14` (branch `push-new-form`), the clone clean at that commit |
+| The two unchanged bridges, for the database check | `RFed-rust` `e20c938` (`main`), as in section 8 |
+| Under all four | `Reticulum-rust` `d38cbbf`, `LXMF-rust` `4e1b396`, `app-links` `8dc3578`, as in section 8 |
+| The old-version node | the M5's build of 2026-10-18, as in section 8. Not rebuilt |
+| The Python node | `rfed/` as at RFed-python `3f846a1` |
+| The device | scripted, on stock RNS 1.5.2 and LXMF 1.1.1 |
+
+Each bridge says `51adf14d778f` for itself when asked (`--build`), and
+the clone it was built from is clean at that commit. The bridges' own unit
+tests pass as before, 44 at Apple's bridge and 39 at Google's. Nothing was
+built on the M1.
+
+### The checks
+
+Every time in these checks is Reticulum's own, as stock RNS 1.5.2 gives
+it: no check sets the time of a receipt or a constant of Reticulum's. So
+the run of a wake that is never proved takes its 73 seconds.
+
+| Program | Checks before | Now | Time now |
+|---|---|---|---|
+| `tests/run.py`, whole (25 runs; the new runs `tries` and `shared` are 20 and 7 of its checks, and `wakes` has one more) | 835 | 863 | 1,380 s (23 minutes) |
+| `tests/bridges.py`, whole | 207 | 219 | 229 s |
+| `tests/stock.py` | 39 | 43 | 224 s |
+| `tests/across_rig.py --near`, one pass | 42 | 46 | 46 s (35 with Google's bridge) |
+| `tests/across.py` from the M1, one pass | 47 | 51 | 55 s (45 with Google's bridge) |
+| `tests/across_rig.py --near --ask`, one pass | it failed, on purpose | 48 | 44 to 46 s |
+
+The new checks passed three times in a row on the M5: two rounds of
+`tests/stock.py`, `tests/run.py --only tries shared wakes bounds`,
+`tests/bridges.py --only apple-new google-new apple-old google-old` and
+`tests/across_rig.py --near` (43, 135, 191 and 46 checks), and a third
+round as the whole suites (43, 863, 219 and 46). None failed. All of it
+ran from the code as it is committed, after the change of the order told
+above; two earlier rounds with the first order had passed as well (43,
+128, 191 and 46 checks, twice) and are not counted.
+
+By the ten cases of the task, and an eleventh that was asked for later:
+
+1. **Proved at once.** Shown from what the node did: it writes "left ...
+   try 1" when it hands Reticulum the packet, and "was proved ... try 1"
+   only from Reticulum's own call on that packet's receipt, which
+   Reticulum makes once it has checked the proof.
+   - **Straight to a device** (`tries`, and each pass of the two-computer
+     run): one packet arrives at the wake address, which a scripted device
+     hosts and has set to prove all, and the node writes that the wake was
+     proved at its first try. In the passes of the two-computer run the
+     proof came after 1 ms on one computer, and after 10 to 13 ms across
+     the two.
+   - **Through the stand-in** (`tries`, `wakes`): one packet for its
+     `rfed.push` passes the line, one proof comes back and names that
+     packet's hash, one push is written.
+   - **Through each Rust bridge** (`tests/bridges.py`): the wakes are read
+     from the line between the node and the bridge. Each is one packet, and
+     the port of Reticulum under the bridge sent one proof for each, which
+     names the packet's hash and came after it. A proof's data is a
+     signature of 64 bytes, as stock Reticulum sends it. Stock RNS at the
+     node took each, and one push was written for each (point 230).
+2. **A relay that takes the packets and proves none** (the stand-in, told
+   to prove nothing; it writes its push all the same). Three packets pass
+   the line, each a new one with a hash of its own, and no fourth: none had
+   come a second after the wake was given up, and none in the half minute
+   for which the run's last case then watches the same line. The node
+   writes two notices
+   and then, as a warning, "was not delivered through the bridge ...: none
+   of its 3 tries was proved". The times are below. The relay is still
+   registered afterwards, and the message waits: the device's next hello
+   counts it.
+3. **The case that lost wakes in the two-computer run** has its own part
+   below.
+4. **A relay that has gone.** The node has the relay's path. Then the line
+   to the relay goes dead and the relay is stopped, so nothing tells the
+   node's Reticulum, and nobody answers for the relay. One packet leaves
+   the node. When Reticulum reports no proof, the node drops the path.
+   When T has passed it asks the network: one path request passes the
+   line. No answer comes, and when Reticulum's time for a path request is
+   over the node writes "was not delivered: no path to the bridge ... came
+   in the 15 s Reticulum gives a path request (1 of its tries had left)".
+   That is 27 seconds after the failure, T and the 15, and 39 after the
+   packet. No second packet left the node.
+5. **No path as the wake comes due.**
+   - **(a) The relay can be reached.** Checked as the first wake after the
+     restart of a node that runs no transport, whose Reticulum kept no
+     path. The node writes that the wake waits and that the network was
+     asked; Reticulum writes that it has the path; and only then the node
+     writes "left ... try 1". The wake is proved, and one packet arrived.
+     `wakes` has the same for a bridge whose announce the node has not
+     heard, with the stand-in and with each Rust bridge: the answer brings
+     the path and the key together.
+   - **(b) Nobody answers.** The wake address is hosted nowhere. The node
+     asks once, on each of its interfaces, and hands Reticulum no packet at
+     all: none for that address came from the node on any of four lines.
+     After 15 seconds it writes "was not delivered: no path ... (0 of its
+     tries had left)".
+6. **The packet arrived and its proof did not.**
+   - **With the stand-in,** told to leave its first packet unproved: two
+     packets leave the node, one proof comes back, for the second, and the
+     wake is done. Two pushes are written, with one id.
+   - **With each Rust bridge:** the line goes dead right behind the wake's
+     packet, so the bridge has the wake and its proof finds no way back.
+     Half a second later the line is back. Reticulum at the node reports
+     no proof, and the node drops the path. When T has passed it asks, has
+     the bridge's answer, and sends the wake again as a new packet, which
+     is proved. The bridge sent a proof for each of the two packets, and
+     wrote two pushes with one `id`, the same collapse id, and wakes that
+     open to the same thing (point 228).
+7. **One wake's failure and the others.** Wakes come due for one relay, a
+   stand-in that proves, every 1.2 seconds. One of them is left unproved.
+   - While that one is out, each of the 9 others goes at once and is
+     proved: a wake that waits for its proof holds up no other.
+   - A second before Reticulum's time for that proof is over, the line to
+     the relay goes dead, so that a wake that asks then gets no answer at
+     once. The failure is reported, and the node drops the path. Two wakes
+     come due meanwhile: each finds no path, asks, and waits, and no
+     packet for the relay leaves the node, on that line or on any other.
+   - The line is back. The next wake that comes due asks, the relay
+     answers, and the three that waited go, each as its try 1, and are
+     proved.
+   - The wake that was not proved goes again as its try 2 when T has
+     passed. A path is known by then, the one the other wakes' asking
+     brought, so it asks nothing itself. It is proved. Every wake arrived:
+     a push for each of the 13, and two with one id for the one that was
+     sent twice.
+   - The node asked the network for that relay three times: once for each
+     wake that came due and found no path (point 221).
+8. **A node that stops with a wake unfinished.** One wake is out and
+   unproved when the node is told to stop. The node writes "1 wake(s) were
+   not finished. They are forgotten: none is sent when the node starts
+   again", and its store has no table that could hold a wake. Started
+   again, it writes no line about that wake, no further packet for the
+   relay comes from it, and no further push is written, 27 seconds after
+   the wake's first packet, which is past the time its second would have
+   gone. The item is still there: the device's next hello counts it, and
+   the device fetches it.
+9. **The old forms.** A packet in an old form to an old address of a
+   bridge gets no proof. The rig keeps Reticulum's receipt of every packet
+   it sends a bridge itself. In the runs of the old forms it sent 48
+   packets straight to the old addresses of Apple's bridge and 32 to those
+   of Google's, and Reticulum reported no proof of any, each when its 12
+   seconds were over. In the runs of the new form all 34 packets it sent
+   to each bridge's `rfed.push` were proved, wakes for an address the
+   bridge does not know and packets of other forms among them, and of the
+   8 it sent to the old addresses none was. The four suites pass whole,
+   with the counts above.
+10. **The two-computer run from the M1** has its own part below.
+11. **The node as a program on a shared instance** (`shared`) has its own
+    part below. It was asked for after the first ten had passed.
+
+`tests/stock.py` has four more checks of what the tries lean on in stock
+RNS, with no RFed code in between:
+
+- A packet to an address that is set to prove all: Reticulum keeps a
+  receipt and gives it its time for the first hop and 6 seconds for each
+  hop (12.0004 s here), and calls the receipt's delivery callback when it
+  has the proof, 4 ms after the packet left.
+- `drop_path`: right after the call Reticulum still says that it has the
+  path, and has none 75 to 88 ms later, at its next look at its tables.
+- Asked afresh, the address's host answers with a new announce, Reticulum
+  hands it to the program's announce handler, and the next packet is
+  proved.
+- A packet to an address that proves nothing arrives all the same, and
+  Reticulum calls the receipt's timeout callback when its time is over,
+  12.97 to 13.00 s after the packet left. Its time for a path request is
+  15 s.
+
+The folders of the counted runs are on the M5 under `tests/runs/`, each
+with `result.json` and each node's output:
+
+- round 1: `stock-20261123-200056`, `rfed-20261123-200440`,
+  `bridges-20261123-200718` and `across-20261123-201047`;
+- round 2: `stock-20261123-201134`, `rfed-20261123-201519`,
+  `bridges-20261123-201757` and `across-20261123-202131`;
+- round 3, the whole suites: `stock-20261123-202218`,
+  `rfed-20261123-202603`, `bridges-20261123-204903`,
+  `across-20261123-205253` and, with Google's bridge,
+  `across-20261123-205340`;
+- the forced case on one computer: the six from `across-20261123-205416`
+  to `across-20261123-205802`;
+- the runs from the M1: the rig's part in the seven from
+  `across-20261123-205850` to `across-20261123-210409`, and the M1's own
+  results on the M1, in `across-20261123-205848` to
+  `across-20261123-210407`;
+- the node on a shared instance with the first order:
+  `rfed-20261123-194821`, and without the node's own note of the drop:
+  `rfed-20261123-195140`.
+
+### The times
+
+Seconds, over the three rounds on the M5, with a relay one hop away. The
+node's own count is what it writes in its log; the line is the rig's line
+between the node and the relay. The column "6.3 says" is 6.3 at `70aa102`,
+which has the node ask at the failure; where the new order moves a time,
+the row says so.
+
+| What | 6.3 says | Measured |
+|---|---|---|
+| T: what Reticulum gave try 1 for its proof | 12 | 12.0004 |
+| Reticulum's report of no proof, after the packet left | | 12.01 to 12.83 (12.97 to 13.00 in `tests/stock.py`) |
+| Try 2 after the report for try 1, by the node's own count | not before T | 12.010 to 12.015 |
+| Try 3 after the report for try 2, by the node's own count | not before 2T | 24.008 to 24.011 |
+| The second packet on the line, after the first | about 25 | 24.04 to 24.06 |
+| The third packet on the line, after the first | about 60 | 60.84 to 60.88 |
+| The wake given up, after it came due | about 75 | 72.94 to 73.00 |
+| A relay that has gone: given up, after the failure | 15; with the new order T and 15, so 27 | 27.011 to 27.017 |
+| and after the wake's one packet | about 27; with the new order about 39 | 39.03 to 40.04 |
+| No path as the wake comes due: given up | after 15 | 15.003 to 15.010 |
+| The proof lost once (stand-in): try 2 after the report | not before T | 12.011 to 12.013 |
+| The proof lost once (each Rust bridge): try 2 after the report | not before T | 12.008 to 12.015 |
+| The proof lost once (node on a shared instance): try 2 after the report | not before T | 12.019 to 12.020 |
+
+- **Neither wait has a random part.** Try 3 left within 11 ms of twice T
+  after the report. Try 2 leaves when T has passed and the answer to the
+  node's question is in: within 20 ms of T here, where the relay is on the
+  same computer.
+- **Reticulum's report comes up to a second and a quarter after T,**
+  because it looks at its receipts once a second (point 217). So the
+  second packet may leave 24 to 25.25 seconds after the first and the
+  third 60 to 62.5, and a wake that is never proved is given up 72 to
+  75.75 seconds after it came due (point 232).
+- **With two hops T is 18.0004 seconds.** The forced case below has it.
+
+### The case that lost wakes in section 9 (point 214)
+
+In section 9 a node could be misled about its way to a bridge. Its
+Reticulum took another node for the way, that node carries nothing, and
+every wake sent that way was lost, with nothing at the node to show it.
+`tests/across_rig.py --near --ask` forces it on one computer: both nodes
+ask the network for the bridge, the near node in the second after the far
+node. Before this stage that run failed each of three times.
+
+The same run now passes, and it checks what the node does about it. In
+every run:
+
+1. **The far node is misled.** When its wake comes due its way to the
+   bridge's `rfed.push` is "2 hops away via" the near node, and the near
+   node's log has the line with which it sent the bridge's announce on
+   ("answering waiting discovery path request").
+2. **Try 1 goes that way and is lost.** Reticulum gave it 18.0004 seconds
+   for its proof, since the way has two hops, and reports none.
+3. **The node writes the notice and drops the path.**
+4. **When T has passed since the failure, the node asks the network.** The
+   bridge answers, and the far node's Reticulum has "1 hops away" again,
+   over the bridge's own connection.
+5. **Try 2 goes the direct way when the answer is in, and is proved.** One
+   push is written, with the wake's id.
+
+Each outcome, with the code as built:
+
+| Run | T | Try 2, after the failure | The wake done, after its first packet |
+|---|---|---|---|
+| One computer, Apple's bridge, 1 | 18.0 s | 18.008 s, proved | 36.5 s |
+| One computer, Apple's bridge, 2 | 18.0 s | 18.011 s, proved | 36.4 s |
+| One computer, Apple's bridge, 3 | 18.0 s | 18.015 s, proved | 36.9 s |
+| One computer, Apple's bridge, 4 | 18.0 s | 18.015 s, proved | 37.0 s |
+| One computer, Apple's bridge, 5 | 18.0 s | 18.015 s, proved | 36.1 s |
+| One computer, Google's bridge | 18.0 s | 18.006 s, proved | 36.1 s |
+| Across the two computers, Apple's bridge, 1 | 18.0 s | 18.064 s, proved | 36.5 s |
+| Across the two computers, Apple's bridge, 2 | 18.0 s | 18.078 s, proved | 36.6 s |
+| Across the two computers, Apple's bridge, 3 | 18.0 s | 18.138 s, proved | 36.5 s |
+
+So nine of nine, and in none was the fresh answer the wrong one. One push
+was written in each.
+
+A pass on one computer is 48 checks and one from the M1 is 53, and none
+failed. Over each pass the near node sent one announce of the bridge on to
+the far node: the one that misled it. Eight more runs on one computer,
+made with the first order, where the node asked at the failure, ended the
+same way: try 2 went 18.005 to 18.011 s after the failure and was proved.
+
+**Why the fresh answer was the right one here** (read from both nodes'
+logs of these runs, and from RNS 1.5.2):
+
+- When the far node asks, 18 seconds after it dropped the path, its
+  Reticulum has no path to the bridge at all, so it takes the first
+  announce of the bridge that comes.
+- Its question reaches the bridge and the near node.
+- The bridge answers on the connection the question came on, with a new
+  announce, one hop away. That is the one the far node takes.
+- The near node cannot answer. It has the bridge's path for its own use,
+  but an instance with its transport off gives no path from its table, and
+  it writes "Ignoring path request ... no path known". It sends the far
+  node nothing more, because it takes in no announce of the bridge
+  afterwards: the bridge's answer went to the far node alone.
+
+**When it would be wrong again** (read, not seen). Point 214 needs two
+things to come together, and both would have to happen again after the
+fresh question:
+
+- a question of the far node's for the bridge that reaches the near node
+  while it has an earlier question for the bridge noted, whoever asked
+  that one. It keeps such a note for 45 seconds, or until it takes in an
+  announce of the bridge. The fresh question of a second wake, a moment
+  after that of a first, would be one; and
+- after it, an announce of the bridge that the near node takes in: the
+  answer to a question of the near node's own, or the bridge's own
+  announce every 6 hours.
+
+Then the near node would send that announce on. The far node would take
+it where it has no path at that moment, or where the announce was emitted
+in a later second than the one its path came from. Tries 2 and 3 of a wake
+would then both go the wrong way, since the path is dropped after the
+first failure only. That wake would end "not delivered" after its three
+tries, and say so in the log. The next wake begins with its own three
+tries and its own fresh question. So a node that is misled no longer
+loses wakes without a word, and the cases seen here cost one try and
+twice T, 36 seconds, each. Whether a node can stay misled for longer than
+one wake was not seen, and is not ruled out.
+
+### The node as a program on a shared instance
+
+Every run before this one gave the node a Reticulum of its own. A node
+can also be a program on a shared instance: another process on the
+computer holds the interfaces, and the node's Reticulum joins it and has
+none. The session that writes the standard read `rfed/wakes.py` against
+RNS 1.5.2 and expected the wakes of such a node to fail in one case, so
+it asked for case 6 again that way: the stand-in bridge leaves the wake's
+first packet unproved, and nothing is wrong with the path.
+
+**How it is run** (`tests/run.py --only shared`, on the M5, 127.0.0.1
+only). `tests/shared.py` is a stock Reticulum that comes up as a shared
+instance in a process of the rig, with the interface the node otherwise
+has and with ports of the run's own. The node is started with the same
+Reticulum config folder and so joins it. The run checks that this is so:
+the node's process listens nowhere, and every connection it holds is to
+the shared instance. The bridge joins the shared instance's interface
+through the rig's line, which keeps every packet. So what is read from
+the line is what left the shared instance, and what came back to it.
+
+**With the order of 6.3 at `70aa102`, the wake was lost** (the run of
+19:48, kept as it was seen). The node asked the network at the moment it
+dropped the path.
+
+| When | What happened |
+|---|---|
+| 19:48:23 | Try 1 leaves. The bridge has it, writes its push, and proves nothing. |
+| 19:48:35 | Reticulum reports no proof. The node drops the path, which drops it at the shared instance, and asks. The shared instance writes "Answering path request ..., path is known": it answers from the path it was just told to drop. |
+| 19:48:36 | The shared instance takes the path out ("timed out and was removed"). No path request left it: on the line there is none. |
+| 19:48:51 | The node heard no answer, since its own Reticulum had that announce already. When Reticulum's time for a path request is over (15.014 s after the failure) its own table still has the path, so try 2 leaves. The shared instance has no path for it and drops it. |
+| 19:49:03 | Reticulum reports no proof of try 2. |
+| 19:49:27 | Try 3 leaves, 24.010 s later, and ends at the shared instance too. |
+| 19:49:40 | "was not delivered ...: none of its 3 tries was proved" |
+
+On the line: one packet for the bridge, no proof, no path request. The
+bridge wrote one push. So the reading was right, in every step. The
+network was never asked, and two of the three tries never left the
+computer.
+
+**As built, the wake arrives.** The node drops the path at the failure and
+asks nothing then. When T has passed it asks. By then the shared instance
+has the path no longer, and passes the question on to the network: one
+path request for the bridge left it, 12.014 s after the failure. The bridge
+answers with a new announce, the node's own Reticulum takes it, and try 2
+goes 12.02 s after the failure and is proved. Two packets left the shared
+instance and one proof came back, for the second. The bridge wrote two
+pushes with one id.
+
+**The node's own table keeps the path, so the node's own note of the drop
+stays** (point 219). `drop_path` in a program on a shared instance tells
+the shared instance and leaves the program's own table as it is. The
+node was run once without its note, to see whether the new order makes it
+needless: try 2 then left unasked when T was over, 12.012 s after the
+failure, since the node's own Reticulum still said that it had the path.
+The shared instance had none and dropped the packet, and try 3 went the
+same way. With the note the node takes the relay to have no path, and
+asks.
+
+**The first wake after the node alone is started again.** The run stops
+the node and starts it again while the shared instance runs on. The
+node's own Reticulum then has no path to the bridge, and the shared
+instance has one. The wake waits and the node asks; the shared instance
+answers from its own table and asks the network nothing; try 1 goes when
+that answer is in, and is proved. That is the usual case for a program
+on a shared instance, and it is the same answer from the table that lost
+the wake above. There the table had just been told to drop the path.
+
+**What this run does not show.** One bridge, one hop from the shared
+instance, on one computer. The other cases of `tries` were not run on a
+shared instance, and "What is not proven" has what was read for them.
+
+### The two-computer run again
+
+From the M1, under the rules of section 9: one node process there, in
+folders of the run under the system's folder for temporary files, and
+everything else on the M5. Nothing was built on the M1, and no RNS
+utility, device, bridge or second node ran there.
+
+| Run from the M1 | Checks | Time |
+|---|---|---|
+| Apple's bridge, 1 | 51, none failed | 55.4 s |
+| Apple's bridge, 2 | 51, none failed | 55.3 s |
+| Apple's bridge, 3 | 51, none failed | 54.8 s |
+| Google's bridge | 51, none failed | 44.9 s |
+| The forced case (`--ask`), three times | 53 each, none failed | 53.7 s each |
+
+- **Every wake of the far node is proved across the link.** The far node
+  runs on the M1; the device that hosts its wake address, and the bridge,
+  run on the M5. The far node's Reticulum, stock RNS, took the device's
+  proof after 10 to 13 ms, and the proof that the port of Reticulum under
+  each bridge made after 8 to 45 ms, over the four passes. On one computer
+  each came after 1 ms.
+- **The case of point 214 can be forced across the two computers too**
+  (point 233): it was, in each of three runs, and each ended with try 2
+  proved. So it is not a thing of `--near` alone.
+- **A pass is 51 checks where section 9 had 47:** the proof of the wake
+  straight to a device at each node, the proof at the bridge, and that
+  each node's wake for one post is proved by itself.
+- **What it cost the M1.** The far node held 56 to 62 MB and used a
+  second and a half of processor time in each run. The computer's load
+  averages over a minute were 1.3 to 2.0 while the seven runs went, one
+  after the other.
+- **Left behind: nothing.** Each run checks at its end that the far node
+  is stopped, that its folders are deleted, that nothing listens where it
+  listened, and that nothing of the run still runs on the M5. After the
+  last one no process of a run was left on either computer.
+
+### What was read one way, and what was found
+
+Points 217 to 229 are readings of section 6.3 where it is silent or leaves
+a choice. Points 230 to 234 are what the checks found. Points 235 to 237
+are the check that was asked for later, and what it changed.
+
+217. **T is read from the receipt of try 1, and "no proof" is Reticulum's
+     call and nothing else.** Reticulum gives each packet's receipt its own
+     time for a proof when the packet is sent: its time for the first hop
+     and 6 seconds for each hop of the path it has then. It has no getter
+     for that time, so the node reads the receipt's attribute `timeout`
+     (section 5), once for each wake. Both waits of the wake go by that T,
+     also where the path it then has is shorter or longer; for the proof of
+     tries 2 and 3 Reticulum gives its own time, by the path each goes by.
+     "No proof" is the receipt's timeout callback. Reticulum makes that call
+     when the time is over, and also for a receipt it ends early because it
+     holds more than 1,024: the node treats both the same. Reticulum looks
+     at its receipts once a second, so its report comes up to a second and a
+     quarter after T is over (measured: 12.01 to 13.00 s after a packet
+     left, with T 12.0004).
+218. **"A path is known" is learnt from an announce handler, which is
+     registered only while a wake waits for a path.** When the first wake
+     comes to wait, the node registers a handler with Reticulum
+     (`Transport.register_announce_handler`, which is documented), with no
+     filter and with path responses. Reticulum then calls it for every
+     announce it takes in, after it has written the path. The handler does
+     one thing: where a wake waits for that address, it tells the wake
+     thread. When the last wake that waited has gone on or is given up,
+     the node takes the handler away again
+     (`Transport.deregister_announce_handler`, documented).
+     - **Why this and not `Transport.await_path`:** that call looks every
+       50 ms inside and holds a thread for each wake that waits.
+     - **Why no filter:** one handler then serves both kinds of relay, a
+       device's wake address and a bridge. And an address that a device
+       named as its bridge and that is no `rfed.push` address is found out
+       as soon as its announce is in, not only when the time for the path
+       request is over.
+     - **Why not registered for good:** Reticulum starts a thread of its
+       own for each call of a handler. With no filter that would be one
+       short thread for every announce the node ever takes in, whoever's
+       it is, to look an address up in an empty table.
+     - **What the registering costs:** the wake is noted as waiting and
+       the handler is registered before the network is asked, so the
+       answer finds both. An announce of the relay that Reticulum takes in
+       in the instant between the node's look for a path and the
+       registering is not passed on (it was not forced; see "What is not
+       proven"). And Reticulum's `deregister_announce_handler` runs
+       Python's garbage collector each time, which the node so does once
+       when the last wake that waited goes on.
+     - The answer to the node's own question is not held back by
+       Reticulum's ingress control (point 234).
+     - No check sees the handler come and go: that is read from the code.
+219. **The node notes a dropped path itself, until it hears of the relay
+     again.** `Reticulum.drop_path` (not documented: section 5) is what
+     RNS's own `rnpath -d` calls. What it does depends on where the node
+     runs.
+     - **With a Reticulum of its own,** the call marks the path as over,
+       and the path is gone at Reticulum's next look at its tables, up to
+       a quarter of a second later (`tests/stock.py` measures it). In that
+       time `has_path` still says yes.
+     - **As a program on a shared instance,** the call tells the shared
+       instance, which does the same, and leaves the node's own table as
+       it is. There `has_path` goes on saying yes (seen in the run
+       `shared`: point 236).
+
+     So the node keeps the address of a relay whose path it dropped. It
+     takes that relay to have no path until a wake waits for it and
+     Reticulum hands the node an announce of that address, or until
+     Reticulum's own time for a path request is over for the wake that
+     asked. From then on Reticulum's own table says what there is. The
+     note is in memory, and ends at the latest with the last wake that
+     waits for that relay. Without it a wake would go out
+     on the path that had just failed: another wake for the same relay in
+     that quarter second, and on a shared instance try 2 of the same wake.
+     By reading, a packet sent on a path that is marked as over also makes
+     Reticulum keep that path, where it has more than one hop.
+220. **The bound on waiting for a path is the one Reticulum's own path
+     discovery takes:** the larger of `Transport.PATH_REQUEST_TIMEOUT` (15
+     seconds; not documented: section 5) and
+     `Reticulum.get_medium_path_timeout()` (documented; 6.0008 seconds on
+     these interfaces). When that time is over the node looks once more
+     whether a path is known, and gives the wake up only if none is. The
+     log line of a wake given up so says how many of its tries had left.
+221. **A wake that comes due with no path waits for one, and its first
+     packet is try 1** (the reading given with the task; before this stage
+     such a wake was dropped at once). Each wake asks for itself: three
+     wakes that find no path to one relay are three path requests. A wake
+     whose first try failed asks when its wait before try 2 is over,
+     unless a path is known by then, which another wake's asking may have
+     brought (case 7). Point 53 said that nothing spaces the asking, and
+     that still holds. A wake does not ask again while its own asking is
+     under way. Each wake also drops the path at its own first failure,
+     whoever's asking brought that path. Where a second wake's first try
+     fails after the first one's asking has brought a new path, the second
+     drops that path too: one more asking and, as far as the checks show,
+     no loss.
+222. **Nothing runs while no wake is unfinished.** One thread handles every
+     wake. It waits on a queue for the next thing: a wake that comes due,
+     one of Reticulum's two calls on a receipt, an announce for an address
+     a wake waits for. The waits (T, twice T, and the bound of point 220)
+     are one-shot timers in one list, ordered by when they end, and the
+     thread's wait on the queue ends with the first of them. A timer whose
+     wake is done is thrown away when it comes up. With no wake unfinished
+     the list is empty, no handler is registered with Reticulum (point
+     218), and the thread waits on the queue with no end time. There is no
+     thread for each wake and nothing that looks at the unfinished wakes
+     every so often.
+223. **A packet that Reticulum cannot send at all** (`Packet.send` returns
+     false, and there is no receipt): the wake is given up at once and the
+     log says so, as a warning. With no receipt there is no time of
+     Reticulum's to wait by, and the node has none of its own. This was not
+     made to happen in a check: with a path known, stock RNS returns a
+     receipt.
+224. **When a wait is over and the relay has no path,** the node asks the
+     network, with Reticulum's time for a path request as the bound, and
+     the try goes when the answer is in. Before try 2 that is the usual
+     course, since the path was dropped. Before try 3 it happens where the
+     path was lost again in between. So the bound of point 220 holds for
+     each asking, not for the wake as a whole.
+225. **A proof that comes after Reticulum has reported none** cannot reach
+     the node: Reticulum has let the receipt go by then, and drops the
+     proof. The wake is tried again, and the relay gets it twice. That is
+     the case 6.4 names (two pushes with one id), and it was checked with
+     a proof that was lost outright.
+226. **The log's words and levels.** A try that is not proved is a notice;
+     a wake given up is a warning. Both name the wake address, the first 8
+     hex digits of the item's hash, and the relay, and a node shows both at
+     Reticulum's default log level. A wake that leaves, one that is proved,
+     and one that waits for a path are lines at "verbose", so a node that
+     runs at the default level writes nothing for a wake that is proved at
+     once. The lines:
+
+         A wake for <wake address> (item 1a2b3c4d) was not proved, through
+           the bridge <address>: try 1 of 3, for whose proof Reticulum gave
+           12.000 s. The path to the bridge <address> is dropped. Try 2
+           goes when 12 s have passed and a path is known: with none known
+           then, the network is asked
+         ... was not proved, ...: try 2 of 3. Try 3 goes when 24 s have
+           passed
+         ... was not delivered through the bridge <address>: none of its 3
+           tries was proved
+         ... was not delivered: no path to the bridge <address> came in the
+           15 s Reticulum gives a path request (1 of its tries had left)
+
+227. **A device with two relays:** the wake tries for each relay by itself.
+     One relay's proof does not end the tries at the other, and one relay's
+     failure does not touch the other.
+228. **Every try carries the same `id`, in a new packet.** Through a bridge
+     the wake inside is encrypted to the alias anew for each try, so no two
+     tries are the same bytes. The bridge writes a push for each, with the
+     one `id`.
+229. **A node that stops says how many wakes it forgets,** as one notice.
+     The task did not ask for the line. It is there so that a node's log
+     shows that wakes were under way when it stopped.
+230. **The port of Reticulum under the Rust bridges proves as stock RNS
+     does, and stock RNS at the node takes its proof.** The task said to
+     stop if it did not, and it did. One call at each bridge sets
+     `rfed.push` to prove all; nothing in Reticulum-rust was changed. Read
+     from the line, each proof names the hash of the packet it proves,
+     came after that packet, and carries 64 bytes of data, a signature,
+     which is the form stock Reticulum sends by default. A wake for an
+     address the bridge holds no token for is proved like any other, as
+     6.4 says. The old addresses prove nothing: Reticulum at the rig
+     reported no proof of any packet it sent straight to them.
+231. **The case of point 214, forced: in every run try 1 was lost and try
+     2 was proved.** Nine runs with the code as built, six on one computer
+     and three across the two. Eight more with the
+     first order, where the node asked at the failure, ended the same
+     way. The part above tells each, why the fresh answer was right, and
+     what would make it wrong again.
+232. **The times are Reticulum's.** To a relay one hop away T was 12.0004
+     seconds in every run, and Reticulum's time for a path request 15.
+     Since Reticulum looks at its receipts once a second, the second
+     packet may leave 24 to 25.25 seconds after the first, the third 60
+     to 62.5, and a wake that is never proved is given up 72 to 75.75
+     seconds after it came due. The measured ones are in those ranges,
+     and 6.3's "about 25", "about 60" and "about 75" hold. A relay that
+     has gone is given up later than 6.3 at `70aa102` says: 39.0 to 40.0
+     seconds after the wake's one packet, against its "about 27" (point
+     237).
+233. **The case of point 214 can be forced across the two computers as
+     well, and there too try 2 was proved.** `tests/across.py --ask` from
+     the M1 misled the far node, the one on the M1, in each of three runs.
+     Try 1 ended at the near node on the M5. Try 2 went the direct way
+     across the link, 18.06 to 18.14 s after the failure, and was proved.
+     A proof took 8 to 45 ms across the link, and 1 ms on one computer.
+234. **Reticulum holds back announces that come fast, but not the answer
+     to the node's own question.** Met while the four checks of
+     `tests/stock.py` were written: the fifth announce of a new address
+     within a second was not handed to the program. RNS 1.5.2 counts the
+     announces that arrive on an interface (`Interface.py`,
+     `should_ingress_limit`). From the third on, where they have come at
+     more than 3 a second on an interface less than two hours old (10 a
+     second on an older one), it holds back those of addresses it has no
+     path to, for 15 seconds at least, and lets them out one every 5
+     seconds. An announce of an address the instance itself has asked for
+     is let through (`Transport.py`, lines 1819 to 1825). A wake's node
+     asks before it waits, so the answer it waits for is not held back.
+     The checks' own addresses now come up two a second at most.
+235. **A node that asks at the failure is answered from the path it has
+     just dropped, where it is a program on a shared instance.** Seen as
+     the session that writes the standard had read it from RNS 1.5.2, in
+     the run kept above.
+     - `drop_path` there only marks the path at the shared instance,
+       which takes it out at its next look at its tables.
+     - The node's question reaches the shared instance before that. A
+       shared instance answers a program of its own from a path it has,
+       with the announce it kept, and asks no interface.
+     - The node's own Reticulum has had that announce, takes nothing in,
+       and so calls no handler.
+     - Then the shared instance takes the path out.
+
+     Nobody asked the network. Tries 2 and 3 ended at the shared
+     instance, which had no path for them, and the wake was lost with
+     "none of its 3 tries was proved" in the log, though only its first
+     proof was missing.
+236. **So the node drops the path at the failure and asks when the wait
+     before try 2 is over.** That is the one place where the build and 6.3
+     at `70aa102` part in what the node does. Seen with it: the question
+     left the shared instance 12.014 s after the failure, the bridge answered,
+     and try 2 was proved. Two things were weighed with it.
+     - **The node's own note of the drop stays.** Run once without it,
+       try 2 left unasked when T was over and was lost, since on a shared
+       instance the node's own table keeps the path (point 219).
+     - **The node's own table is left alone.** The session that writes the
+       standard named one more step for the case that try 2 leaves late:
+       to drop the path in the node's own table as well, where it is a
+       program on a shared instance. Try 2 did not leave late here, where
+       the bridge answers with a new announce. So that step was not built
+       and not tried. "What is not proven" has two cases, read and not
+       run, where it would make a difference.
+237. **What else the new order changes.**
+     - **A relay that has gone is given up later.** The node learns that
+       nobody answers when T and Reticulum's time for a path request have
+       both passed since the failure, 27 seconds here. Asked at the
+       failure it took the 15 alone.
+     - **Try 2 goes when the answer is in,** which is after T by the time
+       the answer takes: 10 to 20 ms here. Asked at the failure, the
+       answer had the whole of T to come in. On a slow link that can be up
+       to Reticulum's time for a path request more.
+     - **Another wake may ask first.** A wake that comes due for the same
+       relay during the wait finds no path and asks for itself, then. The
+       wake that failed then finds a path when its wait is over, and asks
+       nothing (case 7).
+     - **With a Reticulum of its own, the wake's own asking no longer
+       meets the path it dropped.** A dropped path stays in the table for
+       up to a quarter of a second. Asked at the failure, an answer that
+       came in that time and carried an announce the node had seen would
+       not be taken in; the path would then go, and the wake would end
+       "no path" with its relay in reach. The session that writes the
+       standard read that too. It was never seen, and the asking now
+       comes T later.
+
+### Where the build and section 6.3 part
+
+Section 6.3 is 6.3 at `70aa102`. One of these is a difference in what the
+node does; the others are places where 6.3 is silent or less exact.
+
+- **When the network is asked after the first failure.** 6.3 has the node
+  drop the path and ask at once. The build drops the path at once and asks
+  when the wait before try 2 is over (points 235 to 237).
+- **"A path is known"** has one more condition after the node's own drop:
+  the relay counts as having no path until the node is handed an announce
+  of it, or Reticulum's time for the path request is over (point 219).
+- **Reticulum's time for a path request bounds each asking,** not the
+  wake as a whole (point 224).
+- **T is the time of try 1 for every wait of the wake.** Reticulum gives
+  tries 2 and 3 their own time for a proof, by the path they go by. In
+  the forced case T was 18 seconds and try 2, on the direct way, had 12
+  for its proof (point 217).
+- **Reticulum's report of no proof comes up to a second and a quarter
+  after T.** The waits count from the report, as 6.3 says ("since that
+  failure"), so the tries are that much further apart than T and twice T.
+- **A packet that Reticulum cannot send** ends the wake at once (point
+  223).
+- **A proof that comes after Reticulum reported none** is dropped by
+  Reticulum, and the wake is sent again (point 225).
+- **Each wake drops the path at its own first failure,** whoever's asking
+  brought that path (point 221).
+- **The log** (point 226), **two relays** (point 227) and **the line a
+  stopping node writes** (point 229) are the build's own.
+
+### What is not proven
+
+- **No app and no real push.** The device that hosts its wake address and
+  proves all (6.5) is the checks' scripted one. No app sets a wake address
+  to prove all yet, and a node's wake straight to such an app will go
+  unproved three times and be logged as not delivered, though it arrived
+  each time. The bridges wrote their pushes to a file.
+- **Nothing was deployed or pushed.** `push-new-form` is unmerged. The
+  proof was not seen through production's gateway, which is a transport
+  node on the port of Reticulum: there a proof has to be carried back
+  through it.
+- **No transport node was in any run.** A transport node answers a path
+  request from its own table. So a fresh question may bring back the same
+  way that failed, and tries 2 and 3 then go that way too. And a relay
+  that has gone behind a transport node would take three packets and end
+  "not delivered", where the check here ended "no path" after one.
+- **No slow link.** On LoRa both of Reticulum's times are longer. Nothing
+  of that was run.
+- **On a shared instance: one case, one bridge, one computer.** The other
+  cases of `tries` were not run that way. Three were read from RNS 1.5.2
+  and the code, and not run:
+  - **A relay that has gone.** The node's own table keeps the path. So
+    when the time for the path request is over the node finds a path and
+    sends try 2, and then try 3. Both end at the shared instance, which
+    has none. The wake ends "none of its 3 tries was proved", where a
+    node with a Reticulum of its own ends "no path" after one packet.
+  - **A transport node that answers from its store.** Its answer carries
+    an announce the node's own Reticulum has had, so the node is handed
+    nothing. Try 2 then leaves when Reticulum's time for a path request
+    is over, 15 seconds late, and by then the shared instance has a path
+    for it.
+  - **Another wake for the same relay in the quarter second after the
+    drop** asks at once and is answered from the dropped path, as in
+    point 235. It goes on when the asking of the wake that failed brings
+    a new announce, T after the failure.
+
+  Dropping the path in the node's own table as well (point 236) would end
+  the first two. It was not built, since the run did not need it.
+- **The node being misled again after its fresh question** was not seen,
+  in nine runs of the forced case. The part above says what it would
+  take.
+- **A relay joined to the node itself, that stops.** In the check the
+  line to the relay goes dead first, so the node keeps its path. Where
+  the relay's own connection to the node closes, Reticulum takes the path
+  out by itself within some seconds, and the wake goes the way of case
+  5(b). That was read from Reticulum, not run.
+- **A packet that Reticulum cannot send** was not made to happen.
+- **More than 1,024 wakes out at once.** Reticulum keeps 1,024 receipts at
+  most, for all the packets of the instance, and ends the oldest early,
+  which counts as no proof (6.3). By reading, a burst of more wakes than
+  that, sent faster than their proofs come back, has its oldest reported
+  unproved at Reticulum's next look, a second later at most, though their
+  packets may have arrived. Each of those drops the path and goes again
+  after T, so the relay gets them twice or three times. Not run: the most
+  that were out together in a check was a handful. For the standard to
+  weigh, since 6.3 says to treat a receipt that is ended early like any
+  other failure.
+- **A wake that comes due in the quarter second after a drop,** at a node
+  with a Reticulum of its own. It asks at once, while the dropped path is
+  still in the table. While a path is in its table, Reticulum takes in a
+  new announce of that address only if it was emitted in a later whole
+  second than the one the path came from. An answer emitted in that same
+  second is not taken in, and the path then goes. That wake goes on when
+  the asking of the wake that failed brings an answer, T after the
+  failure. Where T is longer than Reticulum's time for a path request it
+  is given up with "no path" before that. Read from RNS 1.5.2
+  (`Transport.py`, where an announce is weighed against the path in the
+  table); neither seen nor forced.
+- **An announce in the instant between the node's look for a path and
+  the registering of its handler** is not passed on to the wake (point
+  218). By reading, the wake then goes on when Reticulum's time for the
+  path request is over, 15 seconds late, and is not lost. Not forced.
+- **That the handler is taken away when no wake waits** is read from the
+  code. No check sees Reticulum's list of handlers inside the node.
