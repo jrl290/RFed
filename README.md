@@ -76,7 +76,8 @@ All of it comes with the limits, lifetimes and settings of section 10. That is
 everything the standard asks of a node. A push bridge (section 6.4) is
 another program and is not here: a node only sends it packets. Today's two
 bridges, in RFed-rust, take section 6.4 on a branch there, and set their
-`rfed.push` to prove all; the checks for them are here (`tests/bridges.py`).
+`rfed.push` to prove all, and their old removal address too (section 11);
+the checks for them are here (`tests/bridges.py`).
 The apps are not here either. `REPORT.md` says what is built, how it was
 checked, what is left for a bridge and for the apps, and where the standard
 had to be read one way.

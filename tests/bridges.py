@@ -12,7 +12,10 @@ neither Apple nor Google, holds no key of anybody's, and is stopped with the run
     apple-old, google-old   the old forms, which must not change: each way to register and to
                             remove a token, an old wake and the push it gives, a wake for a
                             receiver the bridge does not know. A scripted device on stock RNS
-                            sends them; no node is needed.
+                            sends them; no node is needed. And what section 11 adds to them:
+                            the old removal address proves every packet that reaches it, the
+                            removal an app sends when it changes to the new form among them,
+                            and the other old addresses prove nothing.
     apple-new, google-new   the new form. The checks of sections 6.3 and 6.4 that tests/run.py
                             runs against the stand-in (through_a_bridge, no_path), with the Rust
                             bridge in the stand-in's place: the Python node, scripted devices on
@@ -23,8 +26,9 @@ neither Apple nor Google, holds no key of anybody's, and is stopped with the run
                             once, a restart, and a token's year. And the proof (section 6.3):
                             every wake packet is proved by the bridge's rfed.push and the proof
                             taken by stock RNS at the node; a wake whose proof is lost on the way
-                            is sent again and gives two pushes with one id; the old addresses
-                            prove nothing.
+                            is sent again and gives two pushes with one id; of the old addresses
+                            the removal address proves every packet too (section 11), and the
+                            others prove nothing.
     apple-db, google-db     a database written by the bridge as it is on RFed-rust's main, opened
                             by the bridge with the new form, and then by the unchanged one again.
     apple-real, google-real a real old-version node (the program RFed-rust built on this machine
@@ -39,6 +43,7 @@ import base64
 import json
 import os
 import sys
+import threading
 import time
 from urllib.parse import quote
 
@@ -58,6 +63,7 @@ YEAR = 365 * 24 * 60 * 60       # section 10: a year is 365 days
 ADDRESSES = {"apple": ["apns.relay", "apns.register", "rfed.apns", "apns.unregister", "rfed.push"],
              "google": ["rfed.notify", "fcm.register", "fcm.unregister", "rfed.push"]}
 OLD_WAKES = {"apple": "apns.relay", "google": "rfed.notify"}        # where each bridge takes an old wake
+REMOVALS = {"apple": "apns.unregister", "google": "fcm.unregister"}  # each bridge's old removal address, which proves all (section 11)
 # The port of Reticulum under the bridges sends a program's own announces one at a time on a connection,
 # ten seconds apart (its Transport: OWN_ANNOUNCE_SPACING_SECS). The last of five leaves 40 s after the start.
 ANNOUNCES_BOUND = 75.0
@@ -91,6 +97,68 @@ def tells(bridge, text, send):
     if link is not None:
         link.teardown()
     return found
+
+
+def proved(bridge, at, value, text):
+    """Send one packet straight to the bridge's `at`, as an app sends its old removal (RFed.md section
+    11), and wait for the line with `text` that the bridge then writes, and for what stock RNS at the
+    rig says of the packet's proof. [True when the bridge wrote the line, the seconds from the send
+    to the proof, or None where Reticulum reported none]."""
+    mark = len(bridge.lines)
+    bridge.packet(at, value)
+    receipt = bridge.sent[-1][1]
+    said = bool(bridge.wait_lines(text, 1, mark))
+    ended = threading.Event()
+    if receipt:
+        receipt.set_delivery_callback(lambda _: ended.set())
+        receipt.set_timeout_callback(lambda _: ended.set())
+        if receipt.get_status() == RNS.PacketReceipt.SENT:
+            # UNDOCUMENTED attribute `PacketReceipt.timeout`, as in RustBridge.proofs: the time Reticulum gave this receipt.
+            ended.wait(receipt.timeout + NETWORK_BOUND)
+    return [said, round(receipt.get_rtt(), 3) if receipt and receipt.get_status() == RNS.PacketReceipt.DELIVERED else None]
+
+
+def removal_proved(c, bridge, register):
+    """The removal an app sends when it changes to the new form (RFed.md section 11, Appendix B item 20):
+    one packet straight to the bridge's old removal address, which proves every packet that reaches it
+    (section 6.4). A removal of a token, one where there is none, and packets of other forms, each
+    handled and logged as before. `register(subscriber)` files a token for a subscriber hash in the
+    old form."""
+    at = REMOVALS[bridge.kind]
+    skipped = "skipped   receiver={} (no APNs token registered)" if bridge.kind == "apple" else "skipped   receiver={} (no FCM token registered)"
+
+    def table():
+        return bridge.rows("SELECT * FROM tokens ORDER BY subscriber_hash")
+
+    def filed(subscriber):
+        return bool(bridge.rows("SELECT 1 FROM tokens WHERE subscriber_hash = ?", (subscriber.hex(),)))
+
+    subscriber = os.urandom(16)
+    register(subscriber)
+    there, before = filed(subscriber), len(bridge.pushed())
+    said, rtt = proved(bridge, at, {"subscriber_hash": subscriber}, f"{at}: removed for {subscriber.hex()}")
+    gone = not filed(subscriber)
+    woken = tells(bridge, skipped.format(subscriber.hex()),
+                  lambda: bridge.packet(OLD_WAKES[bridge.kind], {"receiver": subscriber, "message": os.urandom(32)}))
+    time.sleep(QUIET)
+    c.check("11", f"the removal as an app sends it when it changes to the new form: the map {{subscriber_hash}} as one packet straight to "
+                  f"{at}, for a subscriber hash with a token filed, is proved: stock RNS at the rig had the proof {rtt} s after the send. "
+                  f"The bridge removed the token and said so, as before, and an old wake for that subscriber hash is then skipped and "
+                  f"gives no push", there and said and rtt is not None and gone and woken and len(bridge.pushed()) == before,
+            [there, said, rtt, gone, woken, bridge.pushed()[before:]])
+
+    subscriber, rows = os.urandom(16), table()
+    said, rtt = proved(bridge, at, {"subscriber_hash": subscriber}, f"{at}: not found for {subscriber.hex()}")
+    c.check("11", f"the same removal for a subscriber hash with no token filed is proved like any other ({rtt} s), and changes nothing: "
+                  f"the bridge says as before that it found none, and its table of tokens is as it was ({len(rows)} rows)",
+            said and rtt is not None and table() == rows, [said, rtt, len(rows), len(table())])
+
+    rows, got = table(), []
+    for wrong, why in (({"subscriber_hash": subscriber[:8]}, "subscriber_hash must be 16 bytes"), (b"\xc1 no msgpack", "cannot parse msgpack map")):
+        got.append(proved(bridge, at, wrong, f"{at}: rejected — {why}"))
+    c.check("11", f"a packet of another form at {at}, a map whose subscriber hash is not 16 bytes and bytes that are no msgpack, is proved "
+                  f"like any other ({' and '.join(f'{rtt} s' for _, rtt in got)}), is refused in the log as before, and changes nothing",
+            all(said and rtt is not None for said, rtt in got) and table() == rows, [got, len(rows), len(table())])
 
 
 def heard(rig, bridge):
@@ -193,6 +261,8 @@ def old_apple(rig, c, bridge):
                     lambda: bridge.packet("apns.unregister", {"subscriber_hash": subscriber[:8]}))
     c.check(OLD, "apns.unregister does not read a token in its map: the subscriber's token is removed. A subscriber hash that is not "
                  "16 bytes is refused in the log", gone and filed(subscriber) is None and refused, [gone, filed(subscriber), refused])
+    removal_proved(c, bridge, lambda subscriber: registered("apns.register", False, subscriber,
+                                                            {"subscriber_hash": subscriber, "apns_token": token()}, "production"))
 
     # ---- an old wake, and the push it gives
     def line(host, token, rfed, collapse=None):
@@ -316,6 +386,7 @@ def old_google(rig, c, bridge):
                     lambda: bridge.packet("fcm.unregister", {"subscriber_hash": subscriber[:8]}))
     c.check(OLD, "fcm.unregister does not read a token in its map: the subscriber's token is removed. A subscriber hash that is not "
                  "16 bytes is refused in the log", gone and filed(subscriber) is None and refused, [gone, filed(subscriber), refused])
+    removal_proved(c, bridge, lambda subscriber: registered(False, subscriber, {"subscriber_hash": subscriber, "fcm_token": token()}))
 
     # ---- an old wake, and the push it gives
     def line(token, data):
@@ -392,11 +463,16 @@ def old_run(kind):
                      f"was), and an old wake gives the same push as before", bridge.stopped(how) and rows and again == rows and lines == expected(),
                 [how, len(rows), len(again), lines])
         proofs = bridge.proofs()
-        c.check(OLD, f"the bridge's old addresses prove nothing, as before: of the {sum(sum(each) for each in proofs.values())} packets "
+        removal = proofs.pop(REMOVALS[kind], [0, 0])
+        c.check("11", f"the bridge's old removal address proves every packet that reaches it: stock RNS at the rig has the proof of each of "
+                      f"the {sum(removal)} packets it sent straight to {REMOVALS[kind]} in this run, removals of a token and of none, maps "
+                      f"with a token in them, and packets of other forms", removal[0] > 0 and removal[1] == 0, removal)
+        others = [name for name in ADDRESSES[kind] if name not in (REMOVALS[kind], "rfed.push")]
+        c.check(OLD, f"the bridge's other old addresses prove nothing, as before: of the {sum(sum(each) for each in proofs.values())} packets "
                      f"the rig sent straight to them in this run ({', '.join(f'{sum(each)} to {name}' for name, each in proofs.items())}), "
                      f"none was proved. Stock RNS at the rig kept a receipt for each, and reported each unproved when its time for a "
                      f"proof was over ({proof_time(bridge.address):.0f} s to an address one hop away)",
-                proofs and "rfed.push" not in proofs and all(proved == 0 and unproved > 0 for proved, unproved in proofs.values()), proofs)
+                sorted(proofs) == sorted(others) and all(proved == 0 and unproved > 0 for proved, unproved in proofs.values()), proofs)
         panics = [line for line in bridge.lines if "panicked" in line or "PANIC" in line]
         c.check(OLD, "the bridge wrote no panic", not panics, panics[:3])
     return body
@@ -926,14 +1002,16 @@ def new_run(kind):
         c.check("node", f"the second {late.label.removeprefix('the ')} stops when it is told to", late.stopped(how), how)
         proofs = bridge.proofs()
         new = proofs.pop("rfed.push", [0, 0])
+        removal = proofs.pop(REMOVALS[kind], [0, 0])
         c.check("6.4", f"({bridge.label}) rfed.push proves every packet that reaches it and opens there, whatever it holds and whatever "
                        f"the bridge does with it: stock RNS at the rig has the proof of each of the {new[0]} packets it sent there "
                        f"itself in this run, wakes for an address the bridge does not know and packets of other forms among them. "
-                       f"The bridge's old addresses prove nothing, as before: of the {sum(sum(each) for each in proofs.values())} "
-                       f"packets the rig sent straight to them "
+                       f"Of the bridge's old addresses, its removal address {REMOVALS[kind]} proves all in the same way (section 11): "
+                       f"every packet the rig sent straight to it was proved ({removal[0]} of {sum(removal)}). The others prove nothing, "
+                       f"as before: of the {sum(sum(each) for each in proofs.values())} packets the rig sent straight to them "
                        f"({', '.join(f'{sum(each)} to {name}' for name, each in proofs.items())}), none was proved",
-                new[0] > 0 and new[1] == 0 and proofs and all(proved == 0 and unproved > 0 for proved, unproved in proofs.values()),
-                [new, proofs])
+                new[0] > 0 and new[1] == 0 and removal[0] > 0 and removal[1] == 0 and proofs
+                and all(proved == 0 and unproved > 0 for proved, unproved in proofs.values()), [new, removal, proofs])
         sockets = bridge.sockets()
         c.check("6.4", f"({bridge.label}) after all those pushes every network socket the bridge holds is on 127.0.0.1: it contacted "
                        f"neither Apple nor Google", sockets and all("127.0.0.1:" in each and "->127.0.0.1:" in each for each in sockets), sockets)
