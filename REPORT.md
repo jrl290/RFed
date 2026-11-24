@@ -6424,3 +6424,106 @@ unmerged.
      of the run runs or listens on the M5 now. The apps session's port and
      folders there were not used; what runs there now is its own run,
      started at 13:25:26, after this one had ended.
+
+## 13. A device stamps at 8, and LXMF's flexibility of 8 is for good
+
+Written on 2026-11-24. The apps' move found that a moved phone stamped its
+upload on the link at the cost LXMF announces, 16: 256 times the work of 8,
+and on the M5 one upload took 3 s and the next 69 s. James answered: "You
+can put the stock LXMF default to the LXMF default. I want to keep our RFed
+node at 8. Retichat makes heavy use of RFed. I want to provide a good
+experience while I'm trying to increase adoption". The standard reads it as
+two costs, from `b8535b5` (section 8, and Appendix B item 24 with its
+reading). LXMF's cost stays at its default of 16, which any LXMF app stamps
+for. A device of this standard stamps at 8, the announced cost less the
+announced flexibility. The 8 is LXMF's flexibility as `f401bd6` set it,
+now kept for good and not only for the transition: LXMF hands a peer only
+what that peer takes, so with LXMF's own flexibility of 3 a chat stamped at
+8 would stay at its first node. The node's behaviour did not change. What
+changed is what its code and checks say the 8 is for, and one run was added
+that shows the property the standard now rests on. The words and the run
+are in `354293c`. Nothing was pushed.
+
+269. **The words.** The node's settings (`rfed/settings.py`: the module's
+     text; `LXMF_FLEXIBILITY`, now under a heading of its own for section 8;
+     the comment at `Settings.lxmf`), the comment where the node makes
+     LXMF's router (`rfed/propagation.py`), and the README's
+     `[propagation]` paragraph now say that the 8 is section 8's, for good,
+     and why. The settings' text also says, as section 10 does, that the
+     node sets two of LXMF's values where the operator sets none, the
+     store's 500 MB and the flexibility; it had said one. Behaviour,
+     defaults and the names of settings are as they were.
+270. **Checks that changed only in their words: four.** The three of the
+     node with no settings (its announce of 16 and 8; a stamp worth exactly
+     8 taken; one worth 7 refused) are filed under section 8 now, not 11,
+     and the second says "the stamp a device of this standard makes" where
+     it said "as today's apps make for today's node". The check of an
+     operator's 13 and 10 now ends "not the node's 8 of section 8". A
+     comment in the peers run says section 8 too.
+271. **The new run, `chat`.** No run had two nodes of this standard with
+     LXMF's settings as they come: every run with two nodes sets
+     `[propagation]` (13 with 10 or 13, or a flexibility of 5 to 13 in
+     `costs`). So it is a run of its own, the least that shows it: three
+     nodes, `chat-a` with no settings file, `chat-b` with none, joined to
+     it, and `chat-c`, joined to `chat-a` as well, whose one setting is
+     `propagation_stamp_cost_flexibility = 3` under `[propagation]`. Its
+     checks:
+     - `chat-a` and `chat-b` announce `[16, 8]` at `lxmf.propagation`, and
+       `chat-c` `[16, 3]`. LXMF at `chat-a` made the other two its peers
+       from their announces, 20 s after the start;
+     - a device at `chat-a` uploaded on its link a chat stamped at exactly
+       8 for a device registered at `chat-b` (by a channel subscription,
+       with no link and no relay there): accepted. LXMF at `chat-a`
+       offered it to `chat-b`, which wanted it, and synced it ("Syncing 1
+       messages to peer … completed"). LXMF at `chat-b` validated its
+       stamp, and `chat-b` wrote that the device holds no link and has no
+       relay;
+     - the device's next hello at `chat-b` counted 1 in position 5, and
+       `/propagation/get` listed the chat and handed it over as it was
+       made;
+     - to `chat-c`, LXMF at `chat-a` handed nothing. It wrote "Dropping
+       unhandled message … for peer … since its stamp value is lower than
+       peer requirement of 13.", and then that it had nothing to offer;
+     - the counts LXMF keeps, read from LXMF's file `peers`, which LXMF at
+       `chat-a` saved as the program ended. These are the counts
+       `tests/peer.py` reads in a running stock node: what LXMF offered a
+       peer, what it handed it, and the ids the peer has or is still to be
+       offered. To `chat-b`: 1 offered, 1 handed, the chat among those it
+       has. To `chat-c`: none offered, none handed, nothing held for it.
+       LXMF's store at `chat-b` holds the chat, and `chat-c`'s does not;
+     - each node stops with exit code 0 and wrote no error, as every run
+       ends.
+
+     That is 12 checks: 5 of the property and 7 of the three nodes' ends.
+     The new reader of LXMF's file is `Node.lxmf_peers` in
+     `tests/device.py`; the file and what LXMF writes in it are LXMF's own
+     and undocumented, and they are read, never written.
+272. **Its times**, in the run alone (`rfed-20261124-155723`, 117 s). The
+     nodes started at 15:57:23, LXMF at `chat-a` peered both at 15:57:43,
+     and the chat was uploaded a moment later. LXMF at `chat-a` then went
+     by its own rounds of 24 s: at 15:58:07 it made its peering key for
+     `chat-b` (in under a second), at 15:58:31 the one for `chat-c`, at
+     15:58:55 it synced the chat to `chat-b`, and at 15:59:19 it dropped
+     it for `chat-c`. So the chat reached the other node 71 s after its
+     upload, all of it LXMF's own schedule: two rounds making peering keys,
+     then the round that synced it. The first try of the run
+     (`rfed-20261124-155401`) failed one wait. Its device at `chat-b` had
+     only said hello and registered nothing, so it was registered there no
+     longer than its link (section 7.1), and `chat-b` had no device to
+     write about. LXMF held the chat all the same, and the device fetched
+     it. The run now registers the device with a subscription.
+273. **The whole suite on the M5**, once, from `354293c` (run
+     `rfed-20261124-155954`): 875 of 875, in 25 minutes. It had 863 checks
+     before (862 passed in its last run, point 256); the 12 more are the
+     chat run's. The run of the node on a shared Reticulum instance, whose
+     node exited with 255 once at point 256, passed this time. Nothing else
+     was run.
+274. **What touched, or could have touched, production:** nothing. Every
+     node of the runs was on the M5, on 127.0.0.1, with its own folder and
+     ports; nothing used AutoInterface. Nothing of them runs or listens on
+     the M5 now, and the apps session's port, folders and builds there
+     were not touched. When the suite ended, a rig of the side-by-side
+     test (`tests/side_by_side.py serve`, run folder
+     `side-by-side-20261124-162136`) was running on the M5 from this tree,
+     on 127.0.0.1:47300 to 47310. Another session started it at 16:21:36,
+     not this stage, and it was left as it was.
