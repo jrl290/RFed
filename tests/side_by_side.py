@@ -385,7 +385,7 @@ class Bench:
 
     def send(self, to, text, worth="13"):
         """An LXMF message for an address whose key is known, uploaded at the new node with a
-        propagation stamp worth at least `worth` (stock LXMF asks 16, less 3). An app's key is the
+        propagation stamp worth at least `worth` (the new node's LXMF asks 16, less 8). An app's key is the
         one a post of its own carried: nothing else here has it. The Distro's is the rig's own."""
         session = self._link()
         identity = self.known.get(bytes.fromhex(to))

@@ -62,7 +62,10 @@ and the most the node hands over in an hour to all nodes together.
 LXMF's own settings stay LXMF's (section 10). The node hands them to LXMF
 from the section `[propagation]`, under the names LXMF's own daemon (lxmd)
 reads them by; `LXMF_SETTINGS` below lists them. One that is left out is left
-to LXMF.
+to LXMF, but for one: where `propagation_stamp_cost_flexibility` is left out,
+the node hands LXMF a flexibility of 8 (section 11). LXMF's cost stays as
+LXMF has it, 16, so LXMF takes a stamp worth 8 or more, the stamps today's
+apps make for today's node. An operator's own value stands.
 """
 
 import configparser
@@ -100,6 +103,8 @@ HOLD_OFF = 180.0                # section 9.3: a peer whose item did not pass is
 # ---- Sections 2 and 11 --------------------------------------------------------
 VERSION = 3                     # the version a node of this standard announces
 OLD_VERSION = 2                 # the version an old-version node announces at `rfed.node`, and this node there too
+LXMF_FLEXIBILITY = 8            # section 11: how far below LXMF's cost LXMF takes a propagation stamp, where the
+                                # operator sets nothing. Today's apps stamp for the 8 today's node asks.
 
 
 class SettingsError(Exception):
@@ -131,7 +136,9 @@ class Settings:
     default: Tier = field(default_factory=Tier)
     vip: Tier = field(default_factory=lambda: Tier(stamp_flexibility=2, deferred_queue_limit=1024))
     subscribers: frozenset = frozenset()      # the Device Addresses of the VIP devices
-    lxmf: dict = field(default_factory=dict)      # LXMF's own settings, as the arguments of LXMF.LXMRouter
+    # LXMF's own settings, as the arguments of LXMF.LXMRouter: the operator's, and the node's flexibility
+    # where the operator sets none (section 11).
+    lxmf: dict = field(default_factory=lambda: {"propagation_cost_flexibility": LXMF_FLEXIBILITY})
     lxmf_storage_mb: float = 500                  # LXMF's message store, as lxmd's `message_storage_limit`
 
     def is_vip(self, device):

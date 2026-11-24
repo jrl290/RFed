@@ -76,7 +76,8 @@ class Propagation:
         self.catch = lambda message, stamp, worth, hash: None
         # LXMF keeps everything of its own under `folder`/lxmf. Its settings
         # are those of the node's `[propagation]` section, each under the name
-        # lxmd reads it by; one that is left out is left to LXMF (settings.py).
+        # lxmd reads it by; one that is left out is left to LXMF, but for the
+        # flexibility, which is the node's 8 then (settings.py, section 11).
         self.router = Router(identity=identity, storagepath=folder, name=settings.name, **settings.lxmf)
         self.router.rfed = self
         self.router.set_message_storage_limit(megabytes=settings.lxmf_storage_mb)

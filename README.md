@@ -176,13 +176,15 @@ hour together `channel_sync_limit_mb` (megabytes of 1,000,000 bytes).
 
 LXMF's own settings stay LXMF's. They go in a section `[propagation]`, each
 under the name LXMF's own daemon (`lxmd`) reads it by, and one that is left
-out is left to LXMF:
+out is left to LXMF, but for the flexibility: left out, it is 8, where LXMF's
+own is 3. So LXMF keeps asking its cost of 16 and takes a stamp worth 8 or
+more, the stamps today's apps make for today's node (`RFed.md` section 11):
 
     [propagation]
     propagation_message_max_accepted_size = 256     # kilobytes
     propagation_sync_max_accepted_size = 10240      # kilobytes
     propagation_stamp_cost_target = 16
-    propagation_stamp_cost_flexibility = 3
+    propagation_stamp_cost_flexibility = 8
     peering_cost = 18
     remote_peering_cost_max = 26
     autopeer = yes

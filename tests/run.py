@@ -412,21 +412,23 @@ def defaults(rig, c, cleanup):
 
 
 def lxmf_defaults(node, c):
-    """A node with no settings: LXMF's own defaults, which no RFed setting touches (sections 8 and 10)."""
+    """A node with no settings: LXMF's own defaults, but for the flexibility, which the node sets (sections 8, 10 and 11)."""
     said = lxmf_says(propagation_address(node))
-    c.check("8", "with no settings LXMF's own defaults stand: the node's lxmf.propagation announce asks a stamp cost of 16 with a "
-                 "flexibility of 3, and takes 256 kB a message", said[3] == 256 and same(said[5][:2], [16, 3]), said)
+    c.check("11", "with no settings LXMF's cost stands and the node sets LXMF's flexibility to 8: the node's lxmf.propagation "
+                  "announce asks a stamp cost of 16 with a flexibility of 8, and takes 256 kB a message",
+            said[3] == 256 and same(said[5][:2], [16, 8]), said)
     home = Distro(node.rig, "defaults")
     one, two = Device("member"), Device("second member")
     session = register(one, node, home, stay=True)
     other = register(two, node, home, stay=True)
 
-    message = one.message_to(RNS.Identity(), "at LXMF's default cost")
-    c.equal("8", "LXMF's default cost 16, flexibility 3: an upload with a stamp worth 13 or more is accepted",
-            session.ask("/propagation/upload", upload(message, pn_stamp(message, at_least=13))), [True])
+    message = one.message_to(RNS.Identity(), "at the stamp today's apps make")
+    c.equal("11", "LXMF's cost 16 less the node's flexibility 8: an upload with a stamp worth exactly 8, as today's apps make "
+                  "for today's node, is accepted",
+            session.ask("/propagation/upload", upload(message, pn_stamp(message, exactly=8))), [True])
     message = one.message_to(RNS.Identity(), "one short of it")
-    c.equal("8", "and one with a stamp worth exactly 12 is refused [false, \"stamp_invalid\"]",
-            session.ask("/propagation/upload", upload(message, pn_stamp(message, exactly=12))), [False, "stamp_invalid"])
+    c.equal("11", "and one with a stamp worth exactly 7 is refused [false, \"stamp_invalid\"]",
+            session.ask("/propagation/upload", upload(message, pn_stamp(message, exactly=7))), [False, "stamp_invalid"])
 
     # LXMF's limit for one message: 256 kB, counted as LXMF stores a message, with its stamp.
     def of_size(size):
@@ -1372,7 +1374,8 @@ def the_lxmf_node(node, c):
     said = lxmf_says(propagation_address(node))
     c.check("8", "the node is an LXMF propagation node: it answers at lxmf.propagation under the node's own identity, and what that "
                  "address announces is what the node's [propagation] settings say (1300 kB a message, a stamp cost of 13 with a "
-                 "flexibility of 10)", said[2] is True and said[3] == 1300 and same(said[5][:2], [13, 10]), said)
+                 "flexibility of 10: an operator's own flexibility stands, not the node's 8 of section 11)",
+            said[2] is True and said[3] == 1300 and same(said[5][:2], [13, 10]), said)
 
 
 def registering(node, c):
@@ -2191,7 +2194,8 @@ def peers_run(rig, c, cleanup):
     cleanup(peer.stop)
     client = Outsider(rig, node, "lxmf-client", port=peer.port)     # a stock LXMF client, joined to that stock node alone
     cleanup(client.stop)
-    need = 10       # the least a propagation stamp may be worth at either node: LXMF's cost 13 less its default flexibility 3
+    need = 10       # the least a propagation stamp may be worth at both nodes: at the stock one LXMF's cost 13 less its own
+                    # flexibility 3; at the node 13 less the node's 8 (section 11), 5
 
     family = Distro(rig, "family")
     there, away = Device("there"), Device("away")
