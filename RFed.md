@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace), but for the stamp setting of §11, which James decided on 2026-11-24. Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, and prove each wake, on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, and prove each wake, on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
@@ -2689,8 +2689,11 @@ it:
   message in today's node's store with a stamp worth 8 to 11. Today's
   node dropped it from its sync to the new node, whose LXMF asks 13 (16
   less 3), and kept it. James decided on 2026-11-24 that a node of this
-  standard takes such a stamp (item 19, §11); the crossing is to be run
-  again with that setting.
+  standard takes such a stamp (item 19, §11). Run again with that
+  setting (`RFed-python/`, `f401bd6`), the message arrived four times of
+  four, twice from each app, each once, within 25 seconds. Today's node
+  then wrote that the new node asks 8, and kept back only a message the
+  rig had stamped at 6.
 - Not shown: production's shape, where today's node runs transport and
   sits behind the house's gateway; a push; a slow link; more than one
   channel, one device and one computer.
