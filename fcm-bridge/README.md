@@ -6,12 +6,16 @@ It exposes four Reticulum destinations:
 
 - `rfed.notify` for wake packets emitted by rfed
 - `fcm.register` for device token registration
-- `fcm.unregister` for device token removal
+- `fcm.unregister` for device token removal. Every packet that reaches this
+  address is proved (Reticulum's prove all), so that an app that changes to
+  the new form learns that its removal arrived before it registers at
+  `rfed.push` (RFed.md section 11)
 - `rfed.push` for the new form of RFed.md sections 6.3 and 6.4, taken beside
   the three above: a device registers its token with a request on a link
   identified with its alias, and a node sends a wake as one packet that the
   bridge cannot read. Every packet that reaches this address is proved
-  (Reticulum's prove all); the three above prove nothing
+  (Reticulum's prove all); of the three above, `rfed.notify` and
+  `fcm.register` prove nothing
 
 ## GitHub build output
 

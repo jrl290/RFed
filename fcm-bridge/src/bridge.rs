@@ -144,6 +144,16 @@ pub fn run(cfg: &BridgeConfig, db: TokenDB, fcm: FcmSender) -> Result<(), String
     )
     .map_err(|e| format!("cannot create fcm.unregister destination: {e}"))?;
     info!("fcm.unregister  hash: {}", hex_dest(&unregister_dest));
+    // Every packet that reaches fcm.unregister is proved (RFed.md sections
+    // 6.4 and 11): an app that changes to the new form removes its token here
+    // first, asks Reticulum's proof, and registers at rfed.push once the
+    // removal is proved. The proof says that the packet arrived here, and
+    // nothing more: a removal for an address that holds no token, or a packet
+    // of another form, is proved like any other. The removal is handled and
+    // logged as before, and answered with nothing.
+    unregister_dest
+        .set_proof_strategy(PROVE_ALL)
+        .map_err(|e| format!("cannot set fcm.unregister to prove every packet: {e}"))?;
     wire_bridge_destination(
         &mut unregister_dest,
         "fcm.unregister",
@@ -169,7 +179,8 @@ pub fn run(cfg: &BridgeConfig, db: TokenDB, fcm: FcmSender) -> Result<(), String
     // Every packet that reaches rfed.push is proved (RFed.md section 6.4): a
     // node asks Reticulum's proof of each wake packet, and sends the wake
     // again where none comes. The proof says that the packet arrived here,
-    // and nothing more. The destinations above prove nothing, as before.
+    // and nothing more. Of the destinations above, fcm.unregister proves
+    // all in the same way; the others prove nothing, as before.
     push_dest
         .set_proof_strategy(PROVE_ALL)
         .map_err(|e| format!("cannot set rfed.push to prove every packet: {e}"))?;
