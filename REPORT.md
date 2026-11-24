@@ -5959,7 +5959,9 @@ ways. A chat message from a device on the new node arrived at an app. **A
 chat message from an app for a device on the new node did not arrive**, with
 the simulator, the emulator and the phone alike: today's node keeps it and
 does not hand it to the new node, since its stamp is worth less than the 13
-the new node's LXMF asks (point 245).
+the new node's LXMF asks (point 245). James then decided that the new node
+takes the stamps today's apps make: with that setting the same crossing
+arrived four times of four (points 254 to 262).
 
 ### The rig
 
@@ -6172,7 +6174,8 @@ the text and, on Android, the one row of it in the app's store.
 ### What is not shown
 
 - **A chat message from today's app reaching a device on the new node**,
-  with any settings (point 245). For the standard to weigh: a new-version
+  with LXMF's settings as they come (point 245). It was shown since, with
+  the node's own flexibility of 8 (point 258). For the standard to weigh: a new-version
   node with LXMF's settings as they come takes no such message by way of an
   old node, so a device of the new protocol gets it only where it is
   pulled from the old node, which section 11 has it not use.
@@ -6208,3 +6211,115 @@ the driver's build) and the phone's backup; the ref
 `refs/side-by-side/ios-1.36-37` in the M5's Retichat-ios, which holds
 `e7145aa` there. The test's simulator and emulators were deleted; the
 simulator "Retichat-Staging-M5", booted before, is as it was.
+
+### The stamps today's apps make (2026-11-24)
+
+James decided the same day that the new node takes the stamps today's apps
+make: "Yes, set it". The standard has it from `d88d766`: sections 8 and 11,
+Appendix A's row on `lxmf.propagation`, and Appendix B item 19. The setting
+is built at `f401bd6`, and the rig's `old_upload` at `f4ee066`. Nothing of
+LXMF, RNS, the old node or the apps was changed.
+
+254. **The setting.** Where the node's settings leave
+     `propagation_stamp_cost_flexibility` out, the node hands
+     `LXMF.LXMRouter` a flexibility of 8 (`LXMF_FLEXIBILITY` in
+     `rfed/settings.py`). LXMF's cost stays as LXMF has it, 16. So LXMF
+     takes a propagation stamp worth 8 or more, on a device's link and from
+     another LXMF node alike, and announces `[16, 8, 18]` at
+     `lxmf.propagation`, where today's node reads it. An operator's own
+     value stands.
+255. **The checks** (`tests/run.py`). A node with no settings announces 16
+     and 8; an upload whose stamp is worth exactly 8 is taken, and one worth
+     exactly 7 is refused `[false, "stamp_invalid"]`. These three take the
+     place of the three that showed LXMF's own 16 and 3 (13 taken, 12
+     refused). Where an operator sets 13 and 10, the node announces 13 and
+     10: that check was there, and its text now says the operator's
+     flexibility stands.
+256. **The suites, once each on the M5, from `f401bd6`:** stock 43 of 43,
+     the node 862 of 863, the bridges 219 of 219, the near run of
+     `across_rig.py` 46 of 46 with each bridge, and 48 of 48 with `--ask`.
+     The counts are as before: three checks took the place of three, and no
+     other check leaned on LXMF's own flexibility at a node with no settings
+     (the stock node of the peers run still asks 13 less 3, and the stamps
+     there are worth 10 or more). The one that failed: in the run of the
+     node on a shared Reticulum instance (point 235), the node exited with
+     code 255 at its second stop, after its line "RFed node stopped". 255 is
+     stock RNS's panic, which a client of a shared instance calls when its
+     connection to the instance breaks and `panic_on_interface_error` is on,
+     as the rig sets it; a panic also leaves the program's last lines
+     unwritten. That run alone then passed 8 of 8, twice. It has nothing to
+     do with LXMF's flexibility; the cause is read from RNS 1.5.2, not
+     proven. The real old-version nodes of the node suite were the 10-18
+     build, as before (point 238).
+257. **Step 3 again, with a new simulator and a new emulator** (run
+     `side-by-side-20261124-020358` on the M5). Each app was pointed before
+     its first start and shown as point 242 tells: before it, its settings
+     and its one row, no Reticulum config, no process; after it, a config
+     with that one interface, the iOS app's only socket to
+     127.0.0.1:47305, the emulator's radios off ("Active default network:
+     none") and its only way out `adb reverse` of that port. The new node
+     announced `[16, 8, 18]` at `lxmf.propagation`, and today's node took
+     it for an LXMF peer from that announce at 02:05:42. The emulator's
+     clock was 0.35 s ahead of the M5's; the times here are the M5's.
+258. **Crossing 3b, app to scripted device: arrived, 4 of 4**, twice in a
+     row from each app, each once at the device:
+     - Android `zca2s1`, sent 02:07:05.0. The app tried the device straight
+       for 5 s, then uploaded on rfed.link at 02:07:12.1. Today's node
+       stored it, wrote `establishing link for sync to peer f701e870… (1
+       unhandled)` and `syncing 1 messages to peer f701e870… completed`,
+       and the new node answered LXMF's `/offer`, all at 02:07:12. At the
+       scripted device 02:07:12.5. Its stamp was worth 9.
+     - Android `zca2s2`, sent 02:07:12.7; uploaded at 02:07:15.0, while the
+       app still tried straight; today's node synced it at 02:07:36; at the
+       device 02:07:36.8. Worth 11.
+     - iOS `zci2s1`, sent 02:07:58.6; the app sends its propagated copy at
+       once, uploaded 02:08:00.7; today's node synced it at 02:08:00; at
+       the device 02:08:01.0. Worth 11.
+     - iOS `zci2s2`, sent 02:08:06.7; uploaded 02:08:08.8; synced at
+       02:08:25; at the device 02:08:25.3. Worth 8, the least the new node
+       takes.
+
+     Today's node dropped none of them. Its wait of up to 21 s between
+     storing a message and its sync is its LXMF's own: it syncs to a peer
+     when it next comes to it.
+259. **Today's node's line now names 8.** A message for the scripted device
+     uploaded at today's node with a stamp worth exactly 6 (`old_upload`,
+     02:09:01; today's node takes 8 less 3 from a client) was stored, and
+     at 02:09:13 today's node wrote `dropped 1 unhandled message(s) for
+     peer f701e870… since their stamp value is lower than the peer's
+     requirement of 8`. Before the setting the same line said 13 (point
+     245). Today's node learns it from the new node's announce; nothing at
+     today's node was set.
+260. **The other crossings of step 3, once each: all arrived**, each shown
+     once (the Android store's one row; iOS's one `DELIVERING` line; the
+     device's one push):
+     - a post from the scripted device, `zps2a1`, published 02:06:30.6:
+       today's node fetched it at 02:06:38, and both apps had it at
+       02:06:38.7;
+     - a post from the Android app, `zpa2s1`, 02:06:40.9: today's node
+       fanned it out at once, the new node took it in its round at
+       02:06:42, at the device 02:06:42.7;
+     - a chat message from the scripted device to the Android app, `zcs2a1`,
+       02:09:48.5: the new node made its peering key for today's node, then
+       offered it at 02:10:31; today's node pushed it on rfed.link, and the
+       app had it at 02:10:31.2;
+     - a Distro message from the scripted device, `zds2a1`, 02:10:56.7, for
+       a Distro the Android app holds at today's node (given by its own
+       `import`): today's node fetched it at 02:11:02 and fanned it out;
+       the app had it at 02:11:02.3;
+     - a Distro message from the iOS app, `zdi2s1`, 02:11:24.8, for the
+       Distro the scripted device holds at the new node: today's node took
+       it at 02:11:26, the new node in its round at 02:11:33, at the device
+       02:11:33.1.
+261. **What passed through the hub** in this run: its side to the apps took
+     16,604 bytes and gave 25,087, its side to today's node took 13,560 and
+     gave 21,497.
+262. **Not run this time:** the phone, which gave the emulator's results
+     before; steps 1 and 2, since nothing changed at today's node or at the
+     apps. The iPad was not touched. The run's simulator and emulator were
+     deleted, and nothing of the test runs or listens on the M5. Its folder
+     is kept, with the apps' logs in `apps-logs/`, and so is
+     `side-by-side-20261124-020327`: a start of 29 s, stopped before
+     anything was done, to start again with `old_upload`. Nothing touched
+     production: each app had its node and its one interface set before its
+     first start, and nothing used AutoInterface.
