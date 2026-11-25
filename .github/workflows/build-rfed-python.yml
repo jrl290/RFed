@@ -1,0 +1,102 @@
+name: Build rfed-python (Linux)
+
+# The image of the RFed node in Python, modelled on RFed-rust's build-rfed.yml. It is
+# built from this repository alone: RNS and LXMF come from PyPI at the versions
+# requirements.txt pins, unmodified.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'rfed/**'
+      - 'Dockerfile'
+      - 'requirements.txt'
+      - '.github/workflows/build-rfed-python.yml'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    name: Build the rfed-python image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # What goes into the image: this commit, and the two versions requirements.txt pins.
+      - name: Resolve the commit and the versions
+        id: stamp
+        run: |
+          set -euo pipefail
+          {
+            echo "COMMIT=$(git rev-parse --short=12 HEAD)"
+            echo "RNS_VERSION=$(sed -n 's/^rns==//p' requirements.txt)"
+            echo "LXMF_VERSION=$(sed -n 's/^lxmf==//p' requirements.txt)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image, without pushing it
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          tags: rfed-python:check
+          build-args: |
+            RFED_PYTHON_COMMIT=${{ github.sha }}
+
+      # The image starts as far as the node's version, it imports RNS and LXMF at the
+      # pinned versions, and the node names this commit. An image that cannot say what it
+      # is would leave a node unattributable, so the build fails instead of shipping it.
+      - name: Check the image
+        run: |
+          set -euo pipefail
+          docker run --rm rfed-python:check --version
+          docker run --rm --entrypoint python rfed-python:check -c \
+            "import RNS, LXMF; assert RNS.__version__ == '${{ steps.stamp.outputs.RNS_VERSION }}', RNS.__version__; assert LXMF.__version__ == '${{ steps.stamp.outputs.LXMF_VERSION }}', LXMF.__version__; print('RNS', RNS.__version__, 'LXMF', LXMF.__version__)"
+          stamp="$(docker run --rm --entrypoint python rfed-python:check -c 'import rfed.node; print(rfed.node.build())')"
+          echo "$stamp"
+          case "$stamp" in
+            *"rfed-python=${{ steps.stamp.outputs.COMMIT }} "*) ;;
+            *) echo "::error::the node does not name this commit in its build line"; exit 1 ;;
+          esac
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          build-args: |
+            RFED_PYTHON_COMMIT=${{ github.sha }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/rfed-python:latest
+            ghcr.io/${{ github.repository_owner }}/rfed-python:${{ github.sha }}
+          # `:latest` alone cannot tell what a node runs. The labels let the registry answer it
+          # without pulling the image: this commit, and the versions of RNS and LXMF.
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            com.retichat.rfed_python.sha=${{ steps.stamp.outputs.COMMIT }}
+            com.retichat.rns.version=${{ steps.stamp.outputs.RNS_VERSION }}
+            com.retichat.lxmf.version=${{ steps.stamp.outputs.LXMF_VERSION }}
+
+      - name: Show what was pushed
+        run: |
+          echo "Pushed ghcr.io/${{ github.repository_owner }}/rfed-python:latest and :${{ github.sha }}"
+          echo "  rfed-python ${{ steps.stamp.outputs.COMMIT }}"
+          echo "  rns         ${{ steps.stamp.outputs.RNS_VERSION }}"
+          echo "  lxmf        ${{ steps.stamp.outputs.LXMF_VERSION }}"
+          echo "On the node: /data/status.json names the same in \"build\"."

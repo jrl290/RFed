@@ -1,9 +1,10 @@
-"""Run a node:  python -m rfed [--config FOLDER] [--rnsconfig FOLDER] [-v] [-q]"""
+"""Run a node:  python -m rfed [--config FOLDER] [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]"""
 
 import argparse
 import os
 import signal
 import sys
+import time
 
 from . import __version__
 from .node import Node
@@ -16,15 +17,22 @@ def main():
     parser.add_argument("--config", default="~/.rfed-python", metavar="FOLDER",
                         help="the node's folder: its settings (the file `config`), its identity and its store (default %(default)s)")
     parser.add_argument("--rnsconfig", default=None, metavar="FOLDER",
-                        help="Reticulum's config folder (default: Reticulum's own choice)")
+                        help="Reticulum's config folder, which must hold its config (default: Reticulum's own choice)")
+    parser.add_argument("--logfile", default=None, metavar="FILE",
+                        help="write the log to FILE, as Reticulum writes its own: moved to FILE.1 past 5 MB "
+                             "(default: the standard output)")
     parser.add_argument("-v", "--verbose", action="count", default=0, help="log more")
     parser.add_argument("-q", "--quiet", action="count", default=0, help="log less")
     parser.add_argument("--version", action="version", version=f"rfed {__version__}")
     args = parser.parse_args()
 
     try:
-        node = Node(os.path.expanduser(args.config), args.rnsconfig, verbosity=args.verbose - args.quiet)
+        node = Node(os.path.expanduser(args.config), args.rnsconfig, verbosity=args.verbose - args.quiet, logfile=args.logfile)
     except (SettingsError, StoreError) as error:
+        if args.logfile is not None:
+            # The reason goes to the log file too, where the node's lines are looked for.
+            with open(args.logfile, "a", encoding="utf-8") as f:
+                f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [Critical] rfed: {error}\n")
         sys.exit(f"rfed: {error}")
 
     # Reticulum set its own handlers when it started; these replace them, so

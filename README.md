@@ -94,7 +94,26 @@ checked, what is left for a bridge and for the apps, and where the standard
 had to be read one way.
 
 Our code here is MIT licensed (`LICENSE`). Reticulum and LXMF keep their own
-licenses. The code was written with AI assistance.
+licenses. The code was written with AI assistance. The image installs RNS and
+LXMF from PyPI unmodified, at the versions `requirements.txt` pins.
+
+## The image and `deploy/`
+
+- `requirements.txt` pins what the node needs: RNS 1.5.2, LXMF 1.1.1, and
+  what those two need in turn.
+- `Dockerfile` builds the image on `python:3.13-slim`: those packages from
+  PyPI, and `rfed/`, `LICENSE` and this README. Its entrypoint is the node
+  with its folder `/data`, Reticulum's folder `/data/reticulum` and its log
+  `/data/rfed.log`; `/data` is a volume. It runs as root. The commit it is
+  built from is in `RFED_PYTHON_COMMIT`, and the node names it in
+  `status.json`.
+- `.github/workflows/build-rfed-python.yml` builds the image on a push to
+  `main` that touches the node, checks that it starts and imports the pinned
+  RNS and LXMF, and pushes `ghcr.io/<owner>/rfed-python:latest` and
+  `:<commit>`.
+- `deploy/nas/` holds the two files of the NAS's data folder, the node's
+  settings and Reticulum's config, and `deploy/NAS.md` the commands that put
+  the node on the NAS beside today's node, and take it off again.
 
 ## Reading the code
 
@@ -116,14 +135,21 @@ Each part of the standard is in one place, and each rule names its section.
 
 ## Running a node
 
-    python -m rfed --config FOLDER [--rnsconfig FOLDER] [-v] [-q]
+    python -m rfed --config FOLDER [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
 
 `--config` is the node's own folder (default `~/.rfed-python`). The node keeps
 four things in it: its settings (the file `config`), its identity
 (`identity`), its store (`rfed.db`) and LXMF's own folder (`lxmf`), where LXMF
-keeps its messages and its peers. `--rnsconfig` is Reticulum's config folder;
-without it Reticulum uses its own. The log level is the one Reticulum's
-config sets, moved up by `-v` and down by `-q`.
+keeps its messages and its peers. At each start it also writes
+`status.json` there: its name, its identity, its addresses `rfed.link`,
+`lxmf.propagation` and `rfed.node`, what it was built from, when it started,
+and the interfaces Reticulum brought up. `--rnsconfig` is Reticulum's config
+folder; without it Reticulum uses its own. A folder named with `--rnsconfig`
+must hold Reticulum's `config`: without one the node stops at its start, since
+Reticulum would write its default config there, which has an AutoInterface.
+With `--logfile` the node's log and Reticulum's go to that file, as Reticulum
+writes its own log to a file: past 5 MB it is moved to `FILE.1`. The log level
+is the one Reticulum's config sets, moved up by `-v` and down by `-q`.
 
 The settings file has the form of Reticulum's own config. Every setting may be
 left out; these are the defaults:
