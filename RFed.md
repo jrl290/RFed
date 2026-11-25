@@ -299,9 +299,12 @@ pull hands it over whatever the device still has registered here.
 `/forget` (data `nil`) ends everything the caller has registered at the
 node, at once: its subscriptions, its registrations under Distros and its
 relays. From then on the node queues nothing new for the device and cannot
-wake it. With nothing registered, its registration at the node lasts no
-longer than the link (§7.1). The node answers `[true]`, also when
-nothing was registered. A device may send it in place of its hello.
+wake it. With nothing registered, its registration at the node lasts only
+while the device holds its link there: a hello on that link still finds
+it, and when the link closes it ends (§7.1). A device may send `/forget`
+in place of its hello; if it then holds no link there, its registration
+ends at once. The node answers `[true]`, also when nothing was
+registered.
 
 Nothing that waits for the device is deleted. What is queued for it stays,
 and can be pulled until it expires (§3.5). What LXMF holds for its Device
@@ -919,8 +922,10 @@ finds its home node down, and makes it silent again with a silent hello
 when the home node is back (§7.3). The state belongs to the device at that
 node and covers everything it has registered there. The registration lasts
 while the device holds its link there or has anything registered there
-(§10). Once it has ended the node knows nothing of the device: its next
-hello there is a first hello, and makes no silent registration active.
+(§10). Once it has ended the node keeps nothing of the registration: the
+device's next hello there is a first hello, and makes no silent
+registration active. What waits for the device stays until it is pulled
+or expires (§3.6).
 
 A node is not told which node is a device's home node, and does not watch
 it. So from the moment a home node goes down until the app next finds it
@@ -1034,8 +1039,9 @@ node keeps no record of whom it named.
         link to that node; hello, active or silent as it was there
         pull what is waiting
         /forget (§3.6), also when the hello was refused
+        close that link: the registration there ends with it (§7.1)
     app, when the identity is removed from the app:
-        link to each of its nodes; /forget
+        link to each of its nodes; /forget; close that link
         /unregister at each of its bridges (§6.4)
 
 The automatic choice is on unless the user switches it off. Every device
@@ -2914,3 +2920,13 @@ only heard, one and two hops away, it named the nearer. Each node named
 answered the device's silent hello `true`. The node's checks passed 892 of
 892. Not shown: a peer with no path, two peers equally near, and a newer
 announce that turns backup off.
+
+The apps' seventh stage read §7.1's "knows nothing of the device" as
+holding at once after `/forget`. The node keeps the registration while
+the device holds its link there, as §3.6 had it, and ends it when that
+link closes. Its checks show both: after `/forget` and the link's close
+the device's next hello is a first hello, and with nothing registered the
+node keeps no record of a device once its link is gone (`RFed-python/`,
+passed in the run of item 25). The apps close the link after `/forget`.
+§3.6, §7.1 and §7.3 now say when the registration ends; nothing changed
+at the node.
