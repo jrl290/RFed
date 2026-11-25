@@ -3,18 +3,19 @@
 It runs beside today's node, the container `rfed`, which none of this touches. The
 commands are run on the NAS as root, with Docker at `/usr/local/bin/docker`. The image
 `ghcr.io/jrl290/rfed-python` is built and pushed by
-`.github/workflows/build-rfed-python.yml` once this repository is on GitHub and `main`
-is pushed; until then there is nothing to pull.
+the RFed repository's `.github/workflows/build-rfed-python.yml` on a push to `main` that
+changes the node, or when the workflow is run by hand on GitHub (Actions, Run workflow);
+until then there is nothing to pull.
 
 ## 1. The data folder
 
     mkdir -p /volume1/docker/rfed-python/data/reticulum
 
-Copy in the two files of `deploy/nas/`, from a checkout of this repository (here in
-`$CHECKOUT`):
+Copy in the two files of `python/deploy/nas/`, from a checkout of the RFed repository
+(here in `$CHECKOUT`):
 
-    cp "$CHECKOUT/deploy/nas/config" /volume1/docker/rfed-python/data/config
-    cp "$CHECKOUT/deploy/nas/reticulum/config" /volume1/docker/rfed-python/data/reticulum/config
+    cp "$CHECKOUT/python/deploy/nas/config" /volume1/docker/rfed-python/data/config
+    cp "$CHECKOUT/python/deploy/nas/reticulum/config" /volume1/docker/rfed-python/data/reticulum/config
 
 - `config`, the node's settings: the name `rfed`; a channel post asks a stamp of 8 with
   a flexibility of 3, as today's node asks; today's node listed by its old address

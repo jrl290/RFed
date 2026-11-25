@@ -1,6 +1,6 @@
 # RFed node in Python (new version)
 
-The node of the RFed standard (`RFed-spec-next/RFed.md`), written in Python on
+The node of the RFed standard (`../spec/RFed.md`), written in Python on
 stock Reticulum (`RNS`) and LXMF. It imports both as they are published and
 changes or copies nothing of either.
 
@@ -86,7 +86,7 @@ With the standard at `a3cd1c0` it took one more, on 2026-11-25:
 All of it comes with the limits, lifetimes and settings of section 10. That is
 everything the standard asks of a node. A push bridge (section 6.4) is
 another program and is not here: a node only sends it packets. Today's two
-bridges, in RFed-rust, take section 6.4 on a branch there, and set their
+bridges, in `../rust/`, take section 6.4 on the branch `push-new-form`, and set their
 `rfed.push` to prove all, and their old removal address too (section 11);
 the checks for them are here (`tests/bridges.py`).
 The apps are not here either. `REPORT.md` says what is built, how it was
@@ -107,7 +107,7 @@ LXMF from PyPI unmodified, at the versions `requirements.txt` pins.
   `/data/rfed.log`; `/data` is a volume. It runs as root. The commit it is
   built from is in `RFED_PYTHON_COMMIT`, and the node names it in
   `status.json`.
-- `.github/workflows/build-rfed-python.yml` builds the image on a push to
+- The repository's `.github/workflows/build-rfed-python.yml` builds the image on a push to
   `main` that touches the node, checks that it starts and imports the pinned
   RNS and LXMF, and pushes `ghcr.io/<owner>/rfed-python:latest` and
   `:<commit>`.

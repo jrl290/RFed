@@ -1,7 +1,7 @@
 name: Build rfed-python (Linux)
 
-# The image of the RFed node in Python, modelled on RFed-rust's build-rfed.yml. It is
-# built from this repository alone: RNS and LXMF come from PyPI at the versions
+# The image of the RFed node in Python (python/), modelled on build-rfed.yml beside it. It
+# is built from python/ alone: RNS and LXMF come from PyPI at the versions
 # requirements.txt pins, unmodified.
 
 on:
@@ -9,9 +9,9 @@ on:
   push:
     branches: [main]
     paths:
-      - 'rfed/**'
-      - 'Dockerfile'
-      - 'requirements.txt'
+      - 'python/rfed/**'
+      - 'python/Dockerfile'
+      - 'python/requirements.txt'
       - '.github/workflows/build-rfed-python.yml'
 
 permissions:
@@ -22,6 +22,9 @@ jobs:
   build:
     name: Build the rfed-python image
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
 
     steps:
       - name: Checkout
@@ -44,8 +47,8 @@ jobs:
       - name: Build the image, without pushing it
         uses: docker/build-push-action@v5
         with:
-          context: .
-          file: Dockerfile
+          context: python
+          file: python/Dockerfile
           load: true
           tags: rfed-python:check
           build-args: |
@@ -77,8 +80,8 @@ jobs:
       - name: Build and push the image
         uses: docker/build-push-action@v5
         with:
-          context: .
-          file: Dockerfile
+          context: python
+          file: python/Dockerfile
           push: true
           build-args: |
             RFED_PYTHON_COMMIT=${{ github.sha }}
