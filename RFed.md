@@ -13,18 +13,19 @@ below means that node (RFed-rust main, e20c938).
 
 James decided the first draft's ten open points on 2026-11-19, four more
 that came up afterwards, three on 2026-11-20 while the node was being
-built, one on 2026-11-23, after the run across two computers, and six on
-2026-11-24: one after the side-by-side device test, four as the apps began
-to move to this standard, and one on the transition. Appendix B records
-his answers, the readings taken of the shorter ones, and what building the
-node and the bridges, and running them across two computers, has changed.
+built, one on 2026-11-23, after the run across two computers, six on
+2026-11-24 (one after the side-by-side device test, four as the apps began
+to move to this standard, and one on the transition), and one on
+2026-11-25, on the backup node. Appendix B records his answers, the
+readings taken of the shorter ones, and what building the node and the
+bridges, and running them across two computers, has changed.
 
 | | Today | This standard |
 |---|---|---|
 | RFed addresses of a node | 16, beside LXMF's | 1, beside LXMF's |
 | RFed addresses of a device | 2 | 1 |
 | Addresses of a push bridge | 4 (Apple), 3 (Google) | 1 |
-| Requests to a node | 21 on the link, 16 more on the old addresses | 16 |
+| Requests to a node | 21 on the link, 16 more on the old addresses | 17 |
 | Pushes from a node to a connected device | 4 names | 2 |
 | Other ways a node hands a device an item | 3 | none |
 | Ways to say who you are | 2 | 1 |
@@ -237,6 +238,7 @@ From a device to the node:
 | `/notify/unregister` | `[bin(16) wake address, bin(16) bridge or nil]` | `[true]` | | 6.2 |
 | `/propagation/upload` | LXMF's upload, `[float timebase, [bin message]]` | `[true]` | `stamp_invalid`, `too_large` | 8 |
 | `/propagation/get` | as LXMF's `/get` | as LXMF's `/get` | as LXMF | 8 |
+| `/backup` | `nil` | `[true, bin(16) node or nil]` | | 7.2 |
 | `/forget` | `nil` | `[true]` | | 3.6 |
 
 From the node to a device, on the device's link (§3.4):
@@ -982,13 +984,31 @@ backup node may hand over the same item. It can get one twice from the
 backup node too, at a second hello with `since`. A device knows an item by
 its hash (§3.4).
 
+`/backup` (data `nil`) asks the node to name a backup node for the
+caller. The node answers `[true, node]`, where `node` is the link address
+of one of its peers (§9.1) whose newest announce, as Reticulum at the node
+holds it, says version 3 and backup, or `nil` when it has no such peer.
+It names a peer listed in its settings before one it has only heard, and
+of those the nearest: the fewest hops, as Reticulum at the node knows
+them. It never names itself. The node named gets the device's posts and
+Distro messages by node peer sync (§9), and its chats by LXMF's own sync
+(§8), as any node does, from the time the device registers there. The
+node keeps no record of whom it named.
+
 ### 7.3 What the app does
 
     app, with backup on:
         home   = the node the user chose
-        backup = the nearest other node whose announce says backup, unless
-                 the user chose one; kept until the user changes it, or it
-                 answers no_backup
+        backup = with the automatic choice on, the node the home node
+                 names (/backup, §7.2); with it off, the node the user
+                 chose; kept until the user changes it or the home node,
+                 or it answers no_backup
+
+    app, with backup on, the automatic choice on, and no backup node:
+        /backup at its home node, once an active hello there is
+        answered: at a start, after the user changed the home node, or
+        after the user switched the automatic choice on
+        the node named is the backup from then on; nil leaves it none
 
     app, when its registrations change, and before they expire (§10):
         link to the backup node; hello, silent (active while the backup
@@ -1018,9 +1038,12 @@ its hash (§3.4).
         link to each of its nodes; /forget
         /unregister at each of its bridges (§6.4)
 
-"Nearest" is fewest hops. With backup switched off in the app, it registers
-at no second node. At a node the app cannot reach to say `/forget`, the
-device's registrations end by themselves (§10).
+The automatic choice is on unless the user switches it off. Every device
+asks its home node: a phone's Reticulum takes no announce it did not ask
+for, so a device does not pick a backup node from announces it hears.
+With backup switched off in the app, it registers at no second node. At a
+node the app cannot reach to say `/forget`, the device's registrations end
+by themselves (§10).
 
 One single point is left: the push bridges. Any node can wake a phone
 through them, but if they are down none can. A device that hosts its own
@@ -1698,6 +1721,7 @@ node once, in the old form, to forget the device (Appendix B, item 21).
 | `/distro/pull` | changed | Answers `[true, [message, ...], more]`; was pairs with the Distro Address |
 | `/distro/list` | gone | No app calls it |
 | (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19: the message with a mark in front, and LXMF's stamp over both (§5.5) |
+| (none) | new: `/backup` | The home node names a backup node for the device, from its peers that take backup, decided 11-25; a phone hears no announce it did not ask for (§7.2, §7.3) |
 | `/node/offer`, `/node/get` | changed | Now `/node/offer` and a hand-over that needs no request, decided 11-20: a node offers a peer what is new to that peer and hands over what the peer wants as a Resource, as LXMF does, where today a node asks its peer for the list of everything it holds and fetches from it (§9). An offer is answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin`; today they are arrays of integers, a form kept only toward old-version nodes (§11). An offer tells of each item what its stamp is worth and whether it is a post or a Distro message. Each item comes with its stamp, and without its id, which the node that takes it makes itself; today an item comes with its id and no stamp (§9.2) |
 | An item a node has dropped, still offered by another node | changed | Not taken again: a node remembers an item's id for 180 days, as LXMF does (§10). Today's node takes it as new and hands it to its devices again |
 | A channel's posts from before the first device of a node subscribed | changed | Not fetched from a peer of this standard: a node gets what arrives from the time one of its devices subscribes, as every later subscriber at it does (§9.1). Today's node fetches what its peers hold of the channel, up to 30 days back, and hands it to that device. It still does so from a listed old-version node (§11) |
@@ -1745,7 +1769,7 @@ node once, in the old form, to forget the device (Appendix B, item 21).
 | The retry schedule in `Notify.md`, by which a device registers a relay again and again | gone | A request is sent once, and again with the next event (§1) |
 | The capabilities map | gone | With its request |
 | The cost of a post told in the announce, in the answer to every subscribe, and in the capabilities | changed | In the announce alone, as LXMF tells a stamp cost; a VIP's own cost in the hello's answer |
-| The backup push payload, the node's choice of a backup, rows dropped after 180 s, "not heard" after 90 s | gone | The app makes a backup registration at a node it chooses, and activates it itself when it finds its home node down. No node watches another (§7) |
+| The backup push payload, the node's choice of a backup, rows dropped after 180 s, "not heard" after 90 s | gone | The app makes a backup registration at the node its home node names, or at one the user chooses, and activates it itself when it finds its home node down. No node watches another (§7) |
 | The VIP tier | kept | Two tiers as today (§10). A VIP is listed by its Device Address; today by its identity hash. Its stamp cost applies to its posts, and the hello tells it that cost; today the poster is not known, so everyone pays the default tier's. Other nodes ask their own cost of a post that reaches them (§9.3) |
 | A peer that is not listed is forgotten two hours after its last announce | changed | After 14 days not heard, as LXMF forgets a peer (§9.1) |
 | Protocol versions 1 and 2 side by side | gone | Version 3 only |
@@ -2023,9 +2047,31 @@ after the run across two computers.
     default to the LXMF default. I want to keep our RFed node at 8.
     Retichat makes heavy use of RFed. I want to provide a good experience
     while I'm trying to increase adoption". §3.2, §8, §10, §11.3.
+25. **The backup node, named by the home node.** A phone's Reticulum takes
+    no announce it did not ask for, so a phone never heard the announces
+    from which §7.3 had the app pick its backup node. Asked "Should the
+    phones hear RFed nodes' announces, so they can pick a backup
+    themselves?", James answered on 2026-11-25: "Have the phone query the
+    RFed node for a backup node. It gets set on the phone automatically.
+    User gets a setting that enables automatic backup node". §3.3, §7.2,
+    §7.3.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
+
+- *"Have the phone query the RFed node for a backup node"* (item 25) is
+  read for every device, the web's too, so that §7.3 has one way: a
+  device asks its home node with `/backup`. Which node the home node names
+  was left to the writer: one of its peers whose announce says backup, a
+  listed one before one it has only heard, and of those the nearest.
+  Listing a peer is how an operator puts the backup where they want it,
+  on another computer for one, since the nearest may share the home
+  node's. *"User gets a setting that enables automatic backup node"* is
+  read as a switch that is on unless the user turns it off, as backup
+  itself is; with it off, the user chooses the backup node. The app asks
+  while it has none: at a start, after the user changed the home node,
+  and after the user switched the choice on. After a `nil` it asks again
+  at its next start.
 
 - *"You can put the stock LXMF default to the LXMF default. I want to
   keep our RFed node at 8"* (item 24) is read as two costs: LXMF's cost,
