@@ -1,15 +1,15 @@
 # RFed: what a node, a device and a push bridge say to each other
 
-> **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
+> **See [DESIGN_PRINCIPLES.md](../../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`RFed-python/` in the workspace). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), on a branch of their own (`push-new-form` in RFed-rust), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
+**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`python/` in this repository). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), on a branch of their own (`push-new-form`, in `rust/`), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
-(`../RFED-SIMPLIFICATION-2026-11-19.md`). The other files in this folder
+(`../../RFED-SIMPLIFICATION-2026-11-19.md`). The other files in this folder
 (`Link.md`, `Channel.md`, `Notify.md`, `LXMFProp.md`, `Group.md`) and
-RFed-rust's `SPEC.md` stay as the record of the old-version node. "Today"
-below means that node (RFed-rust main, e20c938).
+`rust/SPEC.md` stay as the record of the old-version node. "Today"
+below means that node (the Rust node in `rust/`, as of e20c938).
 
 James decided the first draft's ten open points on 2026-11-19, four more
 that came up afterwards, three on 2026-11-20 while the node was being
@@ -1519,7 +1519,7 @@ Today's nodes and apps, the old version, will run for a while beside
 those of this standard. James decided on 2026-11-19 that an old-version
 node runs beside a new-version node until the three outside nodes that
 sync with production today have changed over
-(`../RFED-SIMPLIFICATION-2026-11-19.md`). Everything this standard asks
+(`../../RFED-SIMPLIFICATION-2026-11-19.md`). Everything this standard asks
 for that time is in this section, and nothing in sections 1 to 10 depends
 on it. When the last old-version node is gone, this section goes, and
 with it `rfed.node` and the bridges' old addresses.
@@ -2291,7 +2291,7 @@ otherwise.
 
 **What building the node has changed.** The node of §2 to §4 was built
 first, on 2026-11-19, on Reticulum 1.5.2 and LXMF 1.1.1 as published
-(`RFed-python/` in the workspace; its `REPORT.md` is the record). These
+(`python/` in this repository; its `REPORT.md` is the record). These
 were written in from it. Each reading is the writer's until James says
 otherwise.
 
@@ -2634,7 +2634,7 @@ says, and the writer ran its checks again the same day. From it:
   before, anything but TCP on one computer.
 
 The new form of §6.4 was built at the two push bridges that run today on
-2026-11-22, as item 16 has it: in RFed-rust, on a branch of its own
+2026-11-22, as item 16 has it: in `rust/`, on a branch of its own
 (`push-new-form`), which is neither merged nor deployed. Both bridges
 were read against §6.3 and §6.4, by the build (section 8 of the node's
 `REPORT.md`) and by the writer, and the writer ran the checks again the
@@ -2754,7 +2754,7 @@ From it:
   node, across a link.
 
 Item 18 was built on 2026-11-23, the day it was decided: at the node
-(`RFed-python/`, `3f846a1`, with its report in `9aeb6e3`) and at both
+(`python/`, `3f846a1`, with its report in `9aeb6e3`) and at both
 bridges (`push-new-form`, `51adf14`: one call in each, which sets
 `rfed.push` to prove all). The writer read the node's code against §6.3
 and ran the checks again the same day, on one computer and across two.
@@ -2846,7 +2846,7 @@ today's apps, unchanged, ran in an iOS simulator and an Android
 emulator, and then the phone took the emulator's place; a scripted
 device of this standard used the new node. Everything ran on one
 computer, on its own loopback address, with a stock Reticulum with
-transport on between the apps and today's node (`RFed-python/`,
+transport on between the apps and today's node (`python/`,
 `75b0b7e`, its report's section 11). Nothing reached production. From
 it:
 
@@ -2863,7 +2863,7 @@ it:
   node dropped it from its sync to the new node, whose LXMF asks 13 (16
   less 3), and kept it. James decided on 2026-11-24 that a node of this
   standard takes such a stamp (item 19, §11). Run again with that
-  setting (`RFed-python/`, `f401bd6`), the message arrived four times of
+  setting (`python/`, `f401bd6`), the message arrived four times of
   four, twice from each app, each once, within 25 seconds. Today's node
   then wrote that the new node asks 8, and kept back only a message the
   rig had stamped at 6.
@@ -2886,7 +2886,7 @@ found three things this standard had not said, and it now says them:
 
 Item 20 was built at both bridges the same day (`push-new-form`,
 `0c5bf8e`: one call in each, which sets the old removal address to prove
-all), with its checks in `RFed-python/` `cec51b3` and its report in
+all), with its checks in `python/` `cec51b3` and its report in
 `fc10ddd`. The bridges' checks passed 227 of 227 on one computer. A
 removal of a filed token, one where none is filed, and packets of other
 forms were each proved within 0.02 seconds of their sending, and handled
@@ -2900,7 +2900,7 @@ a bridge's old addresses is proved, as it was before. The removal of
 §11.4 is one packet sent straight to the address.
 
 Item 24 needed no change in what the node does: it has run with LXMF's
-flexibility at 8 since item 19 (`RFed-python/`, `f401bd6`). Its words now
+flexibility at 8 since item 19 (`python/`, `f401bd6`). Its words now
 follow §8 (`354293c`, with the report in `259c136`), and a run of its own
 showed what §8 rests on. Two nodes had LXMF's settings as the node sets
 them, and a third had LXMF's flexibility set to 3. A chat stamped at
@@ -2910,7 +2910,7 @@ there fetched it. The third node was not handed it: LXMF wrote that its
 stamp was below that peer's requirement of 13. The node's checks passed
 875 of 875 on one computer.
 
-Item 25 was built at the node the day it was decided (`RFed-python/`,
+Item 25 was built at the node the day it was decided (`python/`,
 `6eaf429`, with the report in `ea57fc1`). A run of five nodes and a stock
 Reticulum hub, all on one computer, showed what §7.2 asks. A node with no
 peers answered `nil`, and one whose only peer announced backup off
@@ -2926,7 +2926,7 @@ holding at once after `/forget`. The node keeps the registration while
 the device holds its link there, as §3.6 had it, and ends it when that
 link closes. Its checks show both: after `/forget` and the link's close
 the device's next hello is a first hello, and with nothing registered the
-node keeps no record of a device once its link is gone (`RFed-python/`,
+node keeps no record of a device once its link is gone (`python/`,
 passed in the run of item 25). The apps close the link after `/forget`.
 §3.6, §7.1 and §7.3 now say when the registration ends; nothing changed
 at the node.

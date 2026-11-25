@@ -1,0 +1,52 @@
+# RFed
+
+RFed is an extension of an LXMF propagation node for the
+[Reticulum](https://reticulum.network) network. It adds channels, Distros (one LXMF address shared
+by a user's devices), wakes and backup to what a propagation node does. It is used by the Retichat
+apps.
+
+This repository holds the standard and both nodes that speak it.
+
+| Folder | What it holds |
+|---|---|
+| [`spec/`](spec/) | [`RFed.md`](spec/RFed.md), the standard of the new-version node. `Link.md`, `Channel.md`, `Notify.md`, `LXMFProp.md` and `Group.md` are the record of the old-version node. |
+| [`python/`](python/) | The new-version node, in Python on Reticulum (`RNS`) and LXMF as they are published. It imports both, and changes and copies nothing of either. See [`python/README.md`](python/README.md). |
+| [`rust/`](rust/) | The old-version node (`rfed`) and the two push bridges (`apns-bridge`, `fcm-bridge`), on the Rust ports of Reticulum and LXMF. See [`rust/README.md`](rust/README.md). |
+
+The Rust code builds against three sibling repositories: `Reticulum-rust`, `LXMF-rust` and
+`app-links`. They sit in the folder that holds this repository, as `rust/scripts/bootstrap-sibling-deps.sh`
+sets them up.
+
+## Images
+
+Each image has its own workflow in `.github/workflows/`, which runs on a push to `main` that changes
+its part, or by hand:
+
+| Workflow | Image | Built from |
+|---|---|---|
+| `build-rfed-python.yml` | `ghcr.io/<owner>/rfed-python` | `python/` |
+| `build-rfed.yml` | `ghcr.io/<owner>/rfed` | `rust/rfed/` |
+| `build-apns-bridge.yml` | `ghcr.io/<owner>/apns_bridge` | `rust/apns-bridge/` |
+| `build-fcm-bridge.yml` | `ghcr.io/<owner>/fcm_bridge` | `rust/fcm-bridge/` |
+
+`release-rfed.yml` packages the `rfed` program for a version tag.
+
+## Licenses
+
+- `python/` is under the MIT License ([`python/LICENSE`](python/LICENSE)). Reticulum and LXMF keep
+  their own licenses.
+- `rust/` is under the MIT License ([`rust/LICENSE`](rust/LICENSE)), with one exception.
+  `rust/rfed/src/lxmf_propagation.rs` carries over LXMF's propagation node and stays under the
+  Reticulum License ([`rust/LICENSE-RETICULUM`](rust/LICENSE-RETICULUM)). Its section on licenses,
+  in [`rust/README.md`](rust/README.md), says the rest.
+- `spec/` has no license file.
+
+The code was written with AI assistance.
+
+## History
+
+The three folders were three repositories until 2026-11-25:
+- `rust/` was this repository's root;
+- `python/` was RFed-python;
+- `spec/` was RFed-spec's branch `next-protocol`.
+Each came in with its whole history, so every commit id from before is a commit here.
