@@ -12,10 +12,10 @@ the run's folder, changed in two places and no other:
     - the interface `Gateway LAN` connects to a stock Reticulum with its transport on, on
       127.0.0.1 (tests/hub.py), in the place of the house gateway at 192.168.2.1:4243;
     - `static_peers` names the `rfed.node` address of a stand-in for today's node: the program
-      RFed-rust builds, from PATH, with the rig's settings for an old-version node, joined to that
-      same hub.
+      RFed-rust builds, from PATH, with the rig's settings for an old-version node, joined to the
+      rig, as every real old-version node of the checks is, and to that same hub.
 
-The hub joins the rig's own Reticulum, so scripted devices reach both nodes through it, as phones
+The hub joins the rig's own Reticulum, so scripted devices reach the node through it, as phones
 reach today's node through the gateway. Nothing here downloads or installs anything, and nothing
 leaves 127.0.0.1. What the image itself does differently (its Python, its paths, Docker) is not
 shown here.
@@ -46,19 +46,26 @@ DRY = "dry run"         # the section the checks are filed under: the NAS, not a
 # A round of today's node with a peer, and a round of the node with the old-version node it lists (10 s),
 # each with a way through the hub: the bound for an item to cross.
 CROSSING = 60.0
+LXMF_ANNOUNCE = 20 + START_BOUND    # LXMF's announce of lxmf.propagation leaves 20 s after the start
 
 
 class StandIn(RealOldNode):
     """Today's node for the dry run: the program RFed-rust builds, from the path given, with the rig's
-    settings for an old-version node, joined to the hub where a real old-version node of the checks
-    joins the rig."""
+    settings for an old-version node, joined to the rig as every real old-version node of the checks
+    is, and to the hub, as today's node is joined to the gateway. The hub, a stock Reticulum with its
+    interfaces in their default mode, as far as these checks go, answers a path request only from the
+    paths it has heard announced: it asks no one else."""
+
+    SETTINGS = RealOldNode.SETTINGS.replace("[node]\n", "  [[to_gateway]]\n    type = TCPClientInterface\n    enabled = Yes\n"
+                                                         "    target_host = 127.0.0.1\n    target_port = {gateway}\n\n[node]\n", 1)
 
     def __init__(self, rig, name, gateway):
         self.gateway = gateway
         super().__init__(rig, name, listens=0)
 
     def settings(self, node="", peering=""):
-        self.write_settings(self.SETTINGS.format(listens=self.listens, rig=self.gateway, name=self.name, node=node, peering=peering))
+        self.write_settings(self.SETTINGS.format(listens=self.listens, rig=self.rig.port, gateway=self.gateway, name=self.name,
+                                                 node=node, peering=peering))
 
 
 class ImageNode(Node):
@@ -158,7 +165,9 @@ def body(args):
             raise TestFailure(f"the stand-in for today's node is not built at {args.old_node}")
         old = StandIn(rig, "stand-in", gateway)
         cleanup(old.stop)
-        old.start()
+        # It announces every 6 seconds, as the `real` run of tests/run.py has it: its first announce at its start can
+        # leave before its connection to the hub is up, and the hub learns a path from an announce alone.
+        old.start("--announce-interval", "0.1")
 
         # ---- DATA: deploy/nas/ with two changes
         data = os.path.join(log.rundir, "data")
@@ -194,7 +203,10 @@ def body(args):
         where = {name: bytes.fromhex(address) for name, address in status["destinations"].items()}
         link = rig.finds(node.hash, "the node's rfed.link")
         link_said = unpack(RNS.Identity.recall_app_data(node.hash))
-        lxmf_said = run.lxmf_says(where["lxmf.propagation"])
+        # LXMF announces the address itself, 20 seconds after its propagation node is switched on; the hub
+        # answers a path request only for an address it has heard announced.
+        rig.wait_other(where["lxmf.propagation"], 1, LXMF_ANNOUNCE, "the node's lxmf.propagation announce")
+        lxmf_said = unpack(RNS.Identity.recall_app_data(where["lxmf.propagation"]))
         lxmf = RNS.Identity.recall(where["lxmf.propagation"])
         old_address = rig.finds(where["rfed.node"], "the node's rfed.node")
         build = f"rfed-python={args.commit[:12]} rns={RNS.__version__} lxmf={LXMF.__version__} python={platform.python_version()}"
