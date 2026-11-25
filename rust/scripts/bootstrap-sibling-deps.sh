@@ -10,7 +10,7 @@ Usage:
   ./scripts/bootstrap-sibling-deps.sh [options]
 
 Options:
-  --deps-root DIR   Clone dependencies under DIR. Defaults to the parent of RFed-rust.
+  --deps-root DIR   Clone dependencies under DIR. Defaults to the folder that holds the RFed repository.
   --update          Fetch and fast-forward existing clones to the requested ref.
   --dry-run         Print planned actions without changing anything.
   --disable-lxmf-reticulum-default-features
@@ -30,7 +30,7 @@ EOF
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
-deps_root="$(cd -- "${repo_root}/.." && pwd)"
+deps_root="$(cd -- "${repo_root}/../.." && pwd)"   # rust/ sits inside the RFed repository: the siblings sit beside the repository
 update_existing=0
 dry_run=0
 patch_lxmf_manifest=0

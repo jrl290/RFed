@@ -35,7 +35,7 @@
 set -uo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEPS_ROOT="$(cd "$REPO_DIR/.." && pwd)"
+DEPS_ROOT="$(cd "$REPO_DIR/../.." && pwd)"   # rust/ sits inside the RFed repository: the siblings sit beside the repository
 
 BINARY=""
 STAMP=""

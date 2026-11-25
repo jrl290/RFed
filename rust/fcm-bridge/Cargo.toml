@@ -8,8 +8,8 @@ name = "fcm_bridge"
 path = "src/main.rs"
 
 [dependencies]
-reticulum_rust = { path = "../../Reticulum-rust", default-features = false }
-app_links = { path = "../../app-links" }
+reticulum_rust = { path = "../../../Reticulum-rust", default-features = false }
+app_links = { path = "../../../app-links" }
 
 rmpv = "=1.0.0"
 

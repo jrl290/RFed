@@ -5,11 +5,11 @@ on:
   push:
     branches: [main]
     paths:
-      - 'apns-bridge/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
+      - 'rust/apns-bridge/**'
+      - 'rust/Cargo.toml'
+      - 'rust/Cargo.lock'
       - '.github/workflows/build-apns-bridge.yml'
-      - 'build-stamp/**'
+      - 'rust/build-stamp/**'
   # A sibling repo's CI can ask for a rebuild (same event rfed listens to).
   repository_dispatch:
     types: [sibling-updated]
@@ -22,9 +22,12 @@ jobs:
   build:
     name: Build apns_bridge for Linux x86_64
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
 
     steps:
-      - name: Checkout RFed-rust (this repo)
+      - name: Checkout RFed (this repo)
         uses: actions/checkout@v4
 
       - name: Bootstrap sibling dependencies (outside workspace)
@@ -73,7 +76,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
+            rust/target
           key: ${{ runner.os }}-cargo-apns-musl-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-apns-musl-
@@ -114,7 +117,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: apns_bridge-linux-x86_64
-          path: target/x86_64-unknown-linux-musl/release/apns_bridge
+          path: rust/target/x86_64-unknown-linux-musl/release/apns_bridge
           retention-days: 30
 
       - name: Log in to ghcr.io
@@ -132,8 +135,8 @@ jobs:
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
         with:
-          context: apns-bridge
-          file: apns-bridge/Dockerfile
+          context: rust/apns-bridge
+          file: rust/apns-bridge/Dockerfile
           push: true
           tags: |
             ghcr.io/${{ github.repository_owner }}/apns_bridge:latest

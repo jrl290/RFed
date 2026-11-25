@@ -12,11 +12,11 @@ on:
   push:
     branches: [main, master]
     paths:
-      - 'rfed/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
+      - 'rust/rfed/**'
+      - 'rust/Cargo.toml'
+      - 'rust/Cargo.lock'
       - '.github/workflows/build-rfed.yml'
-      - 'build-stamp/**'
+      - 'rust/build-stamp/**'
   # NOTE: rfed depends on sibling repos (Rusticulum, LXMF-rust, app-links) via
   # path deps cloned at build time. Pushes to those repos do NOT trigger this
   # workflow, and the siblings are cloned at their main-branch HEAD, so a build
@@ -43,9 +43,12 @@ jobs:
   build:
     name: Build rfed for Linux x86_64
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
 
     steps:
-      - name: Checkout RFed-rust (this repo)
+      - name: Checkout RFed (this repo)
         uses: actions/checkout@v4
 
       # The crate path deps resolve to sibling repos outside this workspace.
@@ -96,7 +99,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
+            rust/target
           key: ${{ runner.os }}-cargo-rfed-musl-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-rfed-musl-
@@ -142,7 +145,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rfed-linux-x86_64
-          path: target/x86_64-unknown-linux-musl/release/rfed
+          path: rust/target/x86_64-unknown-linux-musl/release/rfed
           retention-days: 30
 
       - name: Log in to ghcr.io
@@ -160,8 +163,8 @@ jobs:
       - name: Build and push Docker image
         uses: docker/build-push-action@v5
         with:
-          context: rfed
-          file: rfed/Dockerfile
+          context: rust/rfed
+          file: rust/rfed/Dockerfile
           push: true
           tags: |
             ghcr.io/${{ github.repository_owner }}/rfed:latest
