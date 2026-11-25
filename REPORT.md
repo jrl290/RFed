@@ -6611,3 +6611,182 @@ backup node". The standard has the request from `a3cd1c0` (sections 3.3,
      of their own (47160 to 47165); nothing used AutoInterface. Nothing of
      them runs or listens on the M5 now. The apps session's ports, folders,
      rigs and builds there were not touched.
+
+## 15. Ready for the NAS: the image, its workflow, the NAS's files, and a private dry run
+
+Written on 2026-11-25. Asked whether the new node should be made ready for the
+NAS, James answered "Yes, prepare it", having said before "Yes, default to a new
+node beside today's". Everything short of creating the node's repository,
+pushing and deploying, which stay his. The work is in `69585e8` (the node's
+three additions, the image, its workflow, the NAS's files and the README) and
+in `4a07fcc`, `c4c836a` and `ea63f7d` (the dry run, `tests/nas_dry_run.py`).
+Nothing was pushed, no remote was added, and nothing was done on the NAS.
+
+282. **`requirements.txt`** pins `rns==1.5.2`, `lxmf==1.1.1`,
+     `cryptography==49.0.0`, `cffi==2.0.0`, `pycparser==3.0` and
+     `pyserial==3.5`: the versions in the M5's venv, which the 892 checks ran
+     with. Read from each package's metadata there, they are all that is
+     needed: RNS needs `cryptography` and `pyserial`, LXMF needs RNS,
+     `cryptography` needs `cffi`, and `cffi` needs `pycparser`. The node
+     imports nothing else but the standard library. The venv's `bleak` and
+     `pyobjc` are the Mac's.
+283. **The image** (`Dockerfile`, `.dockerignore`). It starts `FROM
+     python:3.13-slim`. pip installs `requirements.txt` from PyPI with
+     `--no-cache-dir`: RNS and LXMF unmodified, their licence files where pip
+     puts them. It copies `rfed/`, `LICENSE` and `README.md`; the
+     `.dockerignore` sends nothing else, so no `tests/`, `REPORT.md`, runs or
+     `deploy/`. `ARG`/`ENV RFED_PYTHON_COMMIT` carries the commit, `VOLUME
+     ["/data"]`, and it runs as root, as rfed's image does. The entrypoint is
+     `python -m rfed --config /data --rnsconfig /data/reticulum --logfile
+     /data/rfed.log`.
+284. **The workflow** (`.github/workflows/build-rfed-python.yml`), modelled
+     on rfed's `build-rfed.yml`. It runs on a push to `main` that touches
+     `rfed/`, the `Dockerfile`, `requirements.txt` or the workflow, and by
+     hand. It builds the image with the commit as its build argument. It
+     checks three things: that `--version` runs, that RNS and LXMF import at
+     the pinned versions, and that the node's build line names the commit.
+     Then it pushes `ghcr.io/<owner>/rfed-python:latest` and `:<sha>`,
+     labelled with the revision and the two versions. The YAML parses; none
+     of it can run before the repository exists and is pushed.
+285. **The node's three additions** (`rfed/node.py`, `rfed/__main__.py`).
+     - `--logfile FILE`. The node sets `RNS.logfile` and starts Reticulum
+       with `logdest=RNS.LOG_FILE`, as `rnsd` does; both are undocumented.
+       RNS 1.5.2 then writes every line of the node, of LXMF and of
+       Reticulum to FILE. When the file has grown past 5 MB
+       (`RNS.LOG_MAXSIZE`, 5 × 1024 × 1024 bytes), it moves the file to
+       FILE.1 and removes an older FILE.1 (`RNS/__init__.py`, `log`).
+     - `status.json` in the node's folder, written once when the node has
+       been made: first to `status.json.new`, then moved in place. It holds
+       `node_name`, `identity`, `destinations` (`rfed.link`,
+       `lxmf.propagation` and `rfed.node`) and `build`, as `rfed-python=<the
+       commit's first 12 hex characters, or local> rns=… lxmf=… python=…`.
+       It also holds `started` (UTC, in seconds) and `interfaces`: the name,
+       type and target of each interface Reticulum brought up from its
+       config. That list reads Reticulum's undocumented
+       `Transport.interfaces`. The node logs one line with the path and the
+       build, and nothing rewrites the file until the next start.
+     - The guard. When the folder named with `--rnsconfig` holds no
+       `config`, the node stops before Reticulum starts. It exits with code
+       1 and gives the reason on its error output and in the log file:
+       Reticulum would otherwise write its default config, which has an
+       AutoInterface. Without `--rnsconfig` nothing changes.
+286. **`deploy/`.**
+     - `deploy/nas/config`: `[node] name = rfed`, a post's stamp cost of 8
+       with a flexibility of 3, and `static_peers =
+       8772cfeaee0489ba496c4b229e849472`, today's node. There is no
+       `[propagation]` section. Backup stays at its default, yes.
+     - `deploy/nas/reticulum/config`: transport off, no shared instance,
+       `panic_on_interface_error = No`, log level 4, and the one interface
+       `[[Gateway LAN]]` to 192.168.2.1 port 4243, with a comment that the
+       gateway routes and a node of this standard needs no transport.
+       `discover_interfaces = No` is added beyond the brief, as the rig
+       writes it; RNS 1.5.2's default is off already.
+     - `deploy/NAS.md`, for James: make the folder and copy the two files,
+       pull, run as `rfed-python` with `--restart unless-stopped`, print the
+       identity, the `rfed.link` address and the build from `status.json`,
+       the lines of the log that tell the start and the gateway, and the
+       rollback.
+
+     Nothing secret is in any of them.
+287. **The dry run, how it ran.** On the M5, with the M5's venv, which has
+     the pinned versions, so nothing was downloaded. It ran from an export
+     of the committed tree (`git archive`) in a folder of its own. It did not
+     run from the M5's copy of RFed-python, because the apps session's stage
+     runs one of its nodes from that copy. The node was started exactly as
+     the entrypoint starts it, from the tree as the image's working folder,
+     with `RFED_PYTHON_COMMIT` set to the commit. DATA was `deploy/nas/` with
+     two changes and no other, both checked with `diff`:
+     - the `Gateway LAN` interface goes to 127.0.0.1:47605, a private stock
+       Reticulum with its transport on (`tests/hub.py`), which also joins
+       the rig;
+     - `static_peers` names the `rfed.node` of a stand-in for today's node.
+       The stand-in is RFed-rust's `rfed` built from production's commits
+       (rfed `2aded87`, reticulum `b5b5755`, lxmf `4e1b396`, app_links
+       `81ae4a2`), with the rig's settings for an old-version node, joined
+       to the rig and to the hub, and announcing every 6 seconds.
+
+     Ports 47600 to 47605. Run `nas-dry-run-20261125-095836`, from
+     `ea63f7d`: 12 checks of 12, in 33 seconds.
+288. **What it showed.**
+     1. The first start made `identity`, `rfed.db`, `lxmf/`, `status.json`
+        and `rfed.log` in DATA, and `storage/` (and `interfaces/`) under
+        DATA/reticulum.
+     2. `status.json` gave `"build": "rfed-python=ea63f7de0dd3 rns=1.5.2
+        lxmf=1.1.1 python=3.13.16"`, the identity and the three addresses.
+        The identity behind each of the node's three announces was the one
+        it names, and gave those addresses.
+     3. The link announce said `[rfed, 8, 3, true]`, and LXMF's `[16, 8]`.
+     4. The log was in DATA/rfed.log. At Reticulum's default level 4 it
+        holds the node's and LXMF's notices, among them `Wrote …/status.json:
+        rfed-python=…`, `RFed node <…> is up`, and, 20 s after the start,
+        `Listed peer <…> is an old-version node: the address is its
+        rfed.node`. The program wrote nothing to its own output in either
+        start; that is what Docker would keep.
+     5. `interfaces` in `status.json` was `Gateway LAN`,
+        `TCPClientInterface`, `127.0.0.1:47605`, and nothing more. The
+        program held one socket, that connection.
+     6. Section 11.2 worked, an item each way. The stand-in took the node for
+        a peer from its `rfed.node` announce one second after the node's
+        start. A post made at the node with a stamp of 8 was requested and
+        taken in by the stand-in in its round, and reached its device of the
+        old protocol. A post made at the stand-in reached the node in its
+        round with the stand-in it lists, and was pushed to its device.
+     7. A device said hello, `/backup` was answered `[true, nil]` (the node
+        has no peer of this standard), and a chat stamped at exactly 8 was
+        taken on its link.
+     8. A restart kept the identity (the file's md5 unchanged) and wrote
+        `status.json` again, with a later start time and the same identity
+        and addresses. Before the restart the dry run filled the log past
+        5 MB. Reticulum moved it to `rfed.log.1` (5,244,437 bytes) at the
+        restarted node's first line, and wrote on in `rfed.log`.
+     9. A data folder whose Reticulum folder is empty stopped the node at its
+        start, with code 1 and `… holds no Reticulum config (the file
+        config). The node does not start without one: Reticulum would write
+        its default config there, which has an AutoInterface`, on its error
+        output and in its `rfed.log`. That folder then held only `config`,
+        the empty `reticulum/` and `rfed.log`: no identity, no store, and no
+        file of Reticulum's.
+
+     Last, the node stopped with code 0 and no error in its log, and the
+     stand-in held no socket but on 127.0.0.1.
+289. **What the dry run met.** Two tries stopped early, and both causes
+     were the rig's. In the first, the stand-in was joined to the hub alone.
+     A stock Reticulum with its interfaces in their default mode answers a
+     path request only from the announces it has heard, and asks no one
+     else. The stand-in's announce at its start had left before its
+     connection to the hub was up. In the second, the rig asked for the
+     path to `lxmf.propagation` at once, but LXMF announces it 20 seconds
+     after the start. The stand-in now joins the rig too and announces every
+     6 seconds, and the rig waits for LXMF's announce. The same holds at the
+     NAS. If the gateway's interfaces are in their default mode, it answers
+     the node's path request for today's node from the announces it has
+     heard. Today's node announces every 6 hours, and the gateway keeps its
+     paths.
+290. **The suite.** Every node now writes `status.json` at its start, so
+     `tests/run.py` ran once, whole, from the same export (ports 47620 on):
+     868 checks of 869. The one that failed is the first check of the
+     `real` run. That run looks for today's node built beside the checkout,
+     and the export folder has none beside it, so the rest of the run was
+     left out. The `real` run alone, from the same tree with that build
+     named (`RFED_OLD_NODE`), passed 24 of 24. So the suite's 892 checks
+     pass on `ea63f7d`.
+291. **What could not be shown without Docker or a download:**
+     - that the image builds, with pip finding these versions on PyPI for
+       Linux;
+     - the image's Python, `python:3.13-slim` as Docker resolves it (the M5
+       has 3.13.16), and its paths `/app` and `/data` (the dry run used the
+       M5's);
+     - the node on Linux rather than macOS;
+     - the workflow, which needs the repository on GitHub;
+     - Docker on the NAS: its restart policy, the bridge network, the
+       volume, and root in the container;
+     - the real gateway at 192.168.2.1:4243, its interfaces' mode, and
+       today's node itself.
+292. **What touched, or could have touched, production:** nothing. The dry
+     run and the suite ran on the M5, on 127.0.0.1 alone (ports 47600 to
+     47605, and 47620 on), in folders of their own under
+     `~/Offline/nas-dry-run/`. Nothing ran on the NAS, and nothing was
+     pushed. Nothing of them runs or listens on the M5 now. The apps
+     session's stage, ports, folders and builds were not touched. Its
+     Python node runs from the M5's copy of RFed-python, which this stage
+     left as it was.
