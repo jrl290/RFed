@@ -11,10 +11,13 @@ ENV RFED_PYTHON_COMMIT=${RFED_PYTHON_COMMIT} \
 
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
-# RNS and LXMF as published on PyPI. pip leaves their licence files where it puts them.
+# RNS and LXMF as published on PyPI, unmodified. RNS, LXMF and pyserial carry no licence file in their
+# packages, so their texts are in licenses/, which goes to /licenses with ours (licenses/README.md).
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY rfed/ /app/rfed/
 COPY LICENSE README.md /app/
+COPY LICENSE /licenses/LICENSE
+COPY licenses/ /licenses/
 
 # The node's folder: its settings, identity and store, LXMF's folder, Reticulum's folder
 # `reticulum` with its config, the log, and status.json. It runs as root, as rfed's image does.

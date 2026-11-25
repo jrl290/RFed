@@ -33,13 +33,21 @@ its part, or by hand:
 
 ## Licenses
 
-- `python/` is under the MIT License ([`python/LICENSE`](python/LICENSE)). Reticulum and LXMF keep
-  their own licenses.
+- `python/` is under the MIT License ([`python/LICENSE`](python/LICENSE)). It imports Reticulum and
+  LXMF, which keep their own license, the Reticulum License. Its image installs them from PyPI and
+  carries the license texts of all it installs in `/licenses`
+  ([`python/licenses/`](python/licenses/README.md)).
 - `rust/` is under the MIT License ([`rust/LICENSE`](rust/LICENSE)), with one exception.
   `rust/rfed/src/lxmf_propagation.rs` carries over LXMF's propagation node and stays under the
   Reticulum License ([`rust/LICENSE-RETICULUM`](rust/LICENSE-RETICULUM)). Its section on licenses,
   in [`rust/README.md`](rust/README.md), says the rest.
 - `spec/` has no license file.
+
+We follow the Reticulum License as written. Its conditions: the software may not be used in systems
+that can purposefully harm people, or to build AI, machine-learning or language-model training
+datasets. When Mark Qvist introduced the AI condition, he explained that it does not restrict which
+tools a developer uses
+([his reply of 17 April 2025](https://github.com/markqvist/Reticulum/discussions/790#discussioncomment-12871253)).
 
 The code was written with AI assistance.
 

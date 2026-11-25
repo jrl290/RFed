@@ -65,6 +65,7 @@ jobs:
             "import RNS, LXMF; assert RNS.__version__ == '${{ steps.stamp.outputs.RNS_VERSION }}', RNS.__version__; assert LXMF.__version__ == '${{ steps.stamp.outputs.LXMF_VERSION }}', LXMF.__version__; print('RNS', RNS.__version__, 'LXMF', LXMF.__version__)"
           stamp="$(docker run --rm --entrypoint python rfed-python:check -c 'import rfed.node; print(rfed.node.build())')"
           echo "$stamp"
+          docker run --rm --entrypoint sh rfed-python:check -c 'cd /licenses && ls && test -s LICENSE && test -s RNS-LICENSE.txt && test -s LXMF-LICENSE.txt && test -s pyserial-LICENSE.txt'
           case "$stamp" in
             *"rfed-python=${{ steps.stamp.outputs.COMMIT }} "*) ;;
             *) echo "::error::the node does not name this commit in its build line"; exit 1 ;;

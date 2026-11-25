@@ -95,7 +95,8 @@ had to be read one way.
 
 Our code here is MIT licensed (`LICENSE`). Reticulum and LXMF keep their own
 licenses. The code was written with AI assistance. The image installs RNS and
-LXMF from PyPI unmodified, at the versions `requirements.txt` pins.
+LXMF from PyPI unmodified, at the versions `requirements.txt` pins, and carries
+the license texts of what it installs in `/licenses` (`licenses/README.md`).
 
 ## The image and `deploy/`
 
