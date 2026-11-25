@@ -225,8 +225,9 @@ def body(args):
         with open(node.outputs[0], encoding="utf-8") as f:
             printed = f.read()
         logged = [line.strip() for line in node.lines if "is up" in line or "status.json" in line]
-        c.check(DRY, "the log is in DATA/rfed.log: the node's lines and Reticulum's are there, and the program writes nothing to "
-                     "its own output (what Docker would keep)", len(logged) == 2 and printed == "", [logged, printed[:300]])
+        c.check(DRY, "the log is in DATA/rfed.log: the node's lines and LXMF's are there, written by Reticulum's own logging, and "
+                     "the program writes nothing to its own output (what Docker would keep)", len(logged) == 2 and printed == "",
+                [logged, printed[:300]])
         sockets = harness.sockets(node.proc.pid)
         c.check(DRY, "Reticulum has the one TCP interface and no other: status.json names `Gateway LAN`, a TCPClientInterface to the "
                      "hub, and the program holds one socket, that connection; no AutoInterface, no listener",
