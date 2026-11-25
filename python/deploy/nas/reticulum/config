@@ -1,0 +1,22 @@
+# Reticulum's config for the RFed node in Python on the NAS:
+# /volume1/docker/rfed-python/data/reticulum/config (deploy/NAS.md).
+# One interface, the TCP connection to the house gateway, as today's node has it.
+# No AutoInterface, no shared instance, no interface discovery.
+
+[reticulum]
+  # Transport is off: the gateway routes, and a node of this standard needs no transport.
+  enable_transport = No
+  share_instance = No
+  panic_on_interface_error = No
+  discover_interfaces = No
+
+[logging]
+  # Reticulum's default log level.
+  loglevel = 4
+
+[interfaces]
+  [[Gateway LAN]]
+    type = TCPClientInterface
+    enabled = Yes
+    target_host = 192.168.2.1
+    target_port = 4243

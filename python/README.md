@@ -1,0 +1,421 @@
+# RFed node in Python (new version)
+
+The node of the RFed standard (`RFed-spec-next/RFed.md`), written in Python on
+stock Reticulum (`RNS`) and LXMF. It imports both as they are published and
+changes or copies nothing of either.
+
+It was built in five stages, and all five are here:
+
+- **Stage 1:** the node's address and announce (section 2), the link and its
+  hello (section 3), channels (section 4).
+- **Stage 2:** Distros (section 5) and the LXMF propagation node (section 8).
+- **Stage 3:** wakes (section 6): a device's alias and its relays, when a node
+  wakes a device, and the wake itself, straight to the device or through a
+  push bridge. Since the standard at `70aa102` every wake packet asks for
+  Reticulum's proof, and a wake that is not proved has three tries (below).
+- **Stage 4:** backup (section 7) and the VIP tier (section 10). A device's
+  registration at a node is active or silent. For a silent one the node keeps
+  everything and queues, pushes and wakes nothing; the hello that makes it
+  active queues what arrived in the last `since` seconds. A VIP device has
+  its own cost, queue and allowances.
+- **Stage 5:** node peer sync (section 9) and old-version nodes (section 11).
+  Nodes of this standard sync the way LXMF propagation nodes do. A node
+  keeps, for each peer, what it has still to offer that peer. While there is
+  something, it opens one link, offers it (`/node/offer`), hands over what
+  the peer wants as one Reticulum Resource with no request, as LXMF hands
+  its messages over, and closes the link. What it handed over is crossed off
+  when Reticulum reports the Resource complete, so a peer is offered an item
+  once. With nothing new, no link is opened and nothing passes between two
+  nodes. Each node checks every item it is handed for itself; when one does
+  not pass it keeps the others, closes the link and holds the peer off for
+  180 seconds. Its peers are the nodes
+  its settings list and the nodes whose announce it has heard. For
+  old-version nodes it also holds the address `rfed.node`, answers their two
+  sync requests there, and syncs with the ones its settings list in their
+  way: every 10 seconds it asks for the whole list.
+
+After stage 5 the node took three changes from the standard at `161a818`:
+
+- **No stamp is asked until the operator sets a cost.** `stamp_cost` is 0 by
+  default in both tiers.
+- **The node remembers the id of every item it has stored** for 180 days
+  after the item arrived, also once the item itself is gone. An item whose id
+  it remembers is not stored and not fanned out again, whichever way it
+  comes: a device that hands it in is answered `[true]`, and it is wanted
+  from no peer. So an item a node has dropped does not come back from a peer
+  that still holds it.
+- **Nothing is sent with an offer to an old-version node.** The data of the
+  node's own `/rfed/offer` is the empty list. (Between nodes of this
+  standard `/node/offer` carries the offer itself, since the standard at
+  `11ca036`.)
+
+With the standard at `70aa102` the node took one more, on 2026-11-23:
+
+- **Every wake is proved, and a wake that is not proved has three tries**
+  (section 6.3). Every wake packet keeps Reticulum's receipt, and "proved"
+  and "no proof" are Reticulum's two calls on it. When Reticulum reports no
+  proof of the first try, the node drops the path to the relay. When the
+  time Reticulum gave try 1 for its proof (T) has passed since that failure,
+  the node asks the network for a path, and try 2 goes when one is known;
+  try 3 goes when twice T has passed since the second failure. After the
+  third the wake is given up. A wake with no path to its relay waits while
+  the network is asked, for the time Reticulum itself gives a path request,
+  and is then given up. The node sets no time of its own: T is 12 seconds to
+  a relay one hop away, a path request has 15. The node asks only when the
+  wait is over, and not at the failure: a Reticulum that the node shares
+  with other programs would answer at once from the path it was just told
+  to drop, and nobody would ask the network. Each try that is not proved
+  and each wake given up is in the node's log with its relay, as a notice
+  or a warning. A wake that is not finished is in memory only, and nothing
+  else follows from one that is given up: the relay stays, and the item
+  waits for the device. A relay proves by setting its address to prove
+  all: a push bridge its `rfed.push` (6.4), a device its own wake address
+  (6.5).
+
+With the standard at `a3cd1c0` it took one more, on 2026-11-25:
+
+- **`/backup`: the home node names a backup node** (section 7.2). A phone's
+  Reticulum hears no announce it did not ask for, so a device asks its home
+  node, with data `nil`. The node answers `[true, node]`: the link address of
+  one of its peers whose newest announce, as Reticulum at the node holds it,
+  says version 3 and backup, or `nil` when it has none. A peer the settings
+  list comes before one the node has only heard, and of those the one with
+  the fewest hops, as Reticulum knows them; a peer with no path comes last.
+  The node never names itself and keeps no record of whom it named.
+
+All of it comes with the limits, lifetimes and settings of section 10. That is
+everything the standard asks of a node. A push bridge (section 6.4) is
+another program and is not here: a node only sends it packets. Today's two
+bridges, in RFed-rust, take section 6.4 on a branch there, and set their
+`rfed.push` to prove all, and their old removal address too (section 11);
+the checks for them are here (`tests/bridges.py`).
+The apps are not here either. `REPORT.md` says what is built, how it was
+checked, what is left for a bridge and for the apps, and where the standard
+had to be read one way.
+
+Our code here is MIT licensed (`LICENSE`). Reticulum and LXMF keep their own
+licenses. The code was written with AI assistance. The image installs RNS and
+LXMF from PyPI unmodified, at the versions `requirements.txt` pins.
+
+## The image and `deploy/`
+
+- `requirements.txt` pins what the node needs: RNS 1.5.2, LXMF 1.1.1, and
+  what those two need in turn.
+- `Dockerfile` builds the image on `python:3.13-slim`: those packages from
+  PyPI, and `rfed/`, `LICENSE` and this README. Its entrypoint is the node
+  with its folder `/data`, Reticulum's folder `/data/reticulum` and its log
+  `/data/rfed.log`; `/data` is a volume. It runs as root. The commit it is
+  built from is in `RFED_PYTHON_COMMIT`, and the node names it in
+  `status.json`.
+- `.github/workflows/build-rfed-python.yml` builds the image on a push to
+  `main` that touches the node, checks that it starts and imports the pinned
+  RNS and LXMF, and pushes `ghcr.io/<owner>/rfed-python:latest` and
+  `:<commit>`.
+- `deploy/nas/` holds the two files of the NAS's data folder, the node's
+  settings and Reticulum's config, and `deploy/NAS.md` the commands that put
+  the node on the NAS beside today's node, and take it off again.
+
+## Reading the code
+
+Each part of the standard is in one place, and each rule names its section.
+
+| File | What it holds |
+|---|---|
+| `rfed/settings.py` | Section 10: the settings, the tiers, the fixed limits and lifetimes |
+| `rfed/store.py` | What a node keeps (one SQLite file), the ids it remembers among it, and every statement that touches it |
+| `rfed/node.py` | Section 2: the node, its address and its announce |
+| `rfed/link.py` | Section 3: the link, the hello, requests, live delivery, pulling, forget me. Section 7: the active and the silent registration |
+| `rfed/channels.py` | Section 4: subscribing, posting and its stamp, Channel Fanout, pulling |
+| `rfed/distros.py` | Section 5: registering, the Distro's announce, catching a message and the Distro Fanout, pulling, Distro Sync |
+| `rfed/wakes.py` | Section 6: the alias and the relays, when a node wakes a device, and the wake with its proof and its three tries |
+| `rfed/propagation.py` | Section 8: the LXMF propagation node, its two requests on the device's link, and what RFed does when LXMF takes in a message |
+| `rfed/peers.py` | Section 9: the peers and what is still to offer each, the rounds and their waits, the offer and the hand-over with their limits, and taking items in. Section 7.2: `/backup`, the peer the node names as a device's backup node |
+| `rfed/old.py` | Section 11: the address `rfed.node`, the two old requests in both directions, the round with an old-version node, and the ids old-version nodes give |
+| `rfed/__main__.py` | The program: `python -m rfed` |
+
+## Running a node
+
+    python -m rfed --config FOLDER [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
+
+`--config` is the node's own folder (default `~/.rfed-python`). The node keeps
+four things in it: its settings (the file `config`), its identity
+(`identity`), its store (`rfed.db`) and LXMF's own folder (`lxmf`), where LXMF
+keeps its messages and its peers. At each start it also writes
+`status.json` there: its name, its identity, its addresses `rfed.link`,
+`lxmf.propagation` and `rfed.node`, what it was built from, when it started,
+and the interfaces Reticulum brought up. `--rnsconfig` is Reticulum's config
+folder; without it Reticulum uses its own. A folder named with `--rnsconfig`
+must hold Reticulum's `config`: without one the node stops at its start, since
+Reticulum would write its default config there, which has an AutoInterface.
+With `--logfile` the node's log and Reticulum's go to that file, as Reticulum
+writes its own log to a file: past 5 MB it is moved to `FILE.1`. The log level
+is the one Reticulum's config sets, moved up by `-v` and down by `-q`.
+
+The settings file has the form of Reticulum's own config. Every setting may be
+left out; these are the defaults:
+
+    [node]
+    name = rfed
+    announce_interval_minutes = 360
+    announce_at_start = yes
+    backup = yes
+
+    [storage]
+    limit_mb = 2000
+    channel_transfer_limit_mb = 100
+    channel_sync_limit_mb = 1000
+
+    [peering]
+    static_peers =
+    from_static_only = no
+
+    [policy.default]
+    stamp_cost = 0
+    stamp_flexibility = 3
+    deferred_queue_limit = 256
+    deferred_pull_batch_limit = 25
+    allow_subscription = yes
+    allow_notify_registration = yes
+
+    [policy.vip]
+    stamp_cost = 0
+    stamp_flexibility = 2
+    deferred_queue_limit = 1024
+    deferred_pull_batch_limit = 25
+    allow_subscription = yes
+    allow_notify_registration = yes
+
+    [vip]
+    subscribers =
+
+`stamp_cost = 0` asks no stamp, and it is the default of both tiers: no post
+needs a stamp until the node's operator sets a cost. The node then announces
+no cost (nil), takes a post with no stamp from a device and from a peer, and
+wants a post from a peer whatever its stamp is worth. LXMF's own cost for a
+Distro message is LXMF's, and is not touched by this.
+
+`[vip] subscribers` lists the Device Addresses of the VIP devices, each 32 hex
+digits, with commas between them. A setting left out of `[policy.vip]` has the
+VIP tier's own default above, whatever `[policy.default]` says. So an operator
+who sets a cost for the default tier alone asks the VIP devices none. With
+`backup = no` the node announces that it takes no backup registrations and
+refuses a silent hello.
+
+`[peering] static_peers` lists the node's peers, each as an address of 32 hex
+digits, with commas between them: the `rfed.link` address of a node of this
+standard, or the `rfed.node` address of an old-version node. The node finds
+out which it is from the identity behind the address. A node of this
+standard is listed by its link address: listed by its `rfed.node` address it
+is synced with as an old-version node, and every stamp is lost on the way.
+With `from_static_only = yes` only the listed nodes are peers; without it,
+every node of this standard whose announce is heard is one too. One answer
+to a peer carries up to `channel_transfer_limit_mb`, and all answers of an
+hour together `channel_sync_limit_mb` (megabytes of 1,000,000 bytes).
+
+LXMF's own settings stay LXMF's. They go in a section `[propagation]`, each
+under the name LXMF's own daemon (`lxmd`) reads it by, and one that is left
+out is left to LXMF, but for the store, 500 MB as `lxmd` has it, and the
+flexibility: left out, it is 8, where LXMF's own is 3. So LXMF keeps asking
+its cost of 16, which any LXMF client stamps for, and takes a stamp worth 8
+or more: a device of this standard stamps at 8, and LXMF hands a peer only
+what that peer takes, so the 8 is what lets such a chat go on from one node
+to the next (`RFed.md` section 8):
+
+    [propagation]
+    propagation_message_max_accepted_size = 256     # kilobytes
+    propagation_sync_max_accepted_size = 10240      # kilobytes
+    propagation_stamp_cost_target = 16
+    propagation_stamp_cost_flexibility = 8
+    peering_cost = 18
+    remote_peering_cost_max = 26
+    autopeer = yes
+    autopeer_maxdepth = 4
+    max_peers = 20
+    static_peers =
+    from_static_only = no
+    message_storage_limit = 500                     # megabytes
+
+A name the standard does not have stops the node at its start, and so does a
+value that cannot be read. The `static_peers` and `from_static_only` under
+`[propagation]` are LXMF's own, for its own sync; the two under `[peering]`
+are RFed's.
+
+## The checks
+
+`tests/` holds a scripted device on stock RNS and stock LXMF (`device.py`) and
+the checks that drive the running program through every rule of sections 2
+to 11 (`run.py`). Each check names the section it proves. Five more
+programs stand around the node as strangers would, with nothing of RFed's code
+in them: a third Reticulum instance with a stock LXMF client (`outsider.py`),
+a stock LXMF propagation node (`peer.py`), a stand-in for a push bridge that
+speaks section 6.4 and sends nothing to Apple or Google (`bridge.py`), a stock
+Reticulum that the node joins as a program in one run (`shared.py`), and the
+stock RNS behaviour the node leans on, tried by itself (`stock.py`). The
+stand-in proves every packet, as 6.4 has it, and a check can tell it to
+prove none, or none of its next packets, to see what the node then does.
+For node peer sync the scripted device's file also holds a scripted peer,
+which answers the node's offers as a check sets it, takes or refuses the
+Resources it is handed and hands items over itself, and a relay that counts
+every byte between two nodes and can let the line go dead; the nodes of a run
+are joined to each other. For section 11 one run starts the real old-version
+node, the program RFed-rust builds, with its own data folder under the run's
+folder and interfaces on 127.0.0.1 alone; where it is not built, that run's
+first check fails and the rest of the run is left out.
+
+    python tests/run.py          # every check, about twenty-five minutes
+    python tests/run.py --only main small
+    python tests/stock.py        # the stock RNS behaviour the node leans on
+    python tests/bridges.py      # the two Rust push bridges, about four minutes (see below)
+    python tests/measure.py      # not a check: the bytes between two nodes in step, how fast a node takes items in, a hand-over that is checked for long, the largest hand-over and what it costs both nodes in memory, and a large offer
+    python tests/across.py       # one run across two computers, about a minute (see the end of this section)
+
+All of them but the last start Reticulum instances that reach only 127.0.0.1,
+and stop every one of them when they end. In this workspace those are run on
+the M5, never on the M1:
+
+    rsync -a --delete --exclude runs/ --exclude __pycache__/ --exclude .git/ ./ 192.168.2.120:/Users/james/Offline/Reticulum/RFed-python/
+    ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/run.py'
+
+Each run writes a folder under `tests/runs/` with the result (`result.json`),
+each node's output and each node's stores.
+
+`python tests/run.py --only tries` is the run for a wake's proof and its three
+tries (section 6.3): proved at once, a relay that proves nothing, a relay
+that has gone, no path, a proof that is lost, one wake's failure among
+others, and a node that stops with a wake unfinished. It takes 105
+seconds, and nearly all of that is Reticulum's own times: nothing in it sets
+the time of a receipt or a constant of Reticulum's. The cases that only wait
+run side by side, each at a stand-in bridge of its own.
+
+`python tests/run.py --only shared` is the one run in which the node has no
+Reticulum of its own. A stock Reticulum in a process of the rig holds the
+interfaces, with an instance name and two ports of the run's own, and the
+node joins it as a program does on a computer where Reticulum already runs.
+It checks a wake that is proved at once, a wake whose first proof is lost
+(the path is dropped, the network is asked when the wait before try 2 is
+over, and the second try is proved), and the first wake after the node
+alone is started again.
+
+`python tests/run.py --only backup-ask` is the run of `/backup` (section 7.2),
+with five nodes and a stock Reticulum with its transport on (`tests/hub.py`)
+that puts one of them two hops away. One node names the nearer of two peers
+it has heard, another names the peer it lists although that one is farther,
+a peer whose announce says backup false is never named, and each node named
+takes the device's silent hello. It takes a few seconds.
+
+`python tests/run.py --only chat` is the run of a chat between two nodes of
+this standard with LXMF's settings as the node sets them, 16 less 8 (section
+8). A device stamps a chat at 8 at one node for a device registered at the
+other; LXMF carries it there by its own sync, and hands it to no node that
+sets LXMF's flexibility to LXMF's own 3, which then asks 13. It takes about
+two minutes, nearly all of them LXMF's own rounds of 24 seconds.
+
+`tests/bridges.py` holds the checks of today's two push bridges, the Rust
+programs `apns-bridge` and `fcm-bridge` of RFed-rust, which take section 6.4
+beside their old forms on that repo's branch `push-new-form`. It puts each
+Rust bridge where the stand-in stands, between the Python node and the
+scripted devices, and checks the old forms, the new form, both at one bridge
+at once, the bridge's database, and the real old-version node's own wake.
+Every bridge runs with its setting `write_pushes_to`, so each push is a line
+in a file and nothing is sent to Apple or Google. It needs the programs
+built on the machine it runs on, in `../push-build/`: the bridges with the
+new form under `RFed-rust/target/release/`, and the bridges of `main` under
+`unchanged/`. Two of its runs start the real old-version node as well. Where
+a program is not built, that run's first check fails and the rest of the run
+is left out. `REPORT.md`, section 8, tells what was built
+and checked there.
+
+`tests/across.py` is one run of the checks across two computers, and the one
+test program that is given on the M1:
+
+    cd /Users/james/Offline/Reticulum/RFed-python
+    ../.venv/bin/python tests/across.py [--bridge apple|google]
+
+It starts one node on the computer it is given on (the far node), which
+listens on that computer's address in the house network, and runs everything
+else on the other computer over ssh (`tests/across_rig.py`): a second node,
+the rig with its scripted devices, and one Rust push bridge, as
+`tests/bridges.py` starts it. Those three each connect to the far node's
+listener, and stay joined to each other on 127.0.0.1. The program copies this
+checkout to the other computer first (the rsync above), and does not start
+while a rig or a build runs there. The checks are ones the rig has, with the
+far node where a near one stands: a device with the far node, node peer sync
+each way with one hand-over of 2.97 MB, a wake through the bridge, and the
+home node and the backup node waking for one message. Each pass also shows
+from the far node's own sockets that it spoke with the other computer alone,
+counts the answers of one packet that crossed the link, and says how long
+each step took.
+
+Most of a pass is one wait. Both nodes take the bridge's `rfed.push` from the
+bridge's own announce, which leaves Apple's bridge 40 seconds after its start
+and Google's after 30. They do not ask the network for it as the one node of
+`tests/bridges.py` does: with two nodes that hear each other's questions,
+stock Reticulum can mislead one of them about the way to the bridge
+(`REPORT.md`, point 214).
+
+The far node is the only thing of Reticulum's that runs on the M1. It is
+started with `--config` and `--rnsconfig`, both naming folders of the run in
+the system's folder for temporary files, and its Reticulum config has no
+shared instance, no AutoInterface, no discovery and one interface, the
+listener. `tests/across.py` itself imports neither RNS nor LXMF. However the
+run ends, it stops the far node, deletes those folders, and looks on both
+computers that nothing of the run still runs. If the program is killed
+outright (SIGKILL) it can do none of that: `pkill -f rfed-across-` then stops
+the far node, and its folder is the one named `rfed-across-...` in the folder
+for temporary files. The next run does not start while such a node runs.
+
+The addresses of the two computers are at the top of `tests/across.py`;
+`--here` and `--there` name others. The listener has no network name and no
+passphrase, because the Rust bridge cannot join a listener that has them
+(`REPORT.md`, point 213). `--access` puts them on, and the run then fails
+where the bridge is to be reached.
+
+    ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/across_rig.py --near'
+
+runs the same checks on one computer, with the far node on 127.0.0.1: the
+times to set beside the ones across the link. With `--ask` as well, which
+`tests/across.py` takes too, both nodes ask the network for the bridge, the
+near node in the second after the far node, and the far node is misled about
+the way to the bridge as point 214 tells. Its next wake through the bridge
+is then not proved. The run shows the node drop the path, ask afresh when
+the wait before try 2 is over, and reach the bridge with the wake's second
+try, 18 seconds after the failure.
+`REPORT.md`, section 9, tells what ran where, what each step took, and what
+is not proven; section 10 tells the proof and the three tries.
+
+### Today's apps beside the two kinds of node (`tests/side_by_side.py`)
+
+A device test on one computer, on 127.0.0.1 only: today's apps join a stock
+Reticulum hub with transport on (`tests/hub.py`), the hub joins today's node
+(the Rust `rfed`), and the new node joins today's node beside it, with a
+scripted device of the new protocol on the new node. `REPORT.md`, section
+11, tells what it showed. It needs, on the test computer:
+
+- today's node as built (`RFED_OLD_NODE`, or `--old-node`, names the
+  program; production's set is the one to use);
+- the iOS app built for the simulator in `$W/dd-ios`, and `seed-interfaces`
+  in `$W/ios` (compiled as `tests/apps/SeedInterfaces.swift` says);
+- the Android app's debug build in `$W/apps/Retichat-android`.
+
+`W` is the working folder, `~/Offline/side-by-side-ws` by default. Then, in
+this order (the apps are never started before they are pointed):
+
+```
+tests/apps/ios.sh make; tests/apps/android.sh make    # devices made for the test; the emulator's radios off
+../.venv/bin/python -u tests/side_by_side.py serve --old-node <rfed> > $W/logs/rig.log &
+tests/apps/ios.sh point <today's node's identity> 47305      # from the rig's first lines
+tests/apps/android.sh point <today's node's identity> 47305
+tests/apps/ios.sh start; tests/apps/ios.sh drive build; tests/apps/android.sh start
+tests/side_by_side.py say join | device | subscribe name=… | post … | send … | distro | wait … | lines …
+tests/side_by_side.py say stop; tests/apps/ios.sh remove; tests/apps/android.sh remove
+```
+
+`ios.sh drive '<json>'` presses and types in the iOS app
+(`tests/apps/simdriver`); `android.sh do distro --es op …` uses the Android
+app's own debug receiver (`channel_join`, `channel_post`, `send`, `import`).
+A phone in use takes the emulator's place with `tests/apps/phone.sh`:
+`before` backs up its app and data, `point` switches its radios off and
+points it, `DEVICE=<serial> LOG=<file> android.sh start` runs it over the
+USB cable, and `back` puts the package, the data and the radios back as
+they were and compares every file. Read the store versions of the two
+builds first, as `phone.sh` says.

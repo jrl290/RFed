@@ -1,0 +1,8 @@
+# The image takes requirements.txt, rfed/, LICENSE and README.md, and nothing else:
+# no tests, no REPORT.md, no runs, no deploy files.
+*
+!requirements.txt
+!rfed
+!LICENSE
+!README.md
+**/__pycache__
