@@ -6527,3 +6527,87 @@ are in `354293c`. Nothing was pushed.
      `side-by-side-20261124-162136`) was running on the M5 from this tree,
      on 127.0.0.1:47300 to 47310. Another session started it at 16:21:36,
      not this stage, and it was left as it was.
+
+## 14. The home node names a backup node (`/backup`)
+
+Written on 2026-11-25. The apps' move built backup in the apps, and found
+that a phone's Reticulum takes no announce it did not ask for, so a phone
+never hears the announces from which section 7.3 had the app pick its backup
+node. James: "Have the phone query the RFed node for a backup node. It gets
+set on the phone automatically. User gets a setting that enables automatic
+backup node". The standard has the request from `a3cd1c0` (sections 3.3,
+7.2 and 7.3, and Appendix B item 25 with its reading). It is built at
+`6eaf429`, with its checks. Nothing was pushed.
+
+275. **The request.** `/backup` on the device's link, with data `nil`; any
+     other data is refused `invalid`. It comes after the hello, as every
+     request but `/hello` and `/forget` does (`no_hello` before it), and has
+     no refusal of its own. The answer is `[true, node]`, where `node` is
+     the `rfed.link` address of the peer the node names, as `bin(16)`, or
+     `nil`. It is in `rfed/peers.py` (`Peers._backup`), beside the peers it
+     names from, and in the table of requests in `rfed/link.py`, so the
+     node does not start without something that answers it.
+276. **Which peer.** The candidates are the node's peers of section 9.1, as
+     its store holds them, whose newest announce, as Reticulum at the node
+     holds it (`RNS.Identity.recall_app_data`), says version 3 and backup
+     true: positions 2 and 3 of the announce's data. A listed peer whose
+     announce the node has not heard has no data there, and is not named;
+     an old-version node's announce says version 2. A peer listed in
+     `[peering] static_peers` comes first. Then come the fewest hops, as
+     Reticulum knows them (`RNS.Transport.hops_to`), with a peer that has
+     no path (`RNS.Transport.has_path` false) last. Among equals, the first
+     in the store's order. The node's own address is never among them.
+     Nothing of the answer is kept. The node writes one line at log level 5
+     with the peer it named and how many took backup, without the device.
+     All three calls into RNS are documented.
+277. **The checks.** The run `backup-ask` has five nodes and a stock
+     Reticulum with its transport on (`tests/hub.py`). The hub joins the
+     node that is asked first, and is joined by the far node and by the
+     second node that is asked, so the far node is two hops from both. Its
+     checks:
+     - a node with no peers answers `[true, nil]`;
+     - a peer one hop away whose announce says backup false (`backup = no`;
+       it announces version 3) is taken for a peer and not named: the
+       answer is `[true, nil]` still;
+     - of two peers the node has only heard that take backup, one hop and
+       two hops away, it names the nearer. The one with backup false, one
+       hop away too, is still not named;
+     - a second node lists the farther of the two (two hops away) and has
+       heard the nearer (one hop away). It names the listed one;
+     - each node named takes the device: its silent hello at each is
+       answered true;
+     - the five nodes' ends, as every run ends (11 checks).
+
+     Reticulum's own log at the two asked nodes gave the hops: "is now 1
+     hops away" for the near node, "2 hops away" for the far one. In the
+     main run, `/backup` is in the rig's table of every request of
+     section 3.3. Two checks there count it now and changed only in their
+     words: "each of the 16 device requests" are refused `no_identity` on a
+     link with no caller, where they said 15, and "each of the other 14
+     requests" `no_hello` before the hello, where they said 13. One check is
+     new there: five forms of data other than `nil` are refused `invalid`.
+     That is 17 new checks: 16 in `backup-ask` and 1 for the forms.
+278. **What the first try met.** In the first try of the run
+     (`rfed-20261125-064332`), three nodes started within one second, and
+     two of them announced through the hub. The asked node took in the
+     first one's two announces and held back the far node's for longer than
+     the check waited (20 s), so the run did not reach its end. That is
+     Reticulum 1.5.2's hold of announces that come fast on a young
+     interface (point 38). The run now starts the listing node with
+     `announce_at_start = no`, so only the far node announces through the
+     hub, and the rig finds the listing node by a path request. That is the
+     rig's choice, and the node is the same. It also leaves the asked node
+     exactly two peers that take backup.
+279. **Not shown:** a peer with no path known coming last; two peers at the
+     same hops (any one is named); a peer whose newer announce says backup
+     false after an older one said true. The code reads only the newest
+     announce, as Reticulum holds it. Nor is the phones' side shown: the
+     apps session builds it against the same request.
+280. **The whole suite on the M5**, once, from `6eaf429` (run
+     `rfed-20261125-064611`): 892 of 892, in 25 minutes. It had 875 checks
+     before (point 273). The run `backup-ask` alone took 2.4 seconds.
+281. **What touched, or could have touched, production:** nothing. Every
+     node and the hub ran on the M5, on 127.0.0.1, with folders and ports
+     of their own (47160 to 47165); nothing used AutoInterface. Nothing of
+     them runs or listens on the M5 now. The apps session's ports, folders,
+     rigs and builds there were not touched.
