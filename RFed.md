@@ -2903,3 +2903,14 @@ the second, went to the second node by LXMF's own sync, and the device
 there fetched it. The third node was not handed it: LXMF wrote that its
 stamp was below that peer's requirement of 13. The node's checks passed
 875 of 875 on one computer.
+
+Item 25 was built at the node the day it was decided (`RFed-python/`,
+`6eaf429`, with the report in `ea57fc1`). A run of five nodes and a stock
+Reticulum hub, all on one computer, showed what §7.2 asks. A node with no
+peers answered `nil`, and one whose only peer announced backup off
+answered `nil` as well. A node that listed a peer two hops away, and had
+heard another one hop away, named the listed one. Of two peers it had
+only heard, one and two hops away, it named the nearer. Each node named
+answered the device's silent hello `true`. The node's checks passed 892 of
+892. Not shown: a peer with no path, two peers equally near, and a newer
+announce that turns backup off.
