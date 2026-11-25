@@ -4,7 +4,7 @@
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices and
-scripted peers on stock RNS (tests/device.py). Twenty-six runs, each with a
+scripted peers on stock RNS (tests/device.py). Twenty-seven runs, each with a
 node or more of its own:
 
     defaults   no settings file: the defaults of section 10, and LXMF's own.
@@ -49,6 +49,11 @@ node or more of its own:
                makes it active with `since`, the hello that makes it silent
                again, the app of 7.3 with its home node going down and coming
                back, and a silent registration's lifetimes
+    backup-ask section 7.2: /backup, the backup node a node names. Two nodes
+               are asked: one names the nearer of two peers it has heard, and
+               one names the peer it lists, though it is farther. A peer whose
+               announce says backup false is never named. A stock Reticulum
+               with its transport on (tests/hub.py) makes the second hop
     vip        section 10: the VIP tier beside the default tier, each of the
                six settings, and position 6 of the hello's answer
     sync       section 9 between three nodes in a chain: a listed peer and
@@ -144,6 +149,7 @@ REQUESTS = {
     "/notify/unregister": [ANY, None],
     "/propagation/upload": [0.0, [b"a message"]],
     "/propagation/get": [None, None],
+    "/backup": None,
 }
 
 
@@ -630,6 +636,7 @@ def the_requests(node, c):
                              [X, None, None], [X, b"post", b"a short stamp"], [X, b"post", bytes(33)], [X, b"post", "s" * 32], [X, b"post", 5]],
         "/channel/pull": [None, b"short", [X], X.hex(), X + b"\x00"],
         "/forget": [X, [], False, 0],
+        "/backup": [X, [], False, 0, True],
     }
     for path, wrong in forms.items():
         answers = [session.ask(path, data) for data in wrong]
@@ -4192,6 +4199,107 @@ def silent_lifetimes(rig, node, c):
 
 
 # ==============================================================================
+# backup-ask: section 7.2, the backup node a node names (/backup)
+# ==============================================================================
+
+# Reticulum 1.5.2 holds back announces that come fast on a young interface, for at least 15 seconds:
+# the bound for hearing a node started a moment after another.
+HEARD_BOUND = 15 + NETWORK_BOUND
+
+
+def hops_in(line):
+    """How many hops away Reticulum's line "Destination <...> is now N hops away via ..." says."""
+    found = re.search(r" is now (\d+) hops? away", line)
+    return int(found.group(1)) if found else None
+
+
+def backup_ask_run(rig, c, cleanup):
+    """Section 7.2: /backup, and the peer a node names. Two nodes are asked, `ask` and `lists`;
+    `lists` lists `far` in its settings. A stock Reticulum with its transport on (tests/hub.py)
+    joins `ask` and is joined by `far` and `lists`, so that `far` is two hops from both:
+
+        none --- ask --- near --- lists
+                  |                 |
+                 hub ---------------+
+                  |
+                 far
+
+    `none` takes no backup registrations, and its announce says so. `lists` does not announce at its
+    start, so that `ask` hears two peers that take backup, and the announces that come through the
+    hub are one node's: Reticulum 1.5.2 holds back announces that come fast on a young interface. The
+    rig finds `lists` by a path request. Every node joins the rig too, as every node of the rig does;
+    the rig carries no announce from one node to another.
+    """
+    ask = Node(rig, "backup-ask", listens=0, loglevel=7)       # log level 7: Reticulum says how many hops away a node is
+    cleanup(ask.stop)
+    ask.start()
+    device = Device("a device that asks for a backup node")
+    session, _ = device.hello(ask)
+    c.equal("7.2", "/backup (data nil) at a node with no peers is answered [true, nil]: it has no node to name",
+            session.ask("/backup", None), [True, None])
+
+    # ---- a peer whose announce says backup false
+    none = Node(rig, "backup-none", "[node]\nbackup = no\n", joins=[ask])
+    cleanup(none.stop)
+    before = none.start()
+    said = unpack(rig.wait_announce(before, NETWORK_BOUND, of=none.hash)[3])
+    heard = logs(ask, f"Node {pretty(none.hash)} announced itself", bound=HEARD_BOUND)
+    c.check("7.2", "a peer whose announce says backup false (settings `backup = no`) is not named: the node took it for a peer from "
+                   "its announce, and /backup is answered [true, nil] still",
+            said[2:] == [3, False] and heard and same(session.ask("/backup", None), [True, None]), [said, heard])
+
+    # ---- two that take backup, one hop and two hops away; and a node that lists the farther one
+    port = rig.port + 5
+    harness.check_ports_free([port])
+    hub = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "hub.py"), "--config",
+                                  os.path.join(rig.log.rundir, "hub", "rns"), "--apps", str(port), "--node", str(ask.listens)], "hub")
+    cleanup(lambda: f"hub {hub.stop()}")
+    hub.wait_event("ready", START_BOUND)
+
+    class TheHub:       # what a node joins: a name, and the port where it listens
+        name, listens = "hub", port
+    far = Node(rig, "backup-far", joins=[TheHub]).make_identity()
+    lists = Node(rig, "backup-lists", "[node]\nannounce_at_start = no\n" + listing(far.hash), listens=1, joins=[TheHub], loglevel=7)
+    near = Node(rig, "backup-near", joins=[ask, lists])
+    marks = [len(ask.lines), 0]
+    cleanup(lists.stop)
+    lists.start(announces=False)
+    for node in (far, near):
+        cleanup(node.stop)
+        node.start()
+    paths = {(asker.name, node.name): hops_in(asker.learns_path(node.hash, mark, bound=HEARD_BOUND))
+             for asker, mark in ((ask, marks[0]), (lists, marks[1])) for node in (far, near)}
+    peers = [logs(ask, f"Node {pretty(node.hash)} announced itself", marks[0], bound=HEARD_BOUND) for node in (far, near)] + \
+            [logs(lists, f"Listed peer {pretty(far.hash)} is a node of this standard", bound=HEARD_BOUND),
+             logs(lists, f"Node {pretty(near.hash)} announced itself", bound=HEARD_BOUND)]
+    named = session.ask("/backup", None)
+    c.check("7.2", "of two peers it has only heard that take backup, the node names the nearer: backup-near, one hop away, before "
+                   "backup-far, two hops away through a transport node (and backup-none, one hop away, is still not named)",
+            all(peers) and paths[("backup-ask", "backup-near")] == 1 and paths[("backup-ask", "backup-far")] == 2
+            and same(named, [True, near.hash]), [named, paths, peers])
+    rig.finds(lists.hash, "backup-lists")
+    other, _ = device.hello(lists)
+    listed = other.ask("/backup", None)
+    c.check("7.2", "a peer its settings list comes before one it has only heard, also when it is the farther: backup-lists lists "
+                   "backup-far, two hops away, and has heard backup-near, one hop away, and names backup-far",
+            paths[("backup-lists", "backup-near")] == 1 and paths[("backup-lists", "backup-far")] == 2 and same(listed, [True, far.hash]),
+            [listed, paths])
+
+    # ---- the node named takes the device
+    answers = []
+    for node in (near, far):
+        quiet, answer = device.hello(node, active=False)
+        answers.append(answer[:1])
+        quiet.close()
+    c.check("7.1", "each node named takes the device: the device's silent hello at backup-near, and at backup-far, is answered true",
+            answers == [[True], [True]], answers)
+    other.close()
+    for node in (near, far, none, lists):
+        the_end(node, c)
+    the_end(ask, c, session)
+
+
+# ==============================================================================
 # vip: section 10, the VIP tier beside the default tier
 # ==============================================================================
 
@@ -7477,7 +7585,7 @@ def real_run(rig, c, cleanup):
 
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
         "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
-        "backup": backup_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "handover": handover_run,
+        "backup": backup_run, "backup-ask": backup_ask_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "handover": handover_run,
         "backup-sync": backup_sync_run, "old": old_run, "pieces": pieces_run, "real": real_run}
 
 

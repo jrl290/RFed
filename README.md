@@ -72,6 +72,17 @@ With the standard at `70aa102` the node took one more, on 2026-11-23:
   all: a push bridge its `rfed.push` (6.4), a device its own wake address
   (6.5).
 
+With the standard at `a3cd1c0` it took one more, on 2026-11-25:
+
+- **`/backup`: the home node names a backup node** (section 7.2). A phone's
+  Reticulum hears no announce it did not ask for, so a device asks its home
+  node, with data `nil`. The node answers `[true, node]`: the link address of
+  one of its peers whose newest announce, as Reticulum at the node holds it,
+  says version 3 and backup, or `nil` when it has none. A peer the settings
+  list comes before one the node has only heard, and of those the one with
+  the fewest hops, as Reticulum knows them; a peer with no path comes last.
+  The node never names itself and keeps no record of whom it named.
+
 All of it comes with the limits, lifetimes and settings of section 10. That is
 everything the standard asks of a node. A push bridge (section 6.4) is
 another program and is not here: a node only sends it packets. Today's two
@@ -99,7 +110,7 @@ Each part of the standard is in one place, and each rule names its section.
 | `rfed/distros.py` | Section 5: registering, the Distro's announce, catching a message and the Distro Fanout, pulling, Distro Sync |
 | `rfed/wakes.py` | Section 6: the alias and the relays, when a node wakes a device, and the wake with its proof and its three tries |
 | `rfed/propagation.py` | Section 8: the LXMF propagation node, its two requests on the device's link, and what RFed does when LXMF takes in a message |
-| `rfed/peers.py` | Section 9: the peers and what is still to offer each, the rounds and their waits, the offer and the hand-over with their limits, and taking items in |
+| `rfed/peers.py` | Section 9: the peers and what is still to offer each, the rounds and their waits, the offer and the hand-over with their limits, and taking items in. Section 7.2: `/backup`, the peer the node names as a device's backup node |
 | `rfed/old.py` | Section 11: the address `rfed.node`, the two old requests in both directions, the round with an old-version node, and the ids old-version nodes give |
 | `rfed/__main__.py` | The program: `python -m rfed` |
 
@@ -258,6 +269,13 @@ It checks a wake that is proved at once, a wake whose first proof is lost
 (the path is dropped, the network is asked when the wait before try 2 is
 over, and the second try is proved), and the first wake after the node
 alone is started again.
+
+`python tests/run.py --only backup-ask` is the run of `/backup` (section 7.2),
+with five nodes and a stock Reticulum with its transport on (`tests/hub.py`)
+that puts one of them two hops away. One node names the nearer of two peers
+it has heard, another names the peer it lists although that one is farther,
+a peer whose announce says backup false is never named, and each node named
+takes the device's silent hello. It takes a few seconds.
 
 `python tests/run.py --only chat` is the run of a chat between two nodes of
 this standard with LXMF's settings as the node sets them, 16 less 8 (section

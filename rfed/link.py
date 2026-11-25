@@ -46,6 +46,7 @@ DEVICE_REQUESTS = (
     "/distro/register", "/distro/unregister", "/distro/announce", "/distro/pull", "/distro/sync",
     "/notify/register", "/notify/unregister",
     "/propagation/upload", "/propagation/get",
+    "/backup",
 )
 
 # What the log calls each kind of item.

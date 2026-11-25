@@ -9,6 +9,7 @@ no link is opened and nothing passes between two nodes.
     9.2  /node/offer, answered only to a peer; the hand-over, a Reticulum Resource
          with no request, accepted only where the node asked for items; the two limits
     9.3  taking items in, and holding off a peer whose item did not pass
+    7.2  /backup: the peer the node names to a device as its backup node
 
 What the node knows of its peers is in store.py. The `peers` table says who
 they are, when each was last heard, and the wait that runs for each. The
@@ -111,6 +112,16 @@ def version_of(app_data):
     except Exception:
         return None
     return said[2] if type(said) is list and len(said) > 2 and type(said[2]) is int else None
+
+
+def takes_backup(app_data):
+    """Whether a node's announce says version 3 and backup true (section 2): positions 2 and 3 of its
+    app_data."""
+    try:
+        said = umsgpack.unpackb(app_data)
+    except Exception:
+        return False
+    return type(said) is list and len(said) > 3 and type(said[2]) is int and said[2] == VERSION and said[3] is True
 
 
 def length_of(kind, stamp, body):
@@ -241,6 +252,7 @@ class Peers:
         self.store.on_stored = self.stored
         # A Resource that comes with no request, on any link to the node's link address.
         links.accepts, links.arrived = self._accepts, self._arrived
+        links.serve("/backup", self._backup)
         RNS.log(f"Node peer sync: {len(settings.static_peers)} peer(s) listed"
                 f"{', and only they are peers' if settings.from_static_only else ''}. One hand-over carries up to "
                 f"{settings.channel_transfer_limit_mb:g} MB, all hand-overs of an hour {settings.channel_sync_limit_mb:g} MB",
@@ -347,6 +359,40 @@ class Peers:
         store.peer_is(address, old)
         RNS.log(f"Listed peer {RNS.prettyhexrep(address)} is {'an old-version node' if old else 'a node of this standard'}"
                 f": the address is its rfed.{'node' if old else 'link'}", RNS.LOG_NOTICE)
+
+    # ---- 7.2 The backup node ---------------------------------------------------
+
+    def _backup(self, caller, data):
+        """/backup: name a backup node for the caller (section 7.2). The answer is
+        [true, the peer's link address], or [true, nil] where no peer takes backup.
+
+        The peers that may be named are those whose newest announce, as
+        Reticulum at the node holds it, says version 3 and backup: a listed
+        peer whose announce the node has not heard is not one of them. A listed
+        peer comes before one the node has only heard, and of those the
+        nearest: the fewest hops, as Reticulum knows them, and a peer with no
+        path known last. Among equals, any one. The node never names itself,
+        and keeps no record of whom it named.
+        """
+        if data is not None:
+            return refuse("invalid")
+        with self.store as store:
+            self._forget(store, time.time())
+            addresses = [peer[0] for peer in store.peers()]
+        # Documented: Identity.recall_app_data, Transport.has_path and Transport.hops_to.
+        named = [address for address in addresses
+                 if address not in self.own and takes_backup(RNS.Identity.recall_app_data(address))]
+        if not named:
+            RNS.log("A device asked for a backup node: no peer takes backup", RNS.LOG_VERBOSE)
+            return [True, None]
+
+        def order(address):
+            hops = RNS.Transport.hops_to(address) if RNS.Transport.has_path(address) else float("inf")
+            return (address not in self.settings.static_peers, hops)
+        chosen = min(named, key=order)
+        RNS.log(f"A device asked for a backup node: {RNS.prettyhexrep(chosen)} is named, of {len(named)} peer(s) that take backup",
+                RNS.LOG_VERBOSE)
+        return [True, chosen]
 
     def knows(self, address):
         """Whether the caller whose identity gives this link address is a peer (section 9.2): the
