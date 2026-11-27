@@ -1,7 +1,7 @@
 """Check that LXMF 1.1.1 loads a peers file rfed saved, and finds in it what
 rfed's earlier peers file held.
 
-    .venv/bin/python RFed-rust/rfed/tests/fixtures/lxmf_loads_rfed_peers.py \
+    .venv/bin/python RFed/rust/rfed/tests/fixtures/lxmf_loads_rfed_peers.py \
         <rfed data dir> <earlier peers file> [<peers file rfed saved>]
 
 The data dir's messagestore is indexed as LXMRouter.enable_propagation does,

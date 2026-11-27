@@ -8,7 +8,7 @@ only what it reads. The rfed test
 `locally_processed_tests::reads_the_file_lxmf_writes` loads it.
 
 Run with the workspace venv (LXMF 1.1.1):
-    .venv/bin/python RFed-rust/rfed/tests/fixtures/lxmf_locally_processed_fixture.py
+    .venv/bin/python RFed/rust/rfed/tests/fixtures/lxmf_locally_processed_fixture.py
 """
 
 import os

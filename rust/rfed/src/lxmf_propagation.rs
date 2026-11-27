@@ -7308,7 +7308,7 @@ mod tests {
         // ── The golden vector (LXMF-rust tests/distro_sync_vectors.json) ─
 
         fn vector(key: &str) -> Vec<u8> {
-            let json = include_str!("../../../LXMF-rust/tests/distro_sync_vectors.json");
+            let json = include_str!("../../../../LXMF-rust/tests/distro_sync_vectors.json");
             let start = json.find(&format!("\"{key}\": \"")).unwrap_or_else(|| panic!("{key} in the vector")) + key.len() + 5;
             let end = start + json[start..].find('"').unwrap();
             reticulum_rust::decode_hex(&json[start..end]).unwrap_or_else(|| panic!("{key} is hex"))

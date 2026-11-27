@@ -7,7 +7,7 @@ this does the same with LXMF's msgpack, then runs LXMF's own
 clean_transient_id_caches and lxmf_propagation on a stand-in router holding
 what they read.
 
-    .venv/bin/python RFed-rust/rfed/tests/fixtures/lxmf_loads_rfed_locally_processed.py \
+    .venv/bin/python RFed/rust/rfed/tests/fixtures/lxmf_loads_rfed_locally_processed.py \
         <rfed config dir>/lxmf_propagation/locally_processed [<lxmf_data file>]
 
 With a message file (an LXMF message as rfed's messagestore keeps it, the

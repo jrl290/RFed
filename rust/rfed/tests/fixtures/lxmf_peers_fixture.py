@@ -7,7 +7,7 @@ rfed test `peers_file_tests::reads_and_writes_what_lxmf_writes` stores the
 same three messages, loads this file and saves it again, byte for byte.
 
 Run with the workspace venv (LXMF 1.1.1):
-    .venv/bin/python RFed-rust/rfed/tests/fixtures/lxmf_peers_fixture.py
+    .venv/bin/python RFed/rust/rfed/tests/fixtures/lxmf_peers_fixture.py
 """
 
 import hashlib

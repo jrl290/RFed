@@ -184,7 +184,12 @@ pub fn stamp(crate_name: &str) {
         .parent()
         .expect("crate dir has a parent")
         .to_path_buf();
-    let deps_root = this_repo.parent().expect("RFed-rust has a parent").to_path_buf();
+    // The workspace is rust/ in the RFed repository, and the siblings sit beside the repository.
+    let deps_root = this_repo
+        .parent()
+        .and_then(|repository| repository.parent())
+        .expect("the RFed repository has a parent")
+        .to_path_buf();
 
     let stamp = format!(
         "{crate_name}={} reticulum={} lxmf={} app_links={}",
