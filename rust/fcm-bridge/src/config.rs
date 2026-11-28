@@ -8,6 +8,9 @@ pub struct BridgeConfig {
     pub config_file: PathBuf,
     pub identity_path: String,
     pub db_path: String,
+    /// For checks only. With a path here the bridge writes each push it would
+    /// send to that file, one line a push, and sends nothing to Google.
+    pub write_pushes_to: Option<String>,
     pub rns_config: Option<String>,
     pub rns_tcp_host: Option<String>,
     pub rns_tcp_port: Option<u16>,
@@ -70,6 +73,10 @@ impl Config {
         let db_path = expand_home(
             get_b("db_path").unwrap_or_else(|| "~/.rfed-fcm/tokens.db".to_string()),
         );
+        let write_pushes_to = get_b("write_pushes_to")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(expand_home);
         let rns_config = get_b("rns_config").map(expand_home);
         let rns_tcp_host = get_b("rns_tcp_host");
         let rns_tcp_port = get_b("rns_tcp_port").and_then(|v| v.parse::<u16>().ok());
@@ -94,6 +101,7 @@ impl Config {
                 config_file: path.to_path_buf(),
                 identity_path,
                 db_path,
+                write_pushes_to,
                 rns_config,
                 rns_tcp_host,
                 rns_tcp_port,
@@ -186,6 +194,23 @@ mod tests {
         assert!(cfg.bridge.has_native_reticulum_config());
         assert!(!cfg.bridge.has_legacy_tcp_config());
         assert_eq!(cfg.fcm.app_package_name, "com.newendian.retichat");
+        assert_eq!(cfg.bridge.write_pushes_to, None, "the shipped sample sends its pushes");
+    }
+
+    #[test]
+    fn pushes_go_to_a_file_only_where_the_setting_names_one() {
+        let with = |bridge: &str| {
+            Config::parse(
+                &format!("[reticulum]\n\n[interfaces]\n\n[bridge]\n{bridge}\n[fcm]\n  service_account_key = /tmp/service-account.json\n  app_package_name = com.example.app\n"),
+                Path::new("/tmp/fcm_bridge.conf"),
+            )
+            .unwrap()
+            .bridge
+            .write_pushes_to
+        };
+        assert_eq!(with(""), None);
+        assert_eq!(with("  write_pushes_to =\n"), None);
+        assert_eq!(with("  write_pushes_to = /tmp/pushes.jsonl\n"), Some("/tmp/pushes.jsonl".to_string()));
     }
 
     #[test]
@@ -194,6 +219,7 @@ mod tests {
             config_file: PathBuf::from("/tmp/fcm_bridge.conf"),
             identity_path: String::new(),
             db_path: String::new(),
+            write_pushes_to: None,
             rns_config: None,
             rns_tcp_host: Some("rns.example.org".to_string()),
             rns_tcp_port: Some(4242),
