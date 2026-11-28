@@ -11,7 +11,7 @@ It was built in five stages, and all five are here:
 - **Stage 2:** Distros (section 5) and the LXMF propagation node (section 8).
 - **Stage 3:** wakes (section 6): a device's alias and its relays, when a node
   wakes a device, and the wake itself, straight to the device or through a
-  push bridge. Since the standard at `70aa102` every wake packet asks for
+  push bridge. Since the standard at `a63d7e7` every wake packet asks for
   Reticulum's proof, and a wake that is not proved has three tries (below).
 - **Stage 4:** backup (section 7) and the VIP tier (section 10). A device's
   registration at a node is active or silent. For a silent one the node keeps
@@ -34,7 +34,7 @@ It was built in five stages, and all five are here:
   sync requests there, and syncs with the ones its settings list in their
   way: every 10 seconds it asks for the whole list.
 
-After stage 5 the node took three changes from the standard at `161a818`:
+After stage 5 the node took three changes from the standard at `3af5bcd`:
 
 - **No stamp is asked until the operator sets a cost.** `stamp_cost` is 0 by
   default in both tiers.
@@ -47,9 +47,9 @@ After stage 5 the node took three changes from the standard at `161a818`:
 - **Nothing is sent with an offer to an old-version node.** The data of the
   node's own `/rfed/offer` is the empty list. (Between nodes of this
   standard `/node/offer` carries the offer itself, since the standard at
-  `11ca036`.)
+  `82e83f6`.)
 
-With the standard at `70aa102` the node took one more, on 2026-11-23:
+With the standard at `a63d7e7` the node took one more, on 2026-11-23:
 
 - **Every wake is proved, and a wake that is not proved has three tries**
   (section 6.3). Every wake packet keeps Reticulum's receipt, and "proved"
@@ -72,7 +72,7 @@ With the standard at `70aa102` the node took one more, on 2026-11-23:
   all: a push bridge its `rfed.push` (6.4), a device its own wake address
   (6.5).
 
-With the standard at `a3cd1c0` it took one more, on 2026-11-25:
+With the standard at `30f8801` it took one more, on 2026-11-25:
 
 - **`/backup`: the home node names a backup node** (section 7.2). A phone's
   Reticulum hears no announce it did not ask for, so a device asks its home

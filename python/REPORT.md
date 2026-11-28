@@ -23,7 +23,7 @@ and, as points 213 to 216, what was met on the way. The node did not
 change for it either: only the rig did.
 
 Section 10 is the proof of every wake and the three tries of a wake that
-is not proved, of 2026-11-23, built from the standard at `70aa102` (James
+is not proved, of 2026-11-23, built from the standard at `a63d7e7` (James
 that day: "We should know when a packet gets dropped", and to the question
 whether to build it into the node and the push bridges, "Yes, build it").
 It changed the node's wakes (`rfed/wakes.py`) and, by one call each, the
@@ -31,16 +31,16 @@ two Rust bridges. It tells what was built, each check with its times, the
 case of point 214 again, the node as a program on a shared Reticulum
 instance, the two-computer run again, what is not proven, and, as points
 217 to 237, how section 6.3 was read and what was found. In one thing the
-build parts from 6.3 at `70aa102`: after a wake's first failure the node
+build parts from 6.3 at `a63d7e7`: after a wake's first failure the node
 asks the network for another path when the wait before try 2 is over, and
 not at the failure (points 235 to 237).
 
 Built from the standard `RFed-spec-next/RFed.md`, branch `next-protocol`.
-The node as it stands is built from commit `c6b3398`, but for its wakes,
-which are built from `70aa102` (section 10 of this report). `c6b3398` revised
+The node as it stands is built from commit `6258c38`, but for its wakes,
+which are built from `a63d7e7` (section 10 of this report). `6258c38` revised
 section 9: what a peer wants of an offer is handed to it as a Reticulum
 Resource with no answer asked, as LXMF hands its messages over, and the
-request `/node/items` is gone. The commit before it, `11ca036`, had
+request `/node/items` is gone. The commit before it, `82e83f6`, had
 rewritten section 9 so that nodes of this standard sync the way LXMF
 propagation nodes do, each offering a peer what is new to that peer, once
 (James on 2026-11-20: "Yes, as LXMF does"; the standard's Appendix B, item
@@ -52,19 +52,19 @@ what is built under "Stage 5", and section 3 has what was measured under
 section 6: points 147 to 171 for the rebuild, and points 172 to 192 for the
 hand-over as a Resource, which also say what is not proven.
 
-Before that the node was built from `161a818`, which took in the findings
+Before that the node was built from `3af5bcd`, which took in the findings
 of stage 5 and settled its open points. Three of its decisions changed the
 node: no stamp is asked until the operator sets a cost, the node remembers
 the ids of what it has stored, and nothing is sent with an offer. The last
 now holds toward old-version nodes only. They are told under "After stage
 5" in section 1, and the readings taken while building them are points 106
 to 116 of section 6. Points 117 to 146 are the places where the standard's
-text at `161a818` and the node of that commit parted, found by reading
+text at `3af5bcd` and the node of that commit parted, found by reading
 seven of its sections against the node.
 
-Stage 5 was first built from commit `b420575`, which took in the findings of
-stage 4. Stage 1 was built from `b2dd1e5`, stage 2 from `d80971b`, stage 3 from
-`cc29833` and stage 4 from `1a43a8e`. What each later commit changed in the
+Stage 5 was first built from commit `1265373`, which took in the findings of
+stage 4. Stage 1 was built from `f26fb3b`, stage 2 from `35a20f5`, stage 3 from
+`66d7a78` and stage 4 from `05d6f42`. What each later commit changed in the
 sections already built is what the stage before it had built, so that code
 needed no change for it.
 
@@ -160,7 +160,7 @@ either (stage 5, point 1).
   push bridge as one packet `[wake address, id, encrypted wake]`. With no
   path, or for a bridge with no key yet, the node asks the network and
   drops the wake. A wake is sent once, asks no proof and is never kept.
-  *(No longer so. Since the standard at `70aa102` every wake packet asks
+  *(No longer so. Since the standard at `a63d7e7` every wake packet asks
   for Reticulum's proof, a wake that is not proved has three tries, and a
   wake with no path waits for one: section 10 of this report.)*
 - **The hello (3.2).** List 3 names the caller's relays. A push still
@@ -226,7 +226,7 @@ items a peer wanted were handed over as the data of a request,
 `/node/items`, which the peer answered `[true]` or `[false, "invalid"]`:
 that request is gone.
 
-Built now, between nodes of this standard, from the standard at `c6b3398`:
+Built now, between nodes of this standard, from the standard at `6258c38`:
 node peer sync the way LXMF propagation nodes sync, with the items handed
 over as a Reticulum Resource that asks no answer, as LXMF hands its messages
 over. James answered "Yes, as LXMF does" on 2026-11-20 (the standard's
@@ -352,9 +352,9 @@ between nodes is done as standard LXMF Propagation does it.
 - **Not built, as the brief says:** the push bridges, the apps, anything of
   production. Nothing changed in how channels and Distros work.
 
-### After stage 5: the three changes at `161a818`
+### After stage 5: the three changes at `3af5bcd`
 
-The standard at `161a818` settles the open points of stage 5 (section 7).
+The standard at `3af5bcd` settles the open points of stage 5 (section 7).
 Three of its decisions change the node, and they are built. Nothing else of
 the node changed.
 
@@ -391,7 +391,7 @@ the node changed.
   the node's own `/node/offer` and of its own `/rfed/offer` was the empty
   list. *Since the rebuild this holds for `/rfed/offer` alone, toward
   old-version nodes. Between nodes of this standard `/node/offer` now
-  carries the offer itself (section 9.2 at `11ca036`).* The node still
+  carries the offer itself (section 9.2 at `82e83f6`).* The node still
   reads nothing of what a caller sends with `/rfed/offer`.
 
 So the return of point 95 no longer happens. An item a node has let go of is
@@ -462,7 +462,7 @@ message:
   remembered is asked inside the transaction that would store the item, by
   the table's key. The table is never read as a whole. For a round, the ids
   a peer offers that could be wanted are looked up 400 at a time, each 400
-  in a short transaction of its own (section 3, "The changes at `161a818`",
+  in a short transaction of its own (section 3, "The changes at `3af5bcd`",
   point 1). An id takes 67 bytes of the store's file, outside `limit_mb`.
 - The hash a wake names an item by is taken once, when the item arrives, and
   kept with each queue entry (32 bytes). No wake reads an item.
@@ -761,14 +761,14 @@ themselves: the two nodes of the `step` run, one more node in the `small`
 run, and one more stop of a node in `sync`.
 
 The 778 had come from stage 5's 741 like this: 718 as they were, and 23
-that said what the node no longer did after the three changes at `161a818`
+that said what the node no longer did after the three changes at `3af5bcd`
 (the default cost, the list of ids that went with an offer, "holds" become
 "remembers", and an item the node has let go of), each with a check in its
 place. Of stage 4's 594 checks, 581 are still there word for word.
 
 The checks, by the section each one proves:
 
-| Section | Stage 1 | Stage 2 | Stage 3 | Stage 4 | Stage 5, as first built | After `161a818` | After the rebuild | Now |
+| Section | Stage 1 | Stage 2 | Stage 3 | Stage 4 | Stage 5, as first built | After `3af5bcd` | After the rebuild | Now |
 |---|---|---|---|---|---|---|---|---|
 | 2, the address and the announce | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
 | 3.1, opening the link | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 |
@@ -1156,7 +1156,7 @@ written, and the node was broken in those two ways to try it.
 
 The copies and the scripts that made them are gone from the M5.
 
-For the three changes at `161a818` the node's code was changed in nine
+For the three changes at `3af5bcd` the node's code was changed in nine
 ways, one at a time, in a copy on the M5, and the runs concerned were run
 against each copy. Every one of the nine was noticed:
 
@@ -1269,7 +1269,7 @@ channels now. The copy and the script that made it are gone from the M5.
 What the checks do not cover:
 
 - **Rule 4 of section 3.1 between two requests.** Stock RNS hands each
-  request to a thread of its own. The standard now says so (`d80971b`).
+  request to a thread of its own. The standard now says so (`35a20f5`).
 - **A node killed while a pulled page is on its way.** The store puts such a
   page back in the queue at the next start, by the same statement that puts
   back a push in flight, and that one is checked.
@@ -1810,7 +1810,7 @@ peer, and no longer with what the peer stores.
 - **The node offered** reads 100,000 entries in 115 ms and works out what it
   wants of them in 60 to 124 ms, looking the ids up 400 at a time. At a node
   that remembers 600,000 ids it is 118 to 142 ms, as before (point 1 of "The
-  changes at `161a818`").
+  changes at `3af5bcd`").
 - **Over Reticulum**, a scripted peer's offer of 100,000 entries (3.9 MB)
   was answered with 100,000 ids after 0.7 seconds, and one of 300,000
   entries (11.7 MB) after 2.3 seconds.
@@ -1989,9 +1989,9 @@ matter most:
   fails the round as before (point 168 of section 6): read in the code, not
   tried.
 
-### The changes at `161a818`
+### The changes at `3af5bcd`
 
-*These are the measurements of the node at `161a818`, when a round ran every
+*These are the measurements of the node at `3af5bcd`, when a round ran every
 10 seconds with every peer. Point 1 still holds for a node that is offered
 that many entries, and the rebuild measured the same (stage 5, point 5).
 Point 2 still holds: toward old-version nodes nothing changed. The burst of
@@ -2227,7 +2227,7 @@ stage 2 adds six, and stages 3 and 4 add none. Stage 4 adds no call into RNS
 or LXMF at all: backup and the tiers are the node's own store and settings.
 Stage 5 adds one, `Link.teardown_reason`, which only words a log line, and
 uses four of the earlier ones in new places: the table names each place.
-The three changes at `161a818` add no call into RNS or LXMF, documented or
+The three changes at `3af5bcd` add no call into RNS or LXMF, documented or
 not: the remembered ids are the node's own store, and the other two are a
 default and the data of a request the node already made.
 The rebuild of node peer sync added none either. It follows a round's offer
@@ -2346,10 +2346,10 @@ not asked for. `tests/stock.py` reads `Resource.total_segments` and
 SQLite, and for the old-version node it starts the program RFed-rust built.
 Everything else the checks do is a documented call.
 
-The checks for the three changes at `161a818` use nothing further. One more
+The checks for the three changes at `3af5bcd` use nothing further. One more
 check of the `forms` run has a scripted peer send an announce with
 `path_response` set, in place of waiting for Reticulum's answer to a path
-request (section 3, "The changes at `161a818`", point 3).
+request (section 3, "The changes at `3af5bcd`", point 3).
 
 The checks of the rebuild use nothing further of RNS or LXMF. Two things of
 the rig's own are new. The bytes between two nodes are counted by a relay
@@ -2402,23 +2402,23 @@ written from that. Nothing was copied or translated.
 
 Points 1 to 22 are stage 1's, 23 to 48 stage 2's, 49 to 62 stage 3's, 63 to
 79 stage 4's, and 80 to 105 stage 5's as it was first built. Points 106 to
-146 are of the changes at `161a818`. Points 147 to 171 are of node peer
-sync as rebuilt, read against sections 9 to 11 at `11ca036`: they are at the
+146 are of the changes at `3af5bcd`. Points 147 to 171 are of node peer
+sync as rebuilt, read against sections 9 to 11 at `82e83f6`: they are at the
 end, and they say which of the earlier points the rebuild replaced. The
 standard has taken many points in, so they are its text now and no longer
 readings. Each of those is marked below.
 
-- At `d80971b`, of stage 1's: 1, 7, 8, 10, 12, 16, 17, and 19 (left as it
+- At `35a20f5`, of stage 1's: 1, 7, 8, 10, 12, 16, 17, and 19 (left as it
   is).
-- At `cc29833`, of stage 2's: 25, 26, 27, 29, 31, 33, 34, the two cases
+- At `66d7a78`, of stage 2's: 25, 26, 27, 29, 31, 33, 34, the two cases
   under 37, 39, 40, 42, 43, 45, and 38 (left as it is). The same commit wrote
   the rule for a link that a new hello replaces (3.2, step 2) before stage 3
   was built; stage 3 builds it as written.
-- At `90a1e2e`, of stage 3's: 49 to 56, each as it is built. Points 57 to 62
+- At `fdc3562`, of stage 3's: 49 to 56, each as it is built. Points 57 to 62
   were for the standard to know.
-- At `1a43a8e`: the answer to the question stage 3 left for stage 4. A silent
+- At `05d6f42`: the answer to the question stage 3 left for stage 4. A silent
   registration takes every request an active one takes (7.1).
-- At `b420575`, of stage 4's: 65 is said and not changed. No node keeps the
+- At `1265373`, of stage 4's: 65 is said and not changed. No node keeps the
   sender with a message, so a device's backup node can hand it its own
   Distro Sync message (the new last paragraph of 5.5, and 7.2). 74 is left
   as built. The other points of stage 4 stand as readings.
@@ -3017,7 +3017,7 @@ stands.*
     say that the answering node closes the link then. A peer that keeps the
     link up after its answer failed would leave the other node's round
     open, and that node runs no further round with it while the link
-    stands. *At `161a818` the standard says it so (section 9.1).*
+    stands. *At `3af5bcd` the standard says it so (section 9.1).*
 86. **A node that has just started** runs its first rounds only after its
     own first announce has left. A peer that does not list it knows it only
     from that announce. A peer that has not heard the node yet refuses it
@@ -3035,19 +3035,19 @@ stands.*
     either. It is a third of every round: 1.8 MB at 100,000 held items,
     every 10 seconds, with each peer (section 3, stage 5, points 3 and 9).
     For the standard to decide: keep it, or have a node send the empty
-    list. *Decided at `161a818`: the empty list. Built (point 113), so this
+    list. *Decided at `3af5bcd`: the empty list. Built (point 113), so this
     point tells how the node was at stage 5.*
 89. **What a node wants of an offer.** As 9.2 says, and:
     - an id offered twice in one offer is asked for once;
     - an id that an old-version node gave to an item the node holds counts
-      as held, whoever offers it (since `161a818`: to an item whose id the
+      as held, whoever offers it (since `3af5bcd`: to an item whose id the
       node remembers, points 110 and 112);
     - a silent registration counts like an active one, as the brief reads
       7.2 (checked in the `backup-sync` run);
     - the channels and Distros are taken as they stand when the offer is
       answered;
     - "holds" means in the store now, so an item that has expired here is
-      wanted again (point 95). *That was stage 5. Since `161a818` the node
+      wanted again (point 95). *That was stage 5. Since `3af5bcd` the node
       asks whether it remembers the id, and such an item is not wanted
       (point 108);*
     - the value is the one the peer says, and decides only what is asked
@@ -3066,7 +3066,7 @@ stands.*
       node counts the items' own bytes alone.
     - A megabyte is 1,000,000 bytes, as LXMF counts its limits. Today's
       node counts 1,048,576. For the standard to decide which. *At
-      `161a818` it says 1,000,000, as built.*
+      `3af5bcd` it says 1,000,000, as built.*
     - An item that does not fit is left out, and the ones after it are
       still looked at (checked). Today's node stops at the first.
     - An item larger than one answer may carry is never handed over, in any
@@ -3102,7 +3102,7 @@ stands.*
       between the asking and the storing, the item is neither stored nor
       counted as one that did not pass: the next round looks at it afresh.
     - An item that passes and that the node holds by then is not stored or
-      fanned out a second time, and the round works. (Since `161a818`: an
+      fanned out a second time, and the round works. (Since `3af5bcd`: an
       item whose id the node remembers by then, point 110.)
     - An answer that ends in the middle of an item: the whole items before
       it are taken in, and the round counts as failed. It is not marked as
@@ -3125,7 +3125,7 @@ stands.*
     on returning every 30 days. For the standard to decide. Two ways out
     that were seen: a node remembers the ids it has dropped for a while, or
     an item carries the time it was first taken and every node counts the
-    30 days from that. *Decided at `161a818` by the first way out: a node
+    30 days from that. *Decided at `3af5bcd` by the first way out: a node
     remembers the id of what it has stored for 180 days. Built, and the
     return no longer happens (checked for the 30 days, for the storage
     limit, and for an old-version node's pair): points 108 to 112. What is
@@ -3145,7 +3145,7 @@ stands.*
       has had by its hash.
 97. **LXMF's own sync runs beside node peer sync.** A message for a Distro
     can reach a node both ways. It has the same id either way, so whichever
-    comes second finds it held (since `161a818`: finds its id remembered,
+    comes second finds it held (since `3af5bcd`: finds its id remembered,
     also after the message itself is gone). In every run of stage 5 LXMF's own peering
     is switched off (`autopeer = no`), so that each check shows node peer
     sync alone. The two at work together between the same nodes are not
@@ -3157,7 +3157,7 @@ stands.*
     this standard gives it, and fanned out: also an item for a channel or a
     Distro the node did not ask for. Today's node does the same. For the
     standard to decide: leave it, or have the node drop what it did not ask
-    for in that round. *At `161a818` it is left as built, and said in
+    for in that round. *At `3af5bcd` it is left as built, and said in
     section 11. One thing is no longer stored: an item whose id the node
     remembers (point 112).*
 99. **The old address's announce.** The node announces `rfed.node` with
@@ -3190,7 +3190,7 @@ stands.*
     old id is kept, and that was seen with two real old-version nodes. For
     the standard to decide: leave it for the time the two kinds run side by
     side, or pass the old id on between nodes of this standard. *At
-    `161a818` it is left, and said in section 11.*
+    `3af5bcd` it is left, and said in section 11.*
 102. **A Distro Sync message through an old-version node.** An old-version
     node knows no mark, so the message leaves it as an ordinary message,
     under the plain message's id. A node of this standard that holds the
@@ -3203,7 +3203,7 @@ stands.*
     names the address to list instead, and does not switch by itself. For
     the standard to decide: say that an operator lists a node of this
     standard by its link address, or have the listing node switch. *At
-    `161a818` it says that an operator lists it by its link address, and
+    `3af5bcd` it says that an operator lists it by its link address, and
     what happens otherwise, as built.*
 104. **A real old-version node, for the standard to know.**
     - It hosts `rfed.link` too, and answers `/node/offer` there in the old
@@ -3222,7 +3222,7 @@ stands.*
     store made by stage 4's build stops the node at its start (point 48).
     Nothing is converted. *It is 6 now: point 116.*
 
-### Read one way: the changes at `161a818`
+### Read one way: the changes at `3af5bcd`
 
 106. **A cost at or below the flexibility asks nothing, and is still
     announced.** A stamp passes when it is worth the cost less the
@@ -3294,7 +3294,7 @@ stands.*
     it is then not stored or fanned out, and the round works. Section 9.3
     says "has come to hold meanwhile" there; the node asks whether it
     remembers the id. What it costs is in section 3 ("The changes at
-    `161a818`", point 1).
+    `3af5bcd`", point 1).
 111. **The remembered ids take room outside `limit_mb`.** `limit_mb` bounds
     the posts and Distro messages. An id takes 67 bytes of the store's
     file, for 180 days, whatever became of its item. Nothing bounds their
@@ -3328,7 +3328,7 @@ stands.*
     and `/rfed/offer` is the empty list, one byte. Read at the scripted
     peer and at the stand-in for an old-version node, and run against the
     real old-version node, whose rounds work with it (section 3, "The
-    changes at `161a818`", point 2). What a caller sends with either
+    changes at `3af5bcd`", point 2). What a caller sends with either
     request is still not read (checked with nil, a str, ids of the wrong
     length and 5000 ids).
 114. **An item the store dropped to make room is remembered like one that
@@ -3345,7 +3345,7 @@ stands.*
     that receives them takes more than 3 a second on a new interface for a
     burst, holds 8 of the later ones and drops the rest, and for 45 seconds
     drops a further one for an address whose request it dropped (section
-    3, "The changes at `161a818`", point 3). So with more than about ten
+    3, "The changes at `3af5bcd`", point 3). So with more than about ten
     peers a node is not back with all of them as soon as it is started:
     the rounds without an answer count as failed, and those peers' next
     rounds come 20 seconds later, or as much later as the wait that was
@@ -3359,16 +3359,16 @@ stands.*
     a node that moves to this build starts with an empty store and
     remembers nothing of what it had.
 
-### The standard at `161a818`, read against the node
+### The standard at `3af5bcd`, read against the node
 
 The brief asked that sections 4.2, 5.3, 5.5, 8, 9, 10 and 11 be read, as
-they stand at `161a818`, against the node as it stands, and that every place
+they stand at `3af5bcd`, against the node as it stands, and that every place
 be listed where the node does something the text does not say, or the text
 says something the node does not do. Points 106 to 116 are such places too
 and are only named here. Nothing in `RFed-spec-next` was edited. Sections
 5.3 and 8 are as the node does: nothing was found there.
 
-*Sections 9 and 11 were read again at `11ca036`, against the rebuilt node:
+*Sections 9 and 11 were read again at `82e83f6`, against the rebuilt node:
 points 147 to 171. Of the points below, the rebuild changes 124 (point
 155) and 129 to 131, 134 and 135 (the list after point 170).*
 
@@ -3523,7 +3523,7 @@ points 147 to 171. Of the points below, the rebuild changes 124 (point
     9.1 says, whatever version it tells, and one that answers a path
     request does too.
 
-### Node peer sync as LXMF syncs: sections 9 to 11 at `11ca036`, read against the node
+### Node peer sync as LXMF syncs: sections 9 to 11 at `82e83f6`, read against the node
 
 The brief asked for every place where the code and sections 9 to 11 differ,
 for anything the code cannot do as written, and for what the text leaves
@@ -3833,11 +3833,11 @@ the 10-second round between nodes of this standard, which is gone:
   costs when every round sends the whole list) are the "before" of point 4
   there now.
 
-### The hand-over as a Resource: sections 9 to 11 at `c6b3398`, read against the node
+### The hand-over as a Resource: sections 9 to 11 at `6258c38`, read against the node
 
 The brief for this stage: hand items to a peer as LXMF does, as a Reticulum
 Resource with no answer asked, and take `/node/items` away (the standard's
-section 9, revised at `c6b3398`). It asked for nine groups of checks, for
+section 9, revised at `6258c38`). It asked for nine groups of checks, for
 five points to be settled by trying, and for every place where the code and
 sections 9 to 11 differ or the text leaves something open. Where LXMF has an
 answer the node does as stock LXMF 1.1.1 does, and the point says so.
@@ -4144,7 +4144,7 @@ peer sync, and everything toward old-version nodes, is as it was built.
 **Where the code and sections 9 to 11 differ, and what the text leaves open**
 
 No place was found where the node does other than sections 9 to 11 at
-`c6b3398` say. The text took in the readings of points 150, 152, 153, 156,
+`6258c38` say. The text took in the readings of points 150, 152, 153, 156,
 157, 160, 161 and 164 to 166, and nothing changed in the node for them. What
 follows is what the text leaves open, each with what was chosen.
 
@@ -4276,14 +4276,14 @@ hand-over as a request, which is gone:
   back within about a millisecond can be dropped at the asking end (171),
   which `[true, []]` and the refusals still are; it was not seen in this
   stage's runs. Neither can lose an item.
-- **The readings of the rebuild.** The standard at `c6b3398` took in 149,
+- **The readings of the rebuild.** The standard at `6258c38` took in 149,
   150, 152, 153, 156, 157, 160, 161 and 164 to 166, with 165 left as built:
   a node that is held off is back after about 300 seconds. Points 148 and
   159 are gone with the request. Still as written, for the standard to know:
   151, 155, 158, 162, 163 and 167 to 170.
 - Nothing else in stages 1 to 5, in the three changes, in the rebuild or in
   the hand-over as a Resource is open in the node itself.
-- **The decisions stage 5 asked of the standard are settled at `161a818`.**
+- **The decisions stage 5 asked of the standard are settled at `3af5bcd`.**
   - 95, an item that returns from a peer after it expired: the node
     remembers the ids of what it has stored for 180 days. Built (points 108
     to 112, and 114).
@@ -4313,18 +4313,18 @@ hand-over as a request, which is gone:
     section 6. They name places in the text. The text was not touched: it
     is for the session that writes the standard to change.
 - Points 82 to 84, 86, 87, 89, 90, 93, 94, 96, 99, 100 and 102 are the
-  readings of stage 5. The standard at `161a818` took readings in from this
+  readings of stage 5. The standard at `3af5bcd` took readings in from this
   report; where its text and the node still part is in points 117 to 146.
   Points 92, 97, 104 and 105 are for it to know. Sections 9 to 11 at
-  `11ca036` are read against the rebuilt node in points 147 to 171, which
+  `82e83f6` are read against the rebuilt node in points 147 to 171, which
   also say which of the points named here the rebuild replaced, and at
-  `c6b3398` in points 172 to 192.
+  `6258c38` in points 172 to 192.
 - What node peer sync costs is in section 3 (stage 5, points 4 and 5).
   Between nodes of this standard a round's cost grows with what is new for
   the peer, and two nodes in step exchange nothing. Toward an old-version
   node every round still asks for the whole list, every 10 seconds, as
   section 11 has it.
-- From stage 4, both settled at `b420575`: 65 is said in the standard now,
+- From stage 4, both settled at `1265373`: 65 is said in the standard now,
   and 74 is left as built.
 - No app was touched. Today's two push bridges have the new form of section
   6.4 on a branch of `RFed-rust` that is not pushed: James decided on
@@ -4339,7 +4339,7 @@ hand-over as a request, which is gone:
 
 ## 8. The two Rust push bridges with the new form of section 6.4
 
-Written on 2026-11-22, from the standard at `ed546d0`. James decided on
+Written on 2026-11-22, from the standard at `5526fbf`. James decided on
 2026-11-20: "add the new form to the Rust bridges" (Appendix B, item 16).
 So no bridge is built in Python, and `tests/bridge.py` stays what it is:
 the rig's stand-in, and the behaviour the bridges were matched against.
@@ -5039,7 +5039,7 @@ that it gets one: "We should know when a packet gets dropped." He chose
 "exponential back off", "3 tries max" and "checking for another path after
 the first failure", and to the question whether to build it into the node
 and the push bridges he said "Yes, build it". The standard has it at
-`70aa102`: section 6.3 from "The proof." on, the proof at a bridge in 6.4
+`a63d7e7`: section 6.3 from "The proof." on, the proof at a bridge in 6.4
 and at a device in 6.5. `DESIGN_PRINCIPLES.md` section 3 carries it as a
 decided exception to "no retries", for wakes alone.
 
@@ -5049,7 +5049,7 @@ read where it is silent, and what is not proven. Nothing in
 push was sent, nothing of production or of the NAS was touched, and
 nothing was deployed or pushed.
 
-**One thing is built differently from 6.3 as it stands at `70aa102`.** The
+**One thing is built differently from 6.3 as it stands at `a63d7e7`.** The
 session that writes the standard read the build against stock RNS and
 asked for one more check: the node as a program on a shared Reticulum
 instance. That check showed that a node which asks the network at the
@@ -5361,7 +5361,7 @@ with `result.json` and each node's output:
 
 Seconds, over the three rounds on the M5, with a relay one hop away. The
 node's own count is what it writes in its log; the line is the rig's line
-between the node and the relay. The column "6.3 says" is 6.3 at `70aa102`,
+between the node and the relay. The column "6.3 says" is 6.3 at `a63d7e7`,
 which has the node ask at the failure; where the new order moves a time,
 the row says so.
 
@@ -5499,7 +5499,7 @@ the shared instance. The bridge joins the shared instance's interface
 through the rig's line, which keeps every packet. So what is read from
 the line is what left the shared instance, and what came back to it.
 
-**With the order of 6.3 at `70aa102`, the wake was lost** (the run of
+**With the order of 6.3 at `a63d7e7`, the wake was lost** (the run of
 19:48, kept as it was seen). The node asked the network at the moment it
 dropped the path.
 
@@ -5763,7 +5763,7 @@ are the check that was asked for later, and what it changed.
      to 62.5, and a wake that is never proved is given up 72 to 75.75
      seconds after it came due. The measured ones are in those ranges,
      and 6.3's "about 25", "about 60" and "about 75" hold. A relay that
-     has gone is given up later than 6.3 at `70aa102` says: 39.0 to 40.0
+     has gone is given up later than 6.3 at `a63d7e7` says: 39.0 to 40.0
      seconds after the wake's one packet, against its "about 27" (point
      237).
 233. **The case of point 214 can be forced across the two computers as
@@ -5804,7 +5804,7 @@ are the check that was asked for later, and what it changed.
      proof was missing.
 236. **So the node drops the path at the failure and asks when the wait
      before try 2 is over.** That is the one place where the build and 6.3
-     at `70aa102` part in what the node does. Seen with it: the question
+     at `a63d7e7` part in what the node does. Seen with it: the question
      left the shared instance 12.014 s after the failure, the bridge answered,
      and try 2 was proved. Two things were weighed with it.
      - **The node's own note of the drop stays.** Run once without it,
@@ -5841,7 +5841,7 @@ are the check that was asked for later, and what it changed.
 
 ### Where the build and section 6.3 part
 
-Section 6.3 is 6.3 at `70aa102`. One of these is a difference in what the
+Section 6.3 is 6.3 at `a63d7e7`. One of these is a difference in what the
 node does; the others are places where 6.3 is silent or less exact.
 
 - **When the network is asked after the first failure.** 6.3 has the node
@@ -6216,7 +6216,7 @@ simulator "Retichat-Staging-M5", booted before, is as it was.
 ### The stamps today's apps make (2026-11-24)
 
 James decided the same day that the new node takes the stamps today's apps
-make: "Yes, set it". The standard has it from `d88d766`: sections 8 and 11,
+make: "Yes, set it". The standard has it from `0859c12`: sections 8 and 11,
 Appendix A's row on `lxmf.propagation`, and Appendix B item 19. The setting
 is built at `f401bd6`, and the rig's `old_upload` at `f4ee066`. Nothing of
 LXMF, RNS, the old node or the apps was changed.
@@ -6332,7 +6332,7 @@ push token at the bridge, in the old form, before it registers the token in
 the new one (RFed.md section 11). The bridges' old removal address answered
 nothing and proved nothing, so the app could not know whether the removal
 arrived. James chose "Bridge confirms it" that day: the bridges' new branch
-proves the removal. The standard has it from `b721056`: section 6.4,
+proves the removal. The standard has it from `d5b0dbc`: section 6.4,
 section 11, and Appendix B item 20 with its reading. The bridges changed at
 `0c5bf8e` on `push-new-form`, and the checks at `cec51b3` here. Nothing
 in `RFed-spec-next`, the node's code, Reticulum-rust or the apps was
@@ -6433,7 +6433,7 @@ and on the M5 one upload took 3 s and the next 69 s. James answered: "You
 can put the stock LXMF default to the LXMF default. I want to keep our RFed
 node at 8. Retichat makes heavy use of RFed. I want to provide a good
 experience while I'm trying to increase adoption". The standard reads it as
-two costs, from `b8535b5` (section 8, and Appendix B item 24 with its
+two costs, from `00f999b` (section 8, and Appendix B item 24 with its
 reading). LXMF's cost stays at its default of 16, which any LXMF app stamps
 for. A device of this standard stamps at 8, the announced cost less the
 announced flexibility. The 8 is LXMF's flexibility as `f401bd6` set it,
@@ -6535,7 +6535,7 @@ that a phone's Reticulum takes no announce it did not ask for, so a phone
 never hears the announces from which section 7.3 had the app pick its backup
 node. James: "Have the phone query the RFed node for a backup node. It gets
 set on the phone automatically. User gets a setting that enables automatic
-backup node". The standard has the request from `a3cd1c0` (sections 3.3,
+backup node". The standard has the request from `30f8801` (sections 3.3,
 7.2 and 7.3, and Appendix B item 25 with its reading). It is built at
 `6eaf429`, with its checks. Nothing was pushed.
 
