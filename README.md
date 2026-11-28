@@ -41,7 +41,7 @@ its part, or by hand:
   `rust/rfed/src/lxmf_propagation.rs` carries over LXMF's propagation node and stays under the
   Reticulum License ([`rust/LICENSE-RETICULUM`](rust/LICENSE-RETICULUM)). Its section on licenses,
   in [`rust/README.md`](rust/README.md), says the rest.
-- `spec/` has no license file.
+- `spec/` is under the MIT License ([`spec/LICENSE`](spec/LICENSE)).
 
 We follow the Reticulum License as written. Its conditions: the software may not be used in systems
 that can purposefully harm people, or to build AI, machine-learning or language-model training
