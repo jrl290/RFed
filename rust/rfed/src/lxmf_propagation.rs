@@ -3902,7 +3902,10 @@ impl LxmfPropagationNode {
     fn record_outbound_send(&mut self, peer_hash: &[u8], messages: u64) {
         let t = monotonic_now();
         self.prune_outbound_sends(t);
-        self.outbound_sends.push_back((t, messages));
+        // A static peer's sends are outside the budget (`budget_exempt`).
+        if !self.budget_exempt(peer_hash) {
+            self.outbound_sends.push_back((t, messages));
+        }
         if let Some(peer) = self.peers.get_mut(peer_hash) {
             peer.budget_reserved = 0;
             peer.turn_sent += messages;
@@ -4006,7 +4009,10 @@ impl LxmfPropagationNode {
         let entries = &self.entries;
         let mut contention = BudgetContention { waiting: 0, demand: 0 };
         for (hash, peer) in &self.peers {
-            if hash.as_slice() == except || !Self::contends_for_sync(peer, t, backlog_held, fresh, entries) {
+            if hash.as_slice() == except
+                || self.budget_exempt(hash)
+                || !Self::contends_for_sync(peer, t, backlog_held, fresh, entries)
+            {
                 continue;
             }
             contention.waiting += 1;
@@ -4175,6 +4181,16 @@ impl LxmfPropagationNode {
                     (guard.event_sink())(SyncEvent::Start { peer: peer_hash });
                 }
             }
+            // rfed departure (SPEC.md "Outbound peer sync"): a static peer
+            // lacking something has a session of its own on every tick,
+            // outside the budget, beside the one chosen above.
+            for peer_hash in guard.static_peers_due(t) {
+                log(
+                    format!("[lxmf.prop] tick_sync: static peer {} lacks something: a session of its own", hexrep(&peer_hash, false)),
+                    LOG_DEBUG, false, false,
+                );
+                (guard.event_sink())(SyncEvent::Start { peer: peer_hash });
+            }
             (needs_keys, guard.identity.clone())
         };
 
@@ -4182,6 +4198,39 @@ impl LxmfPropagationNode {
         for hash in &needs_keys {
             Self::spawn_peering_key_gen(arc, hash, &identity);
         }
+    }
+
+    /// The static peers that start a session on this tick, beside the one
+    /// `select_sync_peer` chooses among the others: each that is IDLE, ready,
+    /// out of backoff and throttle and lacking something it may be offered
+    /// (`contends_for_sync`). A departure (SPEC.md "Outbound peer sync"): the
+    /// reference starts one session a tick and gives a static peer no earlier
+    /// turn. In production (2026-11-29) today's node had 20 public peers, each
+    /// lacking more than the budget, so it served its one static peer, the new
+    /// node, every few minutes (up to ~6), and a message for a device that had
+    /// moved there waited that long before the new node could wake it. A
+    /// static peer is one the operator listed: it is served as soon as it
+    /// lacks something, and outside the budget (`budget_exempt`), so that a
+    /// budget spent on the others never holds it back.
+    pub fn static_peers_due(&self, t: f64) -> Vec<Vec<u8>> {
+        let backlog_held = self.backlog_held();
+        self.static_peers
+            .iter()
+            .filter(|hash| {
+                self.peers.get(hash.as_slice()).is_some_and(|peer| {
+                    Self::contends_for_sync(peer, t, backlog_held, &self.fresh_since_start, &self.entries)
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Is `peer_hash` a static peer? Its sessions are outside the outbound
+    /// budget (SPEC.md "Outbound peer sync"): what it lacks is offered as
+    /// its limits allow, neither cut, reserved nor counted by the budget, and
+    /// it never yields to the budget; nor is it a contender for it.
+    fn budget_exempt(&self, peer_hash: &[u8]) -> bool {
+        self.static_peers.iter().any(|hash| hash.as_slice() == peer_hash)
     }
 
     /// LXMRouter.sync_peers: choose the peer to start a sync with.
@@ -4228,7 +4277,12 @@ impl LxmfPropagationNode {
         let mut waiting: Vec<(Vec<u8>, f64)> = Vec::new();
         let mut unresponsive: Vec<Vec<u8>> = Vec::new();
         let mut not_ready = 0usize;
+        let static_peers = &self.static_peers;
         for (hash, peer) in self.peers.iter_mut() {
+            // A static peer has a session of its own (`static_peers_due`).
+            if static_peers.contains(hash) {
+                continue;
+            }
             if peer.state != PropPeer::IDLE || !Self::has_sync_candidates(backlog_held, fresh, entries, peer) {
                 continue;
             }
@@ -4771,7 +4825,9 @@ impl LxmfPropagationNode {
             );
         }
 
-        let allowance = self.outbound_allowance();
+        // A static peer is outside the budget: nothing of it limits its offer.
+        let exempt = self.budget_exempt(peer_hash);
+        let allowance = if exempt { u64::MAX } else { self.outbound_allowance() };
         let mut offer: Vec<Vec<u8>> = {
             let Some(peer) = self.peers.get(peer_hash) else { return };
             plan.offer.into_iter()
@@ -4785,7 +4841,11 @@ impl LxmfPropagationNode {
         // "Sharing the budget").
         let wanted = offer.len() as u64;
         let turn_sent = self.peers.get(peer_hash).map(|peer| peer.turn_sent).unwrap_or(0);
-        let contention = self.budget_contention(now(), peer_hash, allowance.saturating_sub(wanted));
+        let contention = if exempt {
+            BudgetContention { waiting: 0, demand: 0 }
+        } else {
+            self.budget_contention(now(), peer_hash, allowance.saturating_sub(wanted))
+        };
         let mut share_used = false;
         let (cap, by) = if contention.waiting > 0 && wanted + contention.demand > allowance {
             let share = self.fair_share(contention.waiting + 1);
@@ -4863,8 +4923,9 @@ impl LxmfPropagationNode {
             }
             peer.sync_session += 1;
             peer.last_offer = offer.clone();
-            // The whole offer is held of the budget until the answer.
-            peer.budget_reserved = offer.len() as u64;
+            // The whole offer is held of the budget until the answer (none
+            // for a static peer, outside the budget).
+            peer.budget_reserved = if exempt { 0 } else { offer.len() as u64 };
             peer.state = PropPeer::REQUEST_SENT;
             peer.sync_session
         };
@@ -5083,9 +5144,11 @@ impl LxmfPropagationNode {
             LOG_DEBUG, false, false,
         );
         // The session now holds only what the peer wants, until the Resource
-        // is handed to the link (`send_sync_resource`).
+        // is handed to the link (`send_sync_resource`); a static peer holds
+        // nothing of the budget.
+        let exempt = self.budget_exempt(peer_hash);
         if let Some(peer) = self.peers.get_mut(peer_hash) {
-            peer.budget_reserved = files.len() as u64;
+            peer.budget_reserved = if exempt { 0 } else { files.len() as u64 };
             peer.state = PropPeer::RESOURCE_TRANSFERRING;
         }
         OfferNext::Send(files)
@@ -5292,7 +5355,7 @@ impl LxmfPropagationNode {
         };
         let allowance = self.outbound_allowance();
         let contention = self.budget_contention(t, peer_hash, allowance.saturating_sub(own));
-        if contention.waiting > 0 && own + contention.demand > allowance {
+        if !self.budget_exempt(peer_hash) && contention.waiting > 0 && own + contention.demand > allowance {
             let share = self.fair_share(contention.waiting + 1);
             let why = if turn_sent >= share {
                 Some(format!("its turn sent {turn_sent} message(s), its fair share of {share}"))
@@ -10373,6 +10436,65 @@ mod tests {
             for i in 0..8usize {
                 assert_eq!(g.select_sync_peer(now(), &mut |n| i % n), Some(vec![0x53; 16]));
             }
+        }
+
+        /// Production 2026-11-29: today's node had 20 public peers, each
+        /// lacking more than the budget, and served its one static peer, the
+        /// new node, only in turn: a message for a device that had moved there
+        /// waited up to ~6 minutes. A static peer lacking something now has a
+        /// session on every tick beside the tick's choice, and the others
+        /// still all get their turn within the same bound.
+        #[test]
+        fn a_static_peer_lacking_something_has_a_session_on_every_tick() {
+            let h = Harness::new("sync_static_own_session");
+            let budget = h.node.lock().unwrap().outbound_sync_msgs_per_min;
+            let peers: Vec<[u8; 16]> = (0..20u8).map(|i| [0x80 + i; 16]).collect();
+            for (i, hash) in peers.iter().enumerate() {
+                h.add_peer(hash, true);
+                h.node.lock().unwrap().peers.get_mut(&hash[..]).unwrap().sync_transfer_rate = 1000.0 * (i + 1) as f64;
+            }
+            h.store(1000, 300);
+            // Listed after the backlog, which is queued only for the peers
+            // there were: it lacks only what comes from now on.
+            let fixed = [0x42u8; 16];
+            h.add_peer(&fixed, true);
+            h.node.lock().unwrap().static_peers.push(fixed.to_vec());
+
+            let sessions_per_minute = 60.0 / PEER_SYNC_INTERVAL_SECS;
+            let deadline = (peers.len() as f64 / sessions_per_minute).ceil() * 60.0;
+            let start = monotonic_now();
+            let mut stored_at: Vec<f64> = Vec::new();
+            let mut second = 0u64;
+            while monotonic_now() - start < deadline {
+                if second % 60 == 30 {
+                    stored_at.push(monotonic_now());
+                    h.store(1, 300);
+                }
+                LxmfPropagationNode::tick_sync(&h.node);
+                h.pump();
+                serve_everything(&h);
+                test_clock::advance(1.0);
+                second += 1;
+            }
+
+            let sent = h.io.sent();
+            assert!(!stored_at.is_empty());
+            for at in &stored_at {
+                let served = sent.iter().find(|(when, to, _)| to == &fixed && *when >= *at).map(|(when, _, _)| when - at);
+                assert!(
+                    served.is_some_and(|after| after <= PEER_SYNC_INTERVAL_SECS + 2.0),
+                    "the message stored at {:.0} s reached the static peer after {served:?} s", at - start,
+                );
+            }
+            for peer in &peers {
+                let first = sent.iter().find(|(_, to, _)| to == peer).map(|(at, _, _)| at - start);
+                assert!(first.is_some_and(|at| at <= deadline), "peer {} first served at {first:?} s", hexrep(peer, false));
+            }
+            let public: Vec<(f64, Vec<u8>, u64)> = sent.iter().filter(|(_, to, _)| to != &fixed).cloned().collect();
+            assert!(most_in_any_window(&public) <= budget, "no 60 s span carries more than the budget to the other peers");
+            // The budget was spent on the others: what reached the static
+            // peer was outside it.
+            assert!(most_in_any_window(&public) >= budget / 2, "the budget binds in this test");
         }
 
         /// The persistent strategy (next batch on the held link) stands while

@@ -1429,7 +1429,9 @@ sync".
    peers whose backoff has run out. Sessions already running continue on
    their own events, so several peers sync at once. (While the outbound
    budget binds, the choice is the least recently served, alive or
-   unresponsive: see "Sharing the budget" below.)
+   unresponsive: see "Sharing the budget" below. A static peer lacking
+   something also starts a session of its own on every tick: see the
+   departures below.)
 2. **Link.** The session opens a held link to the peer's `lxmf.propagation`
    destination through AppLinks. Each attempt adds 12 min to the peer's
    backoff; an established link clears it.
@@ -1473,6 +1475,19 @@ Departures from the reference, each for a reason:
   its key held up every peer (3.5 min, staging 2026-09-27). An alive peer
   still in link-attempt backoff is marked unresponsive when found, as the
   reference's `sync()` does when it chooses one.
+- **A static peer lacking something has a session of its own on every
+  tick**, beside the one peer the tick chooses: each static peer the tick
+  could choose now (IDLE, ready, out of backoff and throttle, lacking
+  something it may be offered). The reference starts one session a tick and
+  gives a static peer no earlier turn. In production (2026-11-29) today's
+  node had 20 public peers, each lacking more than the budget, so it served
+  its one static peer, the new node, every few minutes (up to ~6), and a
+  message for a device that had moved there waited that long before the new
+  node could wake it. A static peer is one the operator listed, so it is
+  outside the outbound budget: its offers are not cut, reserved or counted
+  by it, it never yields to it, and it is no contender for it, so a budget
+  spent on the public peers never holds it back. The tick's choice is made
+  among the other peers, unchanged.
 - **Per-minute outbound budget** (`DEFAULT_OUTBOUND_SYNC_MSGS_PER_MIN`, 600).
   Guarantee: for every moment t, the messages in sync Resources handed to a
   link in (t − 60 s, t] number at most the budget, all peers together,
