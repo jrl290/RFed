@@ -20,8 +20,11 @@ Copy in the two files of `python/deploy/nas/`, from a checkout of the RFed repos
 - `config`, the node's settings: the name `rfed`; a channel post asks a stamp of 8 with
   a flexibility of 3, as today's node asks; today's node listed by its old address
   `rfed.node`, `8772cfeaee0489ba496c4b229e849472`, for the rounds of RFed.md section
-  11.2; no `[propagation]` section, so LXMF asks its cost of 16 and takes a stamp worth 8
-  or more. Backup registrations are taken (the default).
+  11.2; and under `[propagation]` today's node's `lxmf.propagation` address,
+  `0f75ac15961b7d2b1577a57bdb1fda3c`, as LXMF's static peer. Each node holds LXMF's most
+  peers, 20, from the public network, so without it the two never pair, and a message for
+  a moved device stays at today's node (found 2026-11-29). LXMF still asks its cost of 16
+  and takes a stamp worth 8 or more. Backup registrations are taken (the default).
 - `reticulum/config`, Reticulum's: one interface, `Gateway LAN`, a TCP connection to
   192.168.2.1 port 4243, as today's node has. Transport off, no shared instance, no
   AutoInterface.
@@ -58,6 +61,14 @@ At Reticulum's default log level the start writes `RFed node <…> is up` and
 TCPInterface[Gateway LAN/192.168.2.1:4243] could not be established` says the gateway
 was not reached. Once the gateway is reached and today's node announces, the node
 writes `Listed peer <8772cfeaee0489ba496c4b229e849472> is an old-version node`.
+At its start it also writes `Activating static peering with
+<0f75ac15961b7d2b1577a57bdb1fda3c>`. It must not write `Could not recall identity for
+LXMF propagation peer <0f75ac15961b7d2b1577a57bdb1fda3c>`: stock LXMF 1.1.1 never syncs a
+static peer whose identity it could not recall when it started. If it does, start it once
+more after today's node has announced; it then knows the identity.
+
+Today's node lists this node's `lxmf.propagation` address the same way, in its own
+settings (`[peering] propagation_peers`, as `rust/rfed-nas.config` has it).
 
 ## 5. Rollback
 

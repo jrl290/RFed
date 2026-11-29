@@ -14,5 +14,10 @@ stamp_flexibility = 3
 [peering]
 static_peers = 8772cfeaee0489ba496c4b229e849472
 
-# No [propagation] section: LXMF asks its own cost of 16, and the node sets LXMF's
-# flexibility to 8, so a stamp worth 8 or more is taken (RFed.md section 8).
+# LXMF's own settings: only today's node is set, by its lxmf.propagation address, as a
+# static peer, so the two nodes pass each other their messages whatever other peers each
+# has (LXMF takes at most 20, and both had 20). The cost and flexibility stay as they
+# were: LXMF asks its own cost of 16, and the node sets LXMF's flexibility to 8, so a
+# stamp worth 8 or more is taken (RFed.md section 8).
+[propagation]
+static_peers = 0f75ac15961b7d2b1577a57bdb1fda3c
