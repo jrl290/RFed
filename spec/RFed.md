@@ -992,10 +992,16 @@ its hash (§3.4).
 `/backup` (data `nil`) asks the node to name a backup node for the
 caller. The node answers `[true, node]`, where `node` is the link address
 of one of its peers (§9.1) whose newest announce, as Reticulum at the node
-holds it, says version 3 and backup, or `nil` when it has no such peer.
-It names a peer listed in its settings before one it has only heard, and
-of those the nearest: the fewest hops, as Reticulum at the node knows
-them. It never names itself. The node named gets the device's posts and
+holds it, says version 3 and backup, and whose last round with this node
+worked (§9.1), or `nil` when it has no such peer. A peer the node has had
+no round with yet is not named, nor one whose last round failed: the
+node named must be one that takes this node's items, and that its rounds
+reach. A peer heard since the node last stored anything has had no round
+yet, so it is not named until the node stores something and a round with
+it works. Of the peers that may be named, the node names one listed in
+its settings before one it has only heard, and of those the nearest: the
+fewest hops, as Reticulum at the node knows them. It never names itself.
+The node named gets the device's posts and
 Distro messages by node peer sync (§9), and its chats by LXMF's own sync
 (§8), as any node does, from the time the device registers there. The
 node keeps no record of whom it named.
@@ -1138,8 +1144,9 @@ heard it for 14 days, counted from its last announce or from the last
 round with it that worked. A listed peer is never forgotten. An announce
 that answers a path request makes no peer and does not count as hearing
 one, as with LXMF: the node asked for it itself. A node keeps its peers
-over a restart, each with the wait that was running and with what is
-still to offer it.
+over a restart, each with the wait that was running, with whether its
+last round with the peer worked (§7.2), and with what is still to offer
+it.
 
 A listed address is the `rfed.link` address of a node of this standard.
 Until the node knows the identity Reticulum has for the address, it asks
@@ -2061,6 +2068,15 @@ after the run across two computers.
     RFed node for a backup node. It gets set on the phone automatically.
     User gets a setting that enables automatic backup node". §3.3, §7.2,
     §7.3.
+26. **Only a peer whose rounds work is named as backup.** On 2026-11-30 a
+    test node that took only its listed peers became a peer of a node in
+    use. As that node's only peer that took backup, it was named to every
+    device that asked, though no round with it could work. While it was
+    named, devices' channel pulls at the node went unanswered; how is not
+    known. Asked whether to fix the faults found instead of looking
+    further, James answered on 2026-11-30: "Yes, fix them". §7.2: a node
+    names only a peer whose last round with it worked. §9.1: the node
+    keeps that over a restart.
 
 **Readings taken of these answers.** Each is the writer's until James says
 otherwise.
