@@ -152,6 +152,19 @@ With `--logfile` the node's log and Reticulum's go to that file, as Reticulum
 writes its own log to a file: past 5 MB it is moved to `FILE.1`. The log level
 is the one Reticulum's config sets, moved up by `-v` and down by `-q`.
 
+Every request a device makes is in the log (`rfed/requestlog.py`), with its
+path, the device, the link, how long after it arrived it was answered, and the
+size of the answer. A refusal is written with its reason, and a pulled page with
+when its Resource was proven. Reticulum gives the time the device sent the
+request, by the device's own clock, and the line says how long before it arrived
+that was. At Notice, a node's usual level, the log has only the requests that
+need a look: one answered more than a second after it arrived, a refusal, and
+one never answered. That covers a link that had closed when the request arrived,
+a link that closed before the answer left, and a page whose Resource failed.
+Every other request is written at Info (`-v`). At most 30 of these Notice lines
+are written in a minute. The first line after that minute says how many were
+left out.
+
 The settings file has the form of Reticulum's own config. Every setting may be
 left out; these are the defaults:
 

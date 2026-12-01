@@ -157,8 +157,10 @@ CREATE TABLE peers (
                                     -- identity the node has not learnt yet
     heard   REAL,                   -- its last announce, or the last round with it that worked; NULL when there was neither
     wait    REAL NOT NULL,          -- 10 seconds, doubled by each round with it that failed; a round that works makes it 10 again
-    due     REAL NOT NULL           -- no round with it starts before this: the end of the wait after a round that failed, and
+    due     REAL NOT NULL,          -- no round with it starts before this: the end of the wait after a round that failed, and
                                     -- for an old-version node also the 10 seconds after a round that worked
+    worked  INTEGER                 -- 1 when its last round worked, 0 when its last round failed; NULL while no round with it
+                                    -- has ended. Only a peer whose last round worked is named as backup (section 7.2)
 );
 
 -- What the node has still to offer each peer of this standard (section 9.1), as LXMF keeps a
@@ -230,6 +232,12 @@ class Store:
         elif self._one("PRAGMA user_version") != VERSION:
             raise StoreError(f"{path} was made by another build of the node: its tables are of version "
                              f"{self._one('PRAGMA user_version')}, and this build keeps version {VERSION}")
+        elif "worked" not in [column[1] for column in self.db.execute("PRAGMA table_info(peers)")]:
+            # A store made before section 7.2 named only a peer whose last round worked
+            # (2026-11-30). The column is added in place and the version stays, so a build from
+            # before then still opens the file; it leaves the column as it finds it. No peer has a
+            # round that worked yet: none is named as backup until a round with it works.
+            self.db.execute("ALTER TABLE peers ADD COLUMN worked INTEGER")
         with self:
             # No link outlives the node. So a push or a page that was in
             # flight when the node last stopped was never confirmed: its
@@ -571,13 +579,19 @@ class Store:
         """A round with the peer has ended. One that worked ends the doubling, and the next round
         starts `pause` seconds later: 10 with an old-version node (section 11), and none with a
         node of this standard, where a round runs when something is to offer (section 9.1). After
-        one that failed the wait doubles, up to an hour. Returns the wait."""
+        one that failed the wait doubles, up to an hour. Either way the peer keeps how its last
+        round went (section 7.2). Returns the wait."""
         if worked:
-            self.db.execute("UPDATE peers SET heard = ?, wait = ?, due = ? WHERE address = ?", (now, ROUND_WAIT, now + pause, address))
+            self.db.execute("UPDATE peers SET heard = ?, wait = ?, due = ?, worked = 1 WHERE address = ?",
+                            (now, ROUND_WAIT, now + pause, address))
             return pause
         wait = min((self._one("SELECT wait FROM peers WHERE address = ?", (address,)) or ROUND_WAIT) * 2, LONGEST_WAIT)
-        self.db.execute("UPDATE peers SET wait = ?, due = ? WHERE address = ?", (wait, now + wait, address))
+        self.db.execute("UPDATE peers SET wait = ?, due = ?, worked = 0 WHERE address = ?", (wait, now + wait, address))
         return wait
+
+    def worked_peers(self):
+        """The peers whose last round with this node worked: the only ones it may name as backup (section 7.2)."""
+        return {address for (address,) in self.db.execute("SELECT address FROM peers WHERE worked = 1")}
 
     # ---- The queue (sections 3.4, 3.5 and 10) -------------------------------
     # An entry is told to its caller as (device, kind, hash, digest): all that

@@ -364,34 +364,41 @@ class Peers:
 
     def _backup(self, caller, data):
         """/backup: name a backup node for the caller (section 7.2). The answer is
-        [true, the peer's link address], or [true, nil] where no peer takes backup.
+        [true, the peer's link address], or [true, nil] where no peer may be named.
 
-        The peers that may be named are those whose newest announce, as
-        Reticulum at the node holds it, says version 3 and backup: a listed
-        peer whose announce the node has not heard is not one of them. A listed
-        peer comes before one the node has only heard, and of those the
-        nearest: the fewest hops, as Reticulum knows them, and a peer with no
-        path known last. Among equals, any one. The node never names itself,
-        and keeps no record of whom it named.
+        The peers that may be named are those whose last round with this node
+        worked, and whose newest announce, as Reticulum at the node holds it,
+        says version 3 and backup: a listed peer whose announce the node has
+        not heard is not one of them. A peer the node has had no round with
+        yet, or whose last round failed, is not named: the node named must take
+        this node's items, and its rounds must reach it. A listed peer comes
+        before one the node has only heard, and of those the nearest: the
+        fewest hops, as Reticulum knows them, and a peer with no path known
+        last. Among equals, any one. The node never names itself, and keeps no
+        record of whom it named.
         """
         if data is not None:
             return refuse("invalid")
         with self.store as store:
             self._forget(store, time.time())
             addresses = [peer[0] for peer in store.peers()]
+            worked = store.worked_peers()
         # Documented: Identity.recall_app_data, Transport.has_path and Transport.hops_to.
-        named = [address for address in addresses
-                 if address not in self.own and takes_backup(RNS.Identity.recall_app_data(address))]
+        takers = [address for address in addresses
+                  if address not in self.own and takes_backup(RNS.Identity.recall_app_data(address))]
+        named = [address for address in takers if address in worked]
         if not named:
-            RNS.log("A device asked for a backup node: no peer takes backup", RNS.LOG_VERBOSE)
+            RNS.log("A device asked for a backup node: " + (f"none is named. {len(takers)} peer(s) take backup, and the last "
+                                                            f"round with each of them has not worked, or none has run yet"
+                                                            if takers else "no peer takes backup"), RNS.LOG_VERBOSE)
             return [True, None]
 
         def order(address):
             hops = RNS.Transport.hops_to(address) if RNS.Transport.has_path(address) else float("inf")
             return (address not in self.settings.static_peers, hops)
         chosen = min(named, key=order)
-        RNS.log(f"A device asked for a backup node: {RNS.prettyhexrep(chosen)} is named, of {len(named)} peer(s) that take backup",
-                RNS.LOG_VERBOSE)
+        RNS.log(f"A device asked for a backup node: {RNS.prettyhexrep(chosen)} is named, of {len(named)} peer(s) that take backup "
+                f"and whose last round worked ({len(takers)} take backup)", RNS.LOG_VERBOSE)
         return [True, chosen]
 
     def knows(self, address):

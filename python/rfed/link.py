@@ -34,6 +34,7 @@ from dataclasses import dataclass
 import RNS
 from RNS.vendor import umsgpack
 
+from .requestlog import RequestLog
 from .settings import PAGE_BYTES
 from .store import LXMF_MESSAGE, MESSAGE, POST, SYNC
 
@@ -111,7 +112,9 @@ class Caller:
     device: bytes       # the caller's Device Address
     identity: object    # the identity Reticulum has proven on the link: an RNS.Identity
     request: bytes      # the request's id, which a pulled page is answered under
-    at: float           # when Reticulum took the request in
+    at: float           # when the device sent the request, by its own clock, as Reticulum gives it
+    arrived: float      # when the node took the request in, by its own clock
+    path: str           # the request's path
 
 
 class Links:
@@ -122,6 +125,7 @@ class Links:
         self.links = {}         # link id -> Held: every link open to this node
         self.of_device = {}     # Device Address -> Held: the device's link at this node (section 3.2, step 2)
         self.served = {}        # request path -> what answers it; filled at the node's start, by `serve`
+        self.requests = RequestLog()    # what the log says of each device request (not part of the standard)
         self.stopping = False   # set once, by `close_all`
         # Section 8: how many messages LXMF holds for a caller, or None when LXMF
         # cannot say. propagation.py puts LXMF's own count here.
@@ -215,24 +219,31 @@ class Links:
             2. a request on a link whose caller is not known: no_identity, at once
             5. anything but /hello and /forget before the hello is answered true: no_hello
         """
+        def answer(held, data, request_id, remote_identity, requested_at, arrived):
+            if remote_identity is None:
+                return refuse("no_identity")
+            if held.device is None:
+                # The caller's own LXMF address. Reticulum has checked the identify's
+                # signature over this link's id; nothing else says who the caller is.
+                held.device = RNS.Destination.hash(remote_identity, "lxmf", "delivery")
+            if not (held.hello or before_hello):
+                return refuse("no_hello")
+            return handler(Caller(held, held.device, remote_identity, request_id, requested_at, arrived, path), data)
+
         def respond(path, data, request_id, link_id, remote_identity, requested_at):
+            arrived = time.time()
+            held = self.links.get(link_id)
+            if held is None:
+                self.requests.unanswered(path, link_id, requested_at, arrived, "its link had closed when it arrived")
+                return None
             try:
-                held = self.links.get(link_id)
-                if held is None:
-                    return None                 # the link closed while the request was on its way in
-                if remote_identity is None:
-                    return refuse("no_identity")
-                if held.device is None:
-                    # The caller's own LXMF address. Reticulum has checked the identify's
-                    # signature over this link's id; nothing else says who the caller is.
-                    held.device = RNS.Destination.hash(remote_identity, "lxmf", "delivery")
-                if not (held.hello or before_hello):
-                    return refuse("no_hello")
-                return handler(Caller(held, held.device, remote_identity, request_id, requested_at), data)
+                answered = answer(held, data, request_id, remote_identity, requested_at, arrived)
             except Exception:
                 # Never silent: the caller is told, and the log says why.
                 RNS.log(f"{path} failed:\n{traceback.format_exc()}", RNS.LOG_ERROR)
-                return refuse("failed")
+                answered = refuse("failed")
+            self.requests.answered(path, held, link_id, requested_at, arrived, answered)
+            return answered
 
         self.served[path] = respond
 
@@ -472,16 +483,19 @@ class Links:
 
         def concluded(resource):
             watch.moved()
+            complete = resource.status == RNS.Resource.COMPLETE
             with self.store as store:
-                store.settle_page(entries, held.id, resource.status == RNS.Resource.COMPLETE)
+                store.settle_page(entries, held.id, complete)
+            self.requests.page_ended(caller, len(packed), complete)
 
         watch = Moving(self, held, "a pulled page")
+        packed = umsgpack.packb([caller.request, answer])
         try:
             # UNDOCUMENTED arguments `request_id` and `is_response`: they make the
             # Resource the answer to the request, as RNS itself does for an answer
             # too large for a packet. RNS sends a smaller answer as a plain packet
             # and reports no proof of it, so the node builds the Resource itself.
-            RNS.Resource(umsgpack.packb([caller.request, answer]), held.link, auto_compress=False,
+            RNS.Resource(packed, held.link, auto_compress=False,
                          callback=concluded, progress_callback=lambda resource: watch.moved(),
                          request_id=caller.request, is_response=True)
         except Exception:

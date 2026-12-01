@@ -13,6 +13,7 @@ Read the modules in this order:
     wakes.py        section 6: relays, and the wake a device is sent when it holds no link
     peers.py        section 9: node peer sync
     old.py          section 11: what a node still does for old-version nodes
+    requestlog.py   not the standard's: the log of every device request, what an operator reads
 """
 
 __version__ = "0.7.0"
