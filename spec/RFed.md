@@ -2946,3 +2946,18 @@ node keeps no record of a device once its link is gone (`python/`,
 passed in the run of item 25). The apps close the link after `/forget`.
 §3.6, §7.1 and §7.3 now say when the registration ends; nothing changed
 at the node.
+
+Item 26 was built at the node the day it was decided (`python/`,
+`adabd2b`). A run of six nodes and a stock Reticulum hub, all on one
+computer, showed what §7.2 now asks. A node had heard three peers that
+take backup and had stored nothing since, and it named none of them. Once
+it had stored a post and run a round with each, it named the nearer of
+the two whose round worked. It did not name a peer one hop away that
+takes only its listed peers and had refused the round. With that nearer
+peer stopped, its next round failed, and the node named the farther peer
+whose round had worked. On the node as it was before, the same run named
+the peer that refuses its rounds, both times. A store made before took
+the new column in place and kept its version, so a node from before still
+opens it. The node's checks passed 894 of 895. The one that failed found
+no old-version node built beside the copy that ran them; given one, that
+run passed 25 of 25.
