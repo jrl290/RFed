@@ -1,9 +1,10 @@
 name: Release rfed binaries
 
+# Run by hand from a tag ("Use workflow from" the tag) to attach the old-version
+# node's programs to that tag's release. A version tag alone does not start it:
+# a release of this repository is the standard and the Python node.
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write

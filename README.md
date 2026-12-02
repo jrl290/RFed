@@ -29,7 +29,8 @@ its part, or by hand:
 | `build-apns-bridge.yml` | `ghcr.io/<owner>/apns_bridge` | `rust/apns-bridge/` |
 | `build-fcm-bridge.yml` | `ghcr.io/<owner>/fcm_bridge` | `rust/fcm-bridge/` |
 
-`release-rfed.yml` packages the `rfed` program for a version tag.
+`release-rfed.yml`, run by hand from a version tag, packages the old-version node (`rfed`) and
+attaches it to that tag's release.
 
 ## Licenses
 
