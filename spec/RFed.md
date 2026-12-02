@@ -2,7 +2,7 @@
 
 > **See [DESIGN_PRINCIPLES.md](../../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
 
-**Draft standard for the new-version node, 2026-11-19, revised the same day to James's answers. Sections 2 to 11 are built at the node (`python/` in this repository). Of sections 6 and 7 that is the node's side. The two push bridges that run today take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), on a branch of their own (`push-new-form`, in `rust/`), which is neither merged nor deployed. No app of this standard is built yet. All that is built has run on one computer and across two computers in one house, and beside today's node with today's apps, unchanged, on one computer.**
+**The standard of the new-version node, first drafted 2026-11-19 and revised to James's answers since (Appendix B). Sections 2 to 11 are built at the node (`python/` in this repository). Of sections 6 and 7 that is the node's side. The node has run in production since 2026-11-27, beside today's node, and the two are LXMF peers. The two push bridges in `rust/` take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), and have run in production since 2026-11-27. The Retichat apps speak this standard from Android 0.1.20 and iOS 1.38. Where an item of Appendix B says a part is unmerged or not yet built, that was so on the item's date.**
 
 This one file is the whole protocol of the new-version RFed node, after the
 simplifications James decided on 2026-11-19
