@@ -589,12 +589,14 @@ here", the check hands the same post or message to both nodes itself. In the
 `backup-sync` run the two nodes list each other, and everything the backup
 node has of the device's channels and Distros came by node peer sync.
 
-How to run them (on the M5, from this folder on the M1):
+How to run them (on the M5, from this folder on the M1; `<host>` is the M5
+as ssh reaches it, and `<folder>` the folder there that holds RFed-python,
+`.venv` and RFed-rust):
 
-    rsync -a --delete --exclude runs/ --exclude __pycache__/ --exclude .git/ ./ 192.168.2.120:/Users/james/Offline/Reticulum/RFed-python/
-    ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/run.py'
-    ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/stock.py'
-    ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/measure.py'
+    rsync -a --delete --exclude runs/ --exclude __pycache__/ --exclude .git/ ./ <host>:<folder>/RFed-python/
+    ssh <host> 'cd <folder>/RFed-python && ../.venv/bin/python tests/run.py'
+    ssh <host> 'cd <folder>/RFed-python && ../.venv/bin/python tests/stock.py'
+    ssh <host> 'cd <folder>/RFed-python && ../.venv/bin/python tests/measure.py'
 
 `--only RUN ...` runs some of the runs alone. The `real` run needs the
 old-version node built at `RFed-rust/target/release/rfed`; nothing of that
@@ -4729,15 +4731,16 @@ M5 the near node.
 
 | Where | What ran | On what |
 |---|---|---|
-| The M1, 192.168.2.140 | The far node: `python -m rfed`, one process. Beside it only `tests/across.py`, which starts and stops it | Python 3.13.5 for x86_64, translated by Rosetta. RNS 1.5.2, LXMF 1.1.1 |
-| The M5, 192.168.2.120 | The near node, `python -m rfed`. The rig with its scripted devices. One Rust push bridge with `write_pushes_to` | Python 3.13.16, arm64. RNS 1.5.2, LXMF 1.1.1. The bridge as section 8 built it |
+| The M1 | The far node: `python -m rfed`, one process. Beside it only `tests/across.py`, which starts and stops it | Python 3.13.5 for x86_64, translated by Rosetta. RNS 1.5.2, LXMF 1.1.1 |
+| The M5 | The near node, `python -m rfed`. The rig with its scripted devices. One Rust push bridge with `write_pushes_to` | Python 3.13.16, arm64. RNS 1.5.2, LXMF 1.1.1. The bridge as section 8 built it |
 
-- **The link.** The far node listens on 192.168.2.140, on a port the
-  system gives it for the run. That listener is its one interface. The
-  rig's Reticulum, the near node and the bridge each connect to it: three
-  TCP connections, all from the M5 to the M1. Nothing on the M5 listens on
-  anything but 127.0.0.1, where the three are joined to each other as in
-  every other run. No program runs Reticulum's transport.
+- **The link.** The far node listens on the M1's address in the house
+  network, on a port the system gives it for the run. That listener is its
+  one interface. The rig's Reticulum, the near node and the bridge each
+  connect to it: three TCP connections, all from the M5 to the M1. Nothing
+  on the M5 listens on anything but 127.0.0.1, where the three are joined
+  to each other as in every other run. No program runs Reticulum's
+  transport.
 - **Both computers are on the house's Wi-Fi.** Reticulum measured the
   round trip of the links between the two nodes at 8 to 14 ms, against 1
   to 2 ms on one computer (and see point 216).
@@ -4804,7 +4807,7 @@ By the five things the run was to show:
 For the link itself, twice in each pass and once over the whole of it:
 
 - **The far node's own sockets,** as `lsof` names them on the M1: one
-  listener and three connections to it, each from 192.168.2.120, and
+  listener and three connections to it, each from the M5's address, and
   nothing else. It spoke with the M5 alone.
 - **The same three connections, seen from the M5.** The rig, the near
   node and the bridge hold one connection each to the listener, with the
@@ -4812,7 +4815,7 @@ For the link itself, twice in each pass and once over the whole of it:
   theirs is on 127.0.0.1. So each of the three reached the far node
   across the link.
 - **Every connection the listener accepted over the run,** as Reticulum
-  wrote each in the far node's log: four, all from 192.168.2.120. They
+  wrote each in the far node's log: four, all from the M5's address. They
   are the rig's, the near node's at each of its two starts, and the
   bridge's.
 - **Each node's way to the bridge is the direct one to the end** (point

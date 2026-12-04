@@ -1,6 +1,10 @@
 """One run of the checks across two computers.
 
-    python tests/across.py [--bridge apple|google]
+    python tests/across.py --here ADDRESS --there HOST --there-repo FOLDER [--bridge apple|google]
+
+None of the three places has a default. The environment variables RFED_ACROSS_HERE,
+RFED_ACROSS_THERE and RFED_ACROSS_THERE_REPO can give them instead, and the program names what is
+missing before it starts anything.
 
 Every other test program here runs on one computer, over 127.0.0.1. This one has a node on a
 second computer, so that each kind of traffic the standard has crosses a real network:
@@ -61,10 +65,13 @@ import time
 import harness
 from harness import START_BOUND, TestFailure
 
-HERE = "192.168.2.140"          # this computer's address in the house network: where the far node listens
-THERE = "192.168.2.120"         # the other computer, reached by ssh: it runs everything else
-THERE_REPO = "/Users/james/Offline/Reticulum/RFed-python"       # this checkout's place on the other computer
-THERE_PYTHON = "../.venv/bin/python"
+THERE_PYTHON = "../.venv/bin/python"    # on the other computer, from the folder this checkout is copied to
+# Where the run takes place: option, its value's name, the environment variable that can stand in
+# for the option, and what it is. None has a default.
+WHERE = (("--here", "ADDRESS", "RFED_ACROSS_HERE", "this computer's address in the house network, where the far node listens"),
+         ("--there", "HOST", "RFED_ACROSS_THERE", "the other computer, as ssh reaches it: it runs everything else"),
+         ("--there-repo", "FOLDER", "RFED_ACROSS_THERE_REPO",
+          f"the folder on the other computer that this checkout is copied to; the rig runs there with {THERE_PYTHON}"))
 SCRATCH = "rfed-across-"        # what the far node's folder is named by, in the system's folder for temporary files
 ASK = "@@across "               # in front of a line the other side writes for this program, not for the reader
 LOOK_BOUND = 15.0               # how long the other side waits for what it asks of this program (lsof, vmmap, stopping the far node)
@@ -238,7 +245,7 @@ def body(args):
         def stopped(number, frame):
             raise KeyboardInterrupt()
         signal.signal(signal.SIGHUP, stopped)       # the terminal is gone: stop as for any other end
-        here, there = args.here, args.there
+        here, there, there_repo = args.here, args.there, args.there_repo
         state = {}
 
         # ---- before anything starts
@@ -258,10 +265,10 @@ def body(args):
         if busy:
             raise TestFailure(f"the other computer runs a rig or a build of its own, and this run would get in its way: {busy}")
         copied = subprocess.run(["rsync", "-a", "--delete", "--exclude", "runs/", "--exclude", "__pycache__/", "--exclude", ".git/",
-                                 harness.REPO + "/", f"{there}:{THERE_REPO}/"], capture_output=True, text=True)
+                                 harness.REPO + "/", f"{there}:{there_repo}/"], capture_output=True, text=True)
         if copied.returncode:
-            raise TestFailure(f"this checkout could not be copied to {there}:{THERE_REPO}: {copied.stderr.strip()}")
-        log.note(f"this checkout is copied to {there}:{THERE_REPO}")
+            raise TestFailure(f"this checkout could not be copied to {there}:{there_repo}: {copied.stderr.strip()}")
+        log.note(f"this checkout is copied to {there}:{there_repo}")
 
         # ---- what is left when the run is over, however it ends: looked at last
         def at_the_end():
@@ -306,7 +313,7 @@ def body(args):
         # ---- the other side
         told = {"far": at, "there": there, "computer": this_computer()}
         side = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=5", there,
-                                 f"cd {THERE_REPO} && {THERE_PYTHON} -u tests/across_rig.py --bridge {args.bridge}"
+                                 f"cd {there_repo} && {THERE_PYTHON} -u tests/across_rig.py --bridge {args.bridge}"
                                  + (" --ask" if args.ask else "")],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace")
@@ -363,8 +370,8 @@ def body(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="One run of the checks across two computers: one node here, everything else on the other.")
-    p.add_argument("--here", default=HERE, help="this computer's address, where the far node listens (default %(default)s)")
-    p.add_argument("--there", default=THERE, help="the other computer, as ssh reaches it (default %(default)s)")
+    for option, value, variable, what in WHERE:
+        p.add_argument(option, metavar=value, default=os.environ.get(variable), help=f"{what}; or set {variable}")
     p.add_argument("--bridge", choices=["apple", "google"], default="apple", help="which Rust push bridge runs there (default %(default)s)")
     p.add_argument("--access", action="store_true",
                    help="give the far node's listener, and the three ends that join it, a network name and a passphrase made for "
@@ -373,5 +380,10 @@ if __name__ == "__main__":
                    help="have both nodes learn the bridge by asking the network, the near node in the second after the far node, "
                         "so that the far node is misled about the way to the bridge (REPORT.md, point 214): its next wake through "
                         "the bridge is then not proved, and the run shows its second try on a way asked afresh (section 6.3)")
-    code = harness.run("across", body(p.parse_args()))
+    args = p.parse_args()
+    missing = [f"{option} {value} (or {variable}): {what}" for option, value, variable, what in WHERE
+               if not getattr(args, option[2:].replace("-", "_"))]
+    if missing:
+        p.error("not set, and none has a default:\n  " + "\n  ".join(missing))
+    code = harness.run("across", body(args))
     os._exit(code)

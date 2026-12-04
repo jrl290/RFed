@@ -285,10 +285,12 @@ first check fails and the rest of the run is left out.
 
 All of them but the last start Reticulum instances that reach only 127.0.0.1,
 and stop every one of them when they end. Here they run on a second Mac, the
-M5, and never on the Mac the code is written on, the M1:
+M5, and never on the Mac the code is written on, the M1. `<host>` is the M5
+as ssh reaches it, and `<folder>` the folder there that holds this folder's
+copy, RFed-python, beside `.venv` (Python with RNS and LXMF) and RFed-rust:
 
-    rsync -a --delete --exclude runs/ --exclude __pycache__/ --exclude .git/ ./ 192.168.2.120:/Users/james/Offline/Reticulum/RFed-python/
-    ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/run.py'
+    rsync -a --delete --exclude runs/ --exclude __pycache__/ --exclude .git/ ./ <host>:<folder>/RFed-python/
+    ssh <host> 'cd <folder>/RFed-python && ../.venv/bin/python tests/run.py'
 
 Each run writes a folder under `tests/runs/` with the result (`result.json`),
 each node's output and each node's stores.
@@ -340,10 +342,13 @@ is left out. `REPORT.md`, section 8, tells what was built
 and checked there.
 
 `tests/across.py` is one run of the checks across two computers, and the one
-test program that is given on the M1:
+test program given on the M1. It is given from this folder, with `.venv`
+beside it:
 
-    cd /Users/james/Offline/Reticulum/RFed-python
-    ../.venv/bin/python tests/across.py [--bridge apple|google]
+    ../.venv/bin/python tests/across.py --here <address> --there <host> --there-repo <folder>/RFed-python [--bridge apple|google]
+
+`<address>` is the M1's address in the house network, where the far node
+listens; `<host>` and `<folder>` are the M5's, as above.
 
 It starts one node on the computer it is given on (the far node), which
 listens on that computer's address in the house network, and runs everything
@@ -378,13 +383,15 @@ outright (SIGKILL) it can do none of that: `pkill -f rfed-across-` then stops
 the far node, and its folder is the one named `rfed-across-...` in the folder
 for temporary files. The next run does not start while such a node runs.
 
-The addresses of the two computers are at the top of `tests/across.py`;
-`--here` and `--there` name others. The listener has no network name and no
-passphrase, because the Rust bridge cannot join a listener that has them
-(`REPORT.md`, point 213). `--access` puts them on, and the run then fails
-where the bridge is to be reached.
+`--here`, `--there` and `--there-repo` have no defaults. The environment
+variables `RFED_ACROSS_HERE`, `RFED_ACROSS_THERE` and `RFED_ACROSS_THERE_REPO`
+can give them instead, and the program names what is missing before it starts
+anything. The listener has no network name and no passphrase, because the
+Rust bridge cannot join a listener that has them (`REPORT.md`, point 213).
+`--access` puts them on, and the run then fails where the bridge is to be
+reached.
 
-    ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/across_rig.py --near'
+    ssh <host> 'cd <folder>/RFed-python && ../.venv/bin/python tests/across_rig.py --near'
 
 runs the same checks on one computer, with the far node on 127.0.0.1: the
 times to set beside the ones across the link. With `--ask` as well, which
