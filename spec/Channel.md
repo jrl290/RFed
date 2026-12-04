@@ -1,9 +1,7 @@
-> **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
-
 # RFed Channel Protocol
 
 > **Scope**: The `rfed` channel application layer, hosted by the legacy `rfed.channel`, `rfed.channel.pull`, `rfed.channel.stream` and `rfed.delivery` Reticulum destinations, and by the same operations on `rfed.link` ([Link.md](Link.md)).  
-> **Status**: Stable — implemented in RFed-rust, Retichat-ios, Retichat-android and Retichat-js. Retichat-js publishes with `/channel/publish` on `rfed.link` (df2e627, 2026-10-01); Retichat-ios and Retichat-android still use the legacy destinations and publish as a DATA packet to `rfed.channel`. The rules for a device that holds a distro ([Distro holders](#distro-holders-who-posts-who-subscribes)) were decided on 2026-10-03; where each client stands is in RFed-rust SPEC.md §17.12, "Implementation index".
+> **Status**: Stable. Implemented in RFed-rust, Retichat-ios, Retichat-android and Retichat-js. Retichat-js publishes with `/channel/publish` on `rfed.link` (df2e627, 2026-10-01); Retichat-ios and Retichat-android still use the legacy destinations and publish as a DATA packet to `rfed.channel`. The rules for a device that holds a distro ([Distro holders](#distro-holders-who-posts-who-subscribes)) are decided; where each client stands is in RFed-rust SPEC.md §17.12, "Implementation index".
 
 ---
 
@@ -11,7 +9,7 @@
 
 RFed (Reticulum Federation) is a **pub-sub relay** built on top of Reticulum. Clients subscribe to named channels; the server stores and forwards messages to all current subscribers.
 
-Messages travel as **raw LXMF packages** — the exact bytes an LXMF propagation node would store — so channel messages are automatically compatible with the LXMF delivery infrastructure.
+Messages travel as **raw LXMF packages** (the exact bytes an LXMF propagation node would store), so channel messages are automatically compatible with the LXMF delivery infrastructure.
 
 ---
 
@@ -50,7 +48,7 @@ Where each client computes the channel hash is listed under
 
 ---
 
-## Wire Format — Channel Message
+## Wire Format: Channel Message
 
 ### Send (client → rfed.channel DATA packet)
 
@@ -64,7 +62,7 @@ the channel's `lxmf.delivery` destination:
 - Remaining bytes = the EC-encrypted inner payload: `"RTID" | sender_public_key(64)` followed by the packed LXMF message with its 16-byte destination field removed (see "Inner LXMF message" below). The sender is the **posting identity**: the distro when the device holds one, otherwise the device ([Distro holders](#distro-holders-who-posts-who-subscribes)).
 - Optional trailing 32-byte PoW stamp (see [Stamp Contract](#stamp-contract)).
 
-The same bytes are the payload of a `/channel/publish` request on `rfed.link`, which answers whether the node took the post ([Link.md](Link.md#channelpublish--the-one-behavior-change)).
+The same bytes are the payload of a `/channel/publish` request on `rfed.link`, which answers whether the node took the post ([Link.md](Link.md#channelpublish-the-one-behavior-change)).
 
 The rfed server validates and strips the stamp (if required), stores the blob under the first 16 bytes, and fans it out to every subscriber of that channel hash. It does not check the hash against anything, and the sender need not be subscribed. Anyone who knows the name can post, which is why the receiver's key binding and signature checks below are what authenticate a post.
 
@@ -118,7 +116,7 @@ The client must cache `stamp_cost` and use it on every subsequent SEND.
 ### `/rfed/pull`
 
 **Direction**: client → server (targets `rfed.channel.pull`; legacy `rfed.delivery` remains compatible)  
-**Payload**: msgpack `bin(16)` — channel hash to pull  
+**Payload**: msgpack `bin(16)`, the channel hash to pull  
 **Response**: msgpack array of `[bin(16 channel_hash), bin(blob)]` pairs, optionally followed by `more_pending: bool`
 
 ```
@@ -170,7 +168,7 @@ Each packet is sent with a receipt and the client MUST prove it: the link proof 
 
 ## Stamp Contract
 
-> **DO NOT BREAK** — breaking the stamp contract causes all sends to be silently dropped by the server.
+> **DO NOT BREAK**: breaking the stamp contract causes all sends to be silently dropped by the server.
 
 The PoW stamp prevents spam. If a channel has `stamp_cost > 0`:
 
@@ -184,7 +182,7 @@ Where `stamp_value` is the Reticulum stamp validation function (`reticulum::stam
 
 ### Client rules
 
-1. On the **first SEND of each app session**, refresh `stamp_cost` from the server via `/rfed/subscribe` — do not trust the value persisted to disk.
+1. On the **first SEND of each app session**, refresh `stamp_cost` from the server via `/rfed/subscribe`; do not trust the value persisted to disk.
 2. If the server returns a stamp-rejection error, refresh `stamp_cost` and retry **once** before showing a send-failure indicator.
 3. The `stamp_cost` returned by `/rfed/subscribe` is the **only** authoritative value. Announces do not carry it.
 
@@ -210,7 +208,7 @@ Client                     RFed Server
 
 ## Distro holders: who posts, who subscribes
 
-Decided by James, 2026-10-03. A device that holds a distro identity D
+A device that holds a distro identity D
 (RFed-rust SPEC.md §17) posts **as D** and subscribes **as itself**. A device
 without a distro does both as itself.
 

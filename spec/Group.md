@@ -1,9 +1,7 @@
-> **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
-
 # Group Chat Protocol
 
 > **Scope**: LXMF extension fields used by Retichat for serverless peer-to-peer group chat.  
-> **Status**: Stable — implemented in Retichat-ios, Retichat-android and Retichat-js. [Member statuses and keys](#member-statuses-and-keys-2026-10-06) (decided 2026-10-06) is not yet in the code. [Distro holders](#distro-holders-2026-10-10) (decided 2026-10-10) is not yet in the code.
+> **Status**: Stable. Implemented in Retichat-ios, Retichat-android and Retichat-js. [Member statuses and keys](#member-statuses-and-keys-2026-10-06) is not yet in the code. [Distro holders](#distro-holders-2026-10-10) is not yet in the code.
 
 ---
 
@@ -11,7 +9,7 @@
 
 Retichat groups are **serverless, creator-bootstrapped** chat rooms.  
 The creator distributes the initial member list and every member fans out their own messages independently.  
-There is no persistent "group owner" after creation — any member can act as a relay for any other.
+There is no persistent "group owner" after creation: any member can act as a relay for any other.
 
 Wire format is plain LXMF (direct delivery). The group entries travel as keys 1–9 of the **Retichat field** `0xD1`, a msgpack map inside the standard LXMF fields map, or, during the transition below, as the old top-level fields `0xA0`–`0xA8`.
 
@@ -31,14 +29,14 @@ table and transition rule are DISPLAY_NAMES.md §10.
 | 1 | 0xA0 | `GROUP_ID`         | `str`        | 32-hex-char (16-byte) random group identifier. Doubles as the channel hash for RFed delivery (see Channel.md). |
 | 2 | 0xA1 | `GROUP_MEMBERS`    | `str`        | Comma-separated list of ALL member destination hashes (32 hex chars each). Present in `invite` only. |
 | 3 | 0xA2 | `GROUP_NAME`       | `str`        | Human-readable group name. |
-| 4 | 0xA3 | `GROUP_ACTION`     | `str`        | Control verb — see [Actions](#actions). Absent on regular messages. |
+| 4 | 0xA3 | `GROUP_ACTION`     | `str`        | Control verb; see [Actions](#actions). Absent on regular messages. |
 | 5 | 0xA4 | `GROUP_SENDER`     | `str`        | 32-hex original sender hash. May differ from the LXMF source hash when a message is relayed. |
 | 6 | 0xA5 | `GROUP_RELAY_SEEN` | `str`        | Comma-separated hashes that have **already received** this relay hop. Sent by relayer to next relayer to avoid re-delivery. |
 | 7 | 0xA6 | `GROUP_RELAY_FOR`  | `str`        | Hash of the member that **requested** the relay. Set by the relay requester and preserved through the relay chain. |
 | 8 | 0xA7 | `GROUP_RELAY_DONE` | `bool`       | Relay-complete confirmation signal. Set to `true` (msgpack `0xc3`) by relayer in the reply to requester. |
 | 9 | 0xA8 | `GROUP_MEMBER_KEYS` | `str`       | One `destination-hash:base64-public-key` entry. Every packet-safe `invite` chunk carries one member key; an `accept` or `leave` carries its sender's own. |
-| 10 | —   | `GROUP_STATUSES`   | `array` of `bin` | In `status` only: the members' own `accept`/`leave` messages as the creator received them, each a packed LXMF message. Retichat field only: it has no old top-level field. |
-| 11 | —   | `GROUP_POST_ID`    | `str`        | 32-hex-char (16-byte) random id of a post, chosen by its author and the same on every copy of it, relays included. Reactions name a post by it ([Reactions](#reactions-2026-10-17)). Retichat field only. Absent from posts of clients older than 2026-10-17. |
+| 10 | none | `GROUP_STATUSES`   | `array` of `bin` | In `status` only: the members' own `accept`/`leave` messages as the creator received them, each a packed LXMF message. Retichat field only: it has no old top-level field. |
+| 11 | none | `GROUP_POST_ID`    | `str`        | 32-hex-char (16-byte) random id of a post, chosen by its author and the same on every copy of it, relays included. Reactions name a post by it ([Reactions](#reactions-2026-10-17)). Retichat field only. Absent from posts of clients older than 2026-10-17. |
 
 The names below (`GROUP_ID`, `GROUP_ACTION`, ...) mean the entry, whichever
 form carries it.
@@ -61,8 +59,8 @@ up, and Retichat keeps one field number instead of ten.
   `GROUP_ENTRIES_IN_RETICHAT_FIELD = false` (Rust, Kotlin, JS;
   `groupEntriesInRetichatField` in Swift). Both send forms are implemented and
   tested.
-- **The switch** has no date (James, 2026-10-12: both forms stay supported
-  until he decides to clean that code up). When it comes, the constant
+- **The switch** has no date: both forms stay supported until that code is
+  cleaned up. When it comes, the constant
   becomes `true` in every client, and group entries go only into the
   Retichat field. Readers keep accepting `0xA0`–`0xA8` until a later release
   removes them.
@@ -83,7 +81,7 @@ Shared test vectors for both forms: `LXMF-rust/tests/retichat_field_vectors.json
 | `"relay_req"`| `RELAY_REQUEST`| Sender → chosen relayer  | Requests `relayer` to forward the message to remaining members. |
 | `"relay_done"`| `RELAY_DONE`  | Relayer → requester  | Acknowledges relay completion. Also sets `GROUP_RELAY_DONE = true`. |
 | `"status"`   | `STATUS`       | Creator → a member who accepted | The other members' statuses, as their own signed messages, in answer to that member's `accept`. See [Member statuses and keys](#member-statuses-and-keys-2026-10-06). |
-| *(absent)*   | —              | Any → members        | Regular group message — fan-out to accepted members. |
+| *(absent)*   | none           | Any → members        | Regular group message, fanned out to accepted members. |
 
 ---
 
@@ -120,7 +118,7 @@ recipient. Sending the invite is the creator's acceptance signal; the creator
 does not send a redundant `accept` packet. Recipients therefore store the
 invite source as `accepted` and all other listed members as `invited` until
 their individual `accept` packets arrive. `GROUP_SENDER` does not override this
-rule—the implicit acceptance is bound to the authenticated LXMF source hash.
+rule: the implicit acceptance is bound to the authenticated LXMF source hash.
 
 ---
 
@@ -151,14 +149,14 @@ user's accept, see [The privacy filter](#the-privacy-filter)), and the creator's
 `status` answer to the user's own `accept` brings it back.
 
 Accepting changes the local user's member state to `accepted`. Declining is
-leaving (James, 2026-10-02): it sends exactly the `leave` message, and like a
-leave it is final (James, 2026-10-01). The client remembers the group as left:
+leaving: it sends exactly the `leave` message, and like a leave it is final.
+The client remembers the group as left:
 later messages for it are ignored, a later `invite` to it is ignored, and the
 user is never offered to rejoin. Deleting a group conversation also leaves the
-group (James, 2026-10-05). In a group where the user is listed as their distro
+group. In a group where the user is listed as their distro
 D, a decline, leave or delete on any one of the user's devices is the user's on
 all of them: it is final at every member and, through the group sync, on every
-device of D (James, 2026-10-10; [Distro holders](#distro-holders-2026-10-10)).
+device of D ([Distro holders](#distro-holders-2026-10-10)).
 
 ---
 
@@ -195,8 +193,7 @@ rules. A receiver applies it to the post with that id in that group: each
 member has at most one reaction per post, a newer one (by LXMF timestamp)
 replaces it, and an empty one removes it. It stores no message and raises no
 notification. A reaction to a post it does not hold is dropped with a log
-line. Posts without a `GROUP_POST_ID` take no reactions. Design and the
-older clients' behaviour: REACTIONS-DESIGN.md (workspace root).
+line. Posts without a `GROUP_POST_ID` take no reactions.
 
 ### Direct-to-propagated fallback
 
@@ -217,7 +214,7 @@ escalate to a relay request according to the flow below.
 A recipient whose address is a distro (its announce carries `SF_RFED_DISTRO`,
 RFed-rust SPEC.md §17.10) is the exception: no device answers a direct link to
 a distro, so the sender submits the propagated copy at once and makes no direct
-attempt, as for a direct message to it (James, 2026-10-10; [Distro
+attempt, as for a direct message to it ([Distro
 holders](#distro-holders-2026-10-10)).
 
 ---
@@ -270,11 +267,10 @@ D, and an `accept` from another of them afterwards is ignored too.
 
 ## Member statuses and keys (2026-10-06)
 
-Decided by James on 2026-10-06 for the next release of every client; not yet in
-the code. Two problems are closed: a member who accepts late never learns of the
-`accept`s that the privacy filter dropped before, and an `accept` or `leave` from
-a sender whose key the receiver never got cannot be verified, yet a `leave`
-counts as final.
+Decided for the next release of every client; not yet in the code. Two problems
+are closed: a member who accepts late never learns of the `accept`s that the
+privacy filter dropped before, and an `accept` or `leave` from a sender whose
+key the receiver never got cannot be verified, yet a `leave` counts as final.
 
 ### The sender's key
 
@@ -295,7 +291,7 @@ heard of the sender can still verify it.
 |---|---|
 | Verified | Yes, under the group rules (only about its sender, only from a listed member, a `leave` final). |
 | Signature invalid under a held or bound key | No: ignored. |
-| Unverifiable: no key held, none carried, or the carried one does not bind | Yes until the switch (no date: James, 2026-10-12); from then on only once it can be verified (James, 2026-10-06). It is what a client from before this change sends to a receiver that never got its key. |
+| Unverifiable: no key held, none carried, or the carried one does not bind | Yes until the switch (which has no date); from then on only once it can be verified. It is what a client from before this change sends to a receiver that never got its key. |
 
 On the phones the router checks the signature at receipt, and a message from an
 unknown source arrives unverified (`SOURCE_UNKNOWN`). The receive path in the
@@ -309,8 +305,8 @@ The creator (the invite's authenticated source) answers every `accept` it
 receives that carries its sender's key, so a client from before this change is
 never sent an action it does not know. When the creator is a distro D, "the
 creator" is each device of D that holds the group: every one of them receives
-the `accept` through D and answers it (James, 2026-10-10;
-[Distro holders](#distro-holders-2026-10-10)).
+the `accept` through D and answers it
+([Distro holders](#distro-holders-2026-10-10)).
 
 - It sends one `status` to that member alone: `GROUP_ID`, `GROUP_ACTION` =
   `"status"`, `GROUP_SENDER` = the creator, and `GROUP_STATUSES`. For every other
@@ -353,8 +349,7 @@ With the creator's answer covering what a member missed, every client lets a
 group's listed members through the privacy filter from the user's `accept` (or
 from creating the group), not from the invite's arrival. The phones let them
 through at the invite's arrival until this change, so that earlier `accept`s were
-not lost. Members pass by association: they are never added as contacts (James,
-2026-10-02).
+not lost. Members pass by association: they are never added as contacts.
 
 ### Mixed versions
 
@@ -379,7 +374,7 @@ and is otherwise ignored; with it off, the user is shown the invite and decides
 (the web's filter is off by default, the phones' on). Membership is the creator's
 list, fixed: nothing ever adds a member. `accept` and `leave` count only from a
 listed member and only about that member; a `relay_req` only from an accepted
-member, in a group the user joined (James, 2026-10-01). From
+member, in a group the user joined. From
 the user's `accept` the members pass the filter by association (see
 [The privacy filter](#the-privacy-filter)). The rule is the same for a message
 that reaches the user through their distro D: an `invite` to D counts only from
@@ -399,13 +394,12 @@ Two rules apply to every group message on every path (2026-10-10, with
 
 ## Distro holders (2026-10-10)
 
-Decided by James on 2026-10-10; not yet in the code. A user who holds a distro
+Decided, and not yet in the code. A user who holds a distro
 identity D (RFed-rust SPEC.md §17) is known to others as D: direct messages go
 out as D and the user's address shows D, so the groups other people make with
 the user list D. This section says how such a user takes part in groups. The
 wire is unchanged: to every other member, D is an ordinary member address. The
-full contract for the user's own devices is RFed-rust SPEC.md §17.14; the design,
-with every client's changes, is [GROUPS-DISTRO-DESIGN.md](../GROUPS-DISTRO-DESIGN.md).
+full contract for the user's own devices is RFed-rust SPEC.md §17.14.
 
 ### Which address the user is
 
@@ -430,12 +424,11 @@ The user acts in each group as the address the creator's fixed list names
   of D. While the app is starting and D is not usable yet, a post waits as a
   direct message waits at start-up (sent when the start finishes, failed if D
   cannot sign it then), and the membership actions are not offered until the
-  start finishes; nothing is shown about it (James, 2026-10-11).
+  start finishes; nothing is shown about it.
 - A device that no longer holds the D a group lists cannot act in that group:
   it shows that the group uses that distro address, which is no longer on
   this device, and offers only to delete the group from that device alone,
-  which sends nothing (RFed-rust SPEC.md §17.14; GROUPS-DISTRO-DESIGN.md §8.7
-  has the text).
+  which sends nothing (RFed-rust SPEC.md §17.14).
 
 ### Sending as D
 

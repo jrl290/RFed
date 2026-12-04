@@ -619,7 +619,7 @@ class Pending:
 
     def wait(self, bulk=False):
         """The answer. A request must be answered within 5 s; one that moves a lot of data
-        (`bulk`) must keep moving, with no silence of 5 s (DESIGN_PRINCIPLES.md section 1)."""
+        (`bulk`) must keep moving, with no silence of 5 s."""
         name = self.session.device.name
         if bulk:
             while not self.done.wait(1.0):

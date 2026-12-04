@@ -1,9 +1,7 @@
-> **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
+# RFed Link Protocol: `rfed.link`
 
-# RFed Link Protocol — `rfed.link`
-
-> **Scope**: The single bidirectional endpoint that carries every RFed operation, and the operations of the node's LXMF propagation node — the `rfed.link` Reticulum destination. A client holds one link to a node.
-> **Status**: Server implemented in RFed-rust. Retichat-js has migrated its control requests and pushes (b589e4c, 2026-09-22) and publishes with the `/channel/publish` request (df2e627, 2026-10-01); Retichat-android and Retichat-ios moved to `rfed.link` on 2026-10-18. Every legacy destination below still runs unchanged. The 2026-11-13 revision — the LXMF propagation paths ([LXMF propagation on `rfed.link`](#lxmf-propagation-on-rfedlink): `/propagation/upload`, `/propagation/get`, `/propagation/offer`), the announce's `channel_stamp_cost` / `propagation_stamp_cost` / `propagation_transfer_limit_kb` and protocol version 2, the channel push renamed `/channel/delivery` (`/delivery` deprecated), and the deprecation of bare packets and Resources as channel posts — is implemented in RFed-rust, Retichat-android and Retichat-ios on their `propagation-on-rfed-link` branches (2026-11-13), not yet merged. Retichat-js has not taken it up: it binds with three elements, so a version-2 node pushes it the deprecated `/delivery`.
+> **Scope**: The single bidirectional endpoint that carries every RFed operation, and the operations of the node's LXMF propagation node: the `rfed.link` Reticulum destination. A client holds one link to a node.
+> **Status**: Server implemented in RFed-rust. Retichat-js has migrated its control requests and pushes (b589e4c, 2026-09-22) and publishes with the `/channel/publish` request (df2e627, 2026-10-01); Retichat-android and Retichat-ios moved to `rfed.link` on 2026-10-18. Every legacy destination below still runs unchanged. The 2026-11-13 revision is implemented in RFed-rust, Retichat-android and Retichat-ios on their `propagation-on-rfed-link` branches (2026-11-13), not yet merged. It is the LXMF propagation paths ([LXMF propagation on `rfed.link`](#lxmf-propagation-on-rfedlink): `/propagation/upload`, `/propagation/get`, `/propagation/offer`), the announce's `channel_stamp_cost` / `propagation_stamp_cost` / `propagation_transfer_limit_kb` and protocol version 2, the channel push renamed `/channel/delivery` (`/delivery` deprecated), and the deprecation of bare packets and Resources as channel posts. Retichat-js has not taken it up: it binds with three elements, so a version-2 node pushes it the deprecated `/delivery`.
 
 ---
 
@@ -13,7 +11,7 @@ Before `rfed.link`, every RFed operation had its own Reticulum destination:
 `rfed.channel.subscribe`, `rfed.channel.pull`, `rfed.notify.register`,
 `rfed.distro.list`, and a dozen more. A client that wanted to subscribe, pull
 backlog, register for push, and receive live messages had to resolve a path,
-establish a Link, and identify on it **once per aspect** — four path races,
+establish a Link, and identify on it **once per aspect**: four path races,
 four handshakes, four keepalive budgets, four things to get wedged.
 
 `rfed.link` collapses that to one destination and one Link. The operation that
@@ -75,7 +73,7 @@ Client                                   RFed node
   │◄─── path response ────────────────────│
   │──── LINKREQUEST ─────────────────────►│
   │◄─── LINKPROOF ────────────────────────│
-  │──── LINKIDENTIFY ────────────────────►│   (required — see below)
+  │──── LINKIDENTIFY ────────────────────►│   (required, see below)
   │                                        │
   │──── REQUEST /channel/subscribe ──────►│
   │◄─── RESPONSE [true, stamp_cost] ──────│
@@ -97,7 +95,7 @@ identity (`/channel/pull`, `/distro/pull`). LINKIDENTIFY is fire-and-forget, so
 a request can still overtake it; a node that cannot resolve the caller answers
 `ERROR_NO_IDENTITY` (`0xF0`) rather than staying silent, and the client tears
 the link down and re-identifies on a fresh one. This is the same contract as
-the legacy destinations — see [LXMFProp.md](LXMFProp.md).
+the legacy destinations; see [LXMFProp.md](LXMFProp.md).
 
 Requests that carry their own Ed25519 signature (`/channel/subscribe`,
 `/notify/register`, `/channel/stream/open`, …) do not depend on identify.
@@ -111,14 +109,14 @@ client that wants node-initiated pushes registers handlers on its **outbound**
 `rfed.link` destination object *before* it creates the link.
 
 **This is the one implementation detail a client must get right.** Handlers
-registered after the link exists are not visible to it — the link captured the
+registered after the link exists are not visible to it: the link captured the
 destination at creation. Register `/channel/delivery` (and the deprecated
 `/delivery`, see [below](#channeldelivery-and-the-deprecated-delivery)),
 `/lxmf/delivery`, and `/notify` handlers first, then link.
 
 ---
 
-## Path map — client → node
+## Path map: client → node
 
 Every payload and response below is **byte-identical** to the legacy endpoint
 it replaces. Only the routing changed. The linked spec section remains the
@@ -132,12 +130,12 @@ normative description of each payload.
 | `/node/capabilities` | `rfed.node` `/rfed/capabilities` | capability map |
 | `/channel/subscribe` | `rfed.channel.subscribe` `/rfed/subscribe` | [Channel.md](Channel.md#rfedsubscribe) |
 | `/channel/unsubscribe` | `rfed.channel.unsubscribe` `/rfed/unsubscribe` | [Channel.md](Channel.md#rfedunsubscribe) |
-| `/channel/publish` | `rfed.channel.publish` DATA packet | [Channel.md](Channel.md#wire-format--channel-message) — plus a response, see below |
+| `/channel/publish` | `rfed.channel.publish` DATA packet | [Channel.md](Channel.md#wire-format-channel-message), plus a response, see below |
 | `/channel/pull` | `rfed.channel.pull` `/rfed/pull` | [Channel.md](Channel.md#rfedpull) |
 | `/channel/stream/open` | `rfed.channel.stream` `/rfed/channel/stream/open` | [Channel.md](Channel.md#rfedchannelstreamopen) |
 | `/propagation/stream/open` | `rfed.propagation.stream` `/rfed/propagation/stream/open` | [LXMFProp.md](LXMFProp.md) |
-| `/propagation/upload` | `lxmf.propagation` link DATA packet or Resource | [LXMFProp.md §5.2](LXMFProp.md#52-upload-client--pn) — plus a response, see [below](#lxmf-propagation-on-rfedlink) |
-| `/propagation/get` | `lxmf.propagation` `/get` | [LXMFProp.md §5.3](LXMFProp.md#53-download--get-message_get_path) |
+| `/propagation/upload` | `lxmf.propagation` link DATA packet or Resource | [LXMFProp.md §5.2](LXMFProp.md#52-upload-client--pn), plus a response, see [below](#lxmf-propagation-on-rfedlink) |
+| `/propagation/get` | `lxmf.propagation` `/get` | [LXMFProp.md §5.3](LXMFProp.md#53-download-get-message_get_path) |
 | `/propagation/offer` | `lxmf.propagation` `/offer` | [LXMFProp.md §6.2](LXMFProp.md#62-offer-request) |
 | `/notify/register` | `rfed.notify.register` `/rfed/notify/register` | [Notify.md](Notify.md#rfednotifyregister) |
 | `/notify/unregister` | `rfed.notify.unregister` `/rfed/notify/unregister` | [Notify.md](Notify.md#rfednotifyunregister) |
@@ -154,23 +152,23 @@ normative description of each payload.
 |--------|---------|
 | `rfed.channel` `/rfed/subscribe`, `/rfed/unsubscribe` | The coarse pre-split aspect. `rfed.link` exposes the split intents only. |
 | `rfed.delivery` `/rfed/pull` | Subscriber-scoped legacy pull, kept alive only for pre-split clients. New clients use `/channel/pull`, which is channel-scoped and pages. |
-| `rfed.notify` register/unregister | Same reason — the split paths are the ones carried. |
+| `rfed.notify` register/unregister | Same reason: the split paths are the ones carried. |
 
 Those destinations keep running for the clients that still use them. They are
 not reachable through `rfed.link`, and a client migrating to `rfed.link`
 migrates to the split intents at the same time.
 
-### `/channel/publish` — the one behavior change
+### `/channel/publish`: the one behavior change
 
 Publishing over the legacy `rfed.channel.publish` destination is a
 fire-and-forget DATA packet. A rejected stamp, a malformed envelope, and a
 node that never received the packet are all indistinguishable to the sender:
-the message simply never appears. That silence is the single most expensive
+the message never appears. That silence is the single most expensive
 failure mode in this protocol.
 
 As a request, publish gets an answer:
 
-**Payload**: identical to the legacy SEND packet —
+**Payload**: identical to the legacy SEND packet:
 `channel_hash(16) | inner_blob(*) [| stamp(32)]`.
 
 **Response**: msgpack array `[bool, str|nil]`
@@ -180,11 +178,11 @@ As a request, publish gets an answer:
 [false, "too_short"]         # payload shorter than 17 bytes
 [false, "stamp_too_short"]   # stamp required, payload cannot contain one
 [false, "stamp_invalid"]     # PoW does not meet the required cost
-[false, "stamp_legacy"]      # pre-parity stamp workblock — client needs updating
+[false, "stamp_legacy"]      # pre-parity stamp workblock; client needs updating
 [false, "store_failed"]      # node could not store the blob
 ```
 
-The stamp contract itself is unchanged — see
+The stamp contract itself is unchanged; see
 [Channel.md](Channel.md#stamp-contract). `stamp_legacy` reports the case that
 used to be a log line only.
 
@@ -197,8 +195,8 @@ from `7cb0517`, and a client on a stack that does not must treat that as a
 defect in the stack.
 
 **Everything on `rfed.link` is named by its path.** A channel post is the
-`/channel/publish` request, and anything else a client sends — subscribe,
-notify registration, distro, pull, an LXMF propagation upload — is a request
+`/channel/publish` request, and anything else a client sends (subscribe,
+notify registration, distro, pull, an LXMF propagation upload) is a request
 on its own path. There is no in-band opcode; the path is the only thing that
 names the operation.
 
@@ -232,15 +230,15 @@ holds **one** link to a node.
 
 **`/propagation/get` and `/propagation/offer`.** Payloads and responses are
 byte-identical to `/get` and `/offer`
-([LXMFProp.md §5.3](LXMFProp.md#53-download--get-message_get_path),
+([LXMFProp.md §5.3](LXMFProp.md#53-download-get-message_get_path),
 [§6.2](LXMFProp.md#62-offer-request)). `/propagation/get` authenticates by
 link identity, as `/get` does: a caller the node cannot resolve gets
 `ERROR_NO_IDENTITY` (`0xF0`), the code every `rfed.link` path already uses.
 
 **`/propagation/upload`.** Payload: the `propagation_packed` an LXMF client
-uploads as a packet or Resource —
+uploads as a packet or Resource,
 `msgpack([timebase, [lxmf_data, ...]])`, to an RFed also with the distro sync
-proof element of [LXMFProp.md §10.5](LXMFProp.md#105-distro-sync-proof-on-the-client-upload--rfed-alteration).
+proof element of [LXMFProp.md §10.5](LXMFProp.md#105-distro-sync-proof-on-the-client-upload-rfed-alteration).
 The node validates the stamps and stores the messages exactly as on
 `lxmf.propagation` ([LXMFProp.md §4](LXMFProp.md#4-stamps-pn-propagation-stamps),
 §7). An upload no larger than the link MDU (431 B, the size LXMF chooses a
@@ -263,10 +261,10 @@ true      # every message validated and stored: what the proof meant on lxmf.pro
           #   or such an upload to a node that syncs with its static peers only from a sender that is not one; nothing stored
 ```
 
-The answer is the delivery proof (DESIGN_PRINCIPLES §1): `true` is the
+The answer is the delivery proof: `true` is the
 deterministic event that the node holds every message. Unlike RFed's packet
 upload on `lxmf.propagation`, which proves before the stamps are validated
-([LXMFProp.md §10.5](LXMFProp.md#105-distro-sync-proof-on-the-client-upload--rfed-alteration)),
+([LXMFProp.md §10.5](LXMFProp.md#105-distro-sync-proof-on-the-client-upload-rfed-alteration)),
 `true` comes after validation. `lxmf.propagation` refuses a Resource over
 its per-sync limit at the advertisement. `rfed.link` takes a request of any
 size on every path, and RNS hands a request to its handler only once it is
@@ -310,7 +308,7 @@ operations.
 
 ---
 
-## Path map — node → client
+## Path map: node → client
 
 The same rule, applied to the destination the traffic *used* to be addressed
 to, with the channel push grouped under `/channel/` beside the client's own
@@ -326,7 +324,7 @@ destination is a request to `/channel/delivery` on the established link.
 `/channel/delivery` and `/lxmf/delivery` both begin with a 16-byte hash but mean
 different things (channel hash vs. LXMF delivery hash). On separate stream
 destinations the link itself disambiguated them. On one link, **the path is the
-discriminator** — never infer the type from the payload.
+discriminator**; never infer the type from the payload.
 
 ### `/channel/delivery`, and the deprecated `/delivery`
 
@@ -359,17 +357,17 @@ payload, response, proof and deferral.
 ### The response is the delivery proof
 
 A push response of msgpack `true` is the client's acknowledgement that it holds
-the blob. This is a deterministic protocol event, not a timer
-(DESIGN_PRINCIPLES §1): the node does not guess whether a push landed.
+the blob. This is a deterministic protocol event, not a timer: the node
+does not guess whether a push landed.
 
 - Response `true` → delivered. Nothing is deferred. The client answers `true`
-  only when it holds the blob (stored, or already held); a push it dropped —
-  unknown channel, bad signature, wrong destination — is answered `false`,
+  only when it holds the blob (stored, or already held); a push it dropped
+  (unknown channel, bad signature, wrong destination) is answered `false`,
   which the node records as a refusal and does not defer.
 - Request could not be dispatched (link gone) → the node falls through to the
   next delivery tier for that subscriber, exactly as a dead stream link does today.
 - Request dispatched but failed (no response within the RNS request timeout,
-  which is derived from measured RTT — not an application timeout — or the
+  which is derived from measured RTT and is not an application timeout, or the
   link closed before a response) → a `/channel/delivery` or distro
   `/lxmf/delivery` blob is enqueued in the deferred queue and the client
   collects it with `/channel/pull` (channel) or `/distro/pull` (distro). This
@@ -409,7 +407,7 @@ The one addition is the fourth element a version-2 node takes on
 `/channel/stream/open` ([`/channel/delivery`, and the deprecated `/delivery`](#channeldelivery-and-the-deprecated-delivery)).
 
 Repeat `/channel/stream/open` requests on the same link replace the filter set;
-an empty array clears it. The binding dies with the link — the node drops the
+an empty array clears it. The binding dies with the link: the node drops the
 session in the link-closed callback, and a subsequent fanout falls through to
 the deferred queue.
 
@@ -454,7 +452,7 @@ to the next tier.
 
 Each tier is tried only when the one above it reports no session/no path. A
 tier that has a session but fails to dispatch falls through to the next. A
-tier that dispatches ends the chain for that subscriber — and a push that
+tier that dispatches ends the chain for that subscriber, and a push that
 tier 1 or 2 dispatched but that is never confirmed (no response; no link
 proof before the packet receipt times out, which also covers a link that
 closes first) goes to the deferred queue once, not to tier 3. Unlike tier 4
@@ -475,7 +473,7 @@ push to a device that had died with its link still up was lost.
 | Caller authenticity | Unchanged per path: signed payload (subscribe, notify, stream open, distro) or link identity (`/channel/pull`, `/distro/pull`). Consolidating the transport does not consolidate trust. |
 | Anti-spam | `/channel/publish` validates the same PoW stamp as `rfed.channel.publish`, before storage and before fan-out. `/propagation/upload` validates the same propagation stamps as `lxmf.propagation` ([LXMFProp.md §4](LXMFProp.md#4-stamps-pn-propagation-stamps)) before it stores or answers. |
 | Push authenticity (client side) | A client MUST accept `/channel/delivery` (and the deprecated `/delivery`), `/lxmf/delivery`, and `/notify` requests only on a link **it** established to a node it configured, and MUST still verify the LXMF Ed25519 signature inside the blob (`signatureValidated == true`). Arriving over a trusted link is not authorship. |
-| Confidentiality | Unchanged — the link is AES-256-CBC under the RNS link session key, and channel blobs stay EC-encrypted to the channel identity underneath it. |
+| Confidentiality | Unchanged: the link is AES-256-CBC under the RNS link session key, and channel blobs stay EC-encrypted to the channel identity underneath it. |
 
 ---
 
@@ -489,7 +487,7 @@ A client migrates when it can, in this order:
 
 1. Resolve `rfed.link`, establish one link, identify.
 2. Move control-plane requests to the new paths (subscribe, pull, notify,
-   distro) — payloads unchanged, so this is a routing change only.
+   distro); payloads unchanged, so this is a routing change only.
 3. Register `/channel/delivery`, `/delivery` and `/lxmf/delivery` handlers on
    its outbound `rfed.link` destination **before** creating the link, then
    send `/channel/stream/open` (with the fourth element to a version-2 node)

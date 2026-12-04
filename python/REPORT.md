@@ -5,52 +5,49 @@ followed stage 5, and the rebuild of node peer sync were written on
 2026-11-20. The hand-over as a Resource was written on 2026-11-22, and its
 last runs are of that day.
 
-Section 8 is not of the Python node. On 2026-11-22 today's two Rust
-push bridges, Apple's and Google's, took the new form of section 6.4 beside
-their old forms, on a branch of `RFed-rust` that is not pushed (James on
-2026-11-20: "add the new form to the Rust bridges"; the standard's Appendix
-B, item 16). Section 8 tells what was built there, which check ran against
-which bridge, what is not proven, and, as points 193 to 212, where the
-bridges and sections 6.3 and 6.4 part. The node itself did not change for
-it: only the rig did.
+Section 8 is not of the Python node. On 2026-11-22 today's two Rust push
+bridges, Apple's and Google's, took the new form of section 6.4 beside their
+old forms, on a branch of `RFed-rust` that is not pushed (the standard's
+Appendix B, item 16). Section 8 tells what was built there, which check ran
+against which bridge, what is not proven, and, as points 193 to 212, where
+the bridges and sections 6.3 and 6.4 part. The node itself did not change
+for it: only the rig did.
 
-Section 9 is one run of the checks across two computers, of 2026-11-23:
-one node on the M1, and a second node, the rig and a Rust push bridge on
-the M5, joined across the house's Wi-Fi (James that day: "Yes, use this
-Mac as the second computer"). It tells what ran where, each check, what
+Section 9 is one run of the checks across two computers, of 2026-11-23: one
+node on the M1, and a second node, the rig and a Rust push bridge on the M5,
+joined across the house's Wi-Fi. It tells what ran where, each check, what
 each step took beside the same step on one computer, what is not proven,
-and, as points 213 to 216, what was met on the way. The node did not
-change for it either: only the rig did.
+and, as points 213 to 216, what was met on the way. The node did not change
+for it either: only the rig did.
 
-Section 10 is the proof of every wake and the three tries of a wake that
-is not proved, of 2026-11-23, built from the standard at `a63d7e7` (James
-that day: "We should know when a packet gets dropped", and to the question
-whether to build it into the node and the push bridges, "Yes, build it").
-It changed the node's wakes (`rfed/wakes.py`) and, by one call each, the
-two Rust bridges. It tells what was built, each check with its times, the
-case of point 214 again, the node as a program on a shared Reticulum
-instance, the two-computer run again, what is not proven, and, as points
-217 to 237, how section 6.3 was read and what was found. In one thing the
-build parts from 6.3 at `a63d7e7`: after a wake's first failure the node
+Section 10 is the proof of every wake and the three tries of a wake that is
+not proved, of 2026-11-23, built from the standard at `a63d7e7` (the
+standard's Appendix B, item 18: a node should know when a packet is
+dropped). It changed the node's wakes (`rfed/wakes.py`) and, by one call
+each, the two Rust bridges. It tells what was built, each check with its
+times, the case of point 214 again, the node as a program on a shared
+Reticulum instance, the two-computer run again, what is not proven, and, as
+points 217 to 237, how section 6.3 was read and what was found. In one thing
+the build parts from 6.3 at `a63d7e7`: after a wake's first failure the node
 asks the network for another path when the wait before try 2 is over, and
 not at the failure (points 235 to 237).
 
 Built from the standard `RFed-spec-next/RFed.md`, branch `next-protocol`.
 The node as it stands is built from commit `6258c38`, but for its wakes,
-which are built from `a63d7e7` (section 10 of this report). `6258c38` revised
-section 9: what a peer wants of an offer is handed to it as a Reticulum
-Resource with no answer asked, as LXMF hands its messages over, and the
-request `/node/items` is gone. The commit before it, `82e83f6`, had
+which are built from `a63d7e7` (section 10 of this report). `6258c38`
+revised section 9: what a peer wants of an offer is handed to it as a
+Reticulum Resource with no answer asked, as LXMF hands its messages over,
+and the request `/node/items` is gone. The commit before it, `82e83f6`, had
 rewritten section 9 so that nodes of this standard sync the way LXMF
 propagation nodes do, each offering a peer what is new to that peer, once
-(James on 2026-11-20: "Yes, as LXMF does"; the standard's Appendix B, item
-17), and node peer sync between nodes of this standard was rebuilt for it.
-The way stage 5 first built it, a round every 10 seconds with the whole
-list, now runs toward old-version nodes only (section 11). Section 1 tells
-what is built under "Stage 5", and section 3 has what was measured under
-"Stage 5". The places where the code and sections 9 to 11 part are in
-section 6: points 147 to 171 for the rebuild, and points 172 to 192 for the
-hand-over as a Resource, which also say what is not proven.
+(the standard's Appendix B, item 17), and node peer sync between nodes of
+this standard was rebuilt for it. The way stage 5 first built it, a round
+every 10 seconds with the whole list, now runs toward old-version nodes only
+(section 11). Section 1 tells what is built under "Stage 5", and section 3
+has what was measured under "Stage 5". The places where the code and
+sections 9 to 11 part are in section 6: points 147 to 171 for the rebuild,
+and points 172 to 192 for the hand-over as a Resource, which also say what
+is not proven.
 
 Before that the node was built from `3af5bcd`, which took in the findings
 of stage 5 and settled its open points. Three of its decisions changed the
@@ -229,9 +226,9 @@ that request is gone.
 Built now, between nodes of this standard, from the standard at `6258c38`:
 node peer sync the way LXMF propagation nodes sync, with the items handed
 over as a Reticulum Resource that asks no answer, as LXMF hands its messages
-over. James answered "Yes, as LXMF does" on 2026-11-20 (the standard's
-Appendix B, item 17), and his rule of 2026-11-19 is that anything open
-between nodes is done as standard LXMF Propagation does it.
+over. That was decided on 2026-11-20 (the standard's Appendix B, item 17),
+and the rule of 2026-11-19 is that anything open between nodes is done as
+standard LXMF Propagation does it (item 10).
 
 - **Section 9.1, the peers.** As before. A node's peers are the nodes its
   settings list (`[peering] static_peers`) and the nodes whose link announce,
@@ -699,7 +696,7 @@ checks of sections 9 and 11 are made).
 The code was that of commit `44eb7e7`: the checksums of the 20 Python files
 under `rfed/` and `tests/` on the M5, taken before the runs and after them,
 were that commit's. The node's part of the rebuild is commit `360c0fc`. The
-checks are `c35f140`, `2d02b9a` and `44eb7e7`. The session that writes the
+checks are `c35f140`, `2d02b9a` and `44eb7e7`. The writer of the
 standard ran that build's last commit, `142af82`, once more on the M5 on
 2026-11-22: 817 of 817, and 32 of 32.
 
@@ -2149,8 +2146,8 @@ touched, and nothing here has been deployed.
   So a bridge that serves both kinds of node keeps its old address beside
   `rfed.push` until the last old-version node is gone.
 - **Decided on 2026-11-20:** today's two bridges are changed, and none is
-  written anew. James: "add the new form to the Rust bridges" (the
-  standard's Appendix B, item 16). It is built on a branch of `RFed-rust`,
+  written anew: the new form is added to the Rust bridges (the standard's
+  Appendix B, item 16). It is built on a branch of `RFed-rust`,
   not pushed and not deployed; section 8 tells it.
 - **A bridge sets its `rfed.push` to prove all** (6.4; section 10 of this
   report). Both Rust bridges do, from `51adf14` of that branch on. A bridge
@@ -3657,8 +3654,8 @@ are changed or gone since, and the part after this one says how.
     the standard to know: one sentence could have a node not note an item
     as still to offer to a peer it has itself asked for that item.
 154. **A request that stands still is logged, and nothing else.** Every
-    request of a round is watched as every transfer of the node is
-    (DESIGN_PRINCIPLES.md section 1): when one moves again after more than
+    request of a round is watched as every transfer of the node is, by the
+    5-second rule: when one moves again after more than
     5 seconds of silence on a fast link, the node writes an error line. It
     ends nothing. A peer that needs more than 5 seconds to check a large
     hand-over makes that line appear at the offering node, though nothing
@@ -4181,7 +4178,7 @@ follows is what the text leaves open, each with what was chosen.
     and the Resource ends when Reticulum gives it up. At `lxmf.propagation`
     LXMF's own rule decides, as at any LXMF propagation node. Devices are on
     links at `rfed.link`, where point 175 holds for them too.
-191. **The watch of DESIGN_PRINCIPLES section 1 on a hand-over** (point 154,
+191. **The 5-second watch on a hand-over** (point 154,
     changed). The offering node follows its Resource on the way out, and
     writes its line when the Resource moves again after more than 5 seconds
     of silence on a fast link. A peer's slow check no longer shows there:
@@ -4311,7 +4308,7 @@ hand-over as a request, which is gone:
   - Sections 4.2, 5.3, 5.5, 8, 9, 10 and 11 were also read against the
     node as it stands, place by place: points 117 to 146, at the end of
     section 6. They name places in the text. The text was not touched: it
-    is for the session that writes the standard to change.
+    is for the writer of the standard to change.
 - Points 82 to 84, 86, 87, 89, 90, 93, 94, 96, 99, 100 and 102 are the
   readings of stage 5. The standard at `3af5bcd` took readings in from this
   report; where its text and the node still part is in points 117 to 146.
@@ -4327,7 +4324,7 @@ hand-over as a request, which is gone:
 - From stage 4, both settled at `1265373`: 65 is said in the standard now,
   and 74 is left as built.
 - No app was touched. Today's two push bridges have the new form of section
-  6.4 on a branch of `RFed-rust` that is not pushed: James decided on
+  6.4 on a branch of `RFed-rust` that is not pushed: it was decided on
   2026-11-20 that they are changed in place and none is built in Python.
   Section 8 tells it, with what is not proven there and what it leaves for
   the standard (points 193 to 212). Section 4 says what is left for the
@@ -4339,8 +4336,8 @@ hand-over as a request, which is gone:
 
 ## 8. The two Rust push bridges with the new form of section 6.4
 
-Written on 2026-11-22, from the standard at `5526fbf`. James decided on
-2026-11-20: "add the new form to the Rust bridges" (Appendix B, item 16).
+Written on 2026-11-22, from the standard at `5526fbf`. On 2026-11-20 it
+was decided to add the new form to the Rust bridges (Appendix B, item 16).
 So no bridge is built in Python, and `tests/bridge.py` stays what it is:
 the rig's stand-in, and the behaviour the bridges were matched against.
 
@@ -4698,9 +4695,8 @@ The points go on from section 6.
 ## 9. One run across two computers
 
 Written on 2026-11-23. Until then every check had run on one computer,
-over 127.0.0.1. That day James allowed the M1 as a second computer, for
-one process: "Yes, use this Mac as the second computer", in answer to an
-offer of one new-version node there. So one run now has a node on the M1
+over 127.0.0.1. That day the M1 was allowed as a second computer, for one
+process: one new-version node. So one run now has a node on the M1
 and everything else on the M5, joined across the house network.
 
 The run checks no new behaviour. Its checks are ones `tests/run.py` and
@@ -4759,7 +4755,7 @@ M5 the near node.
 - **What the far node cost the M1:** 53 to 56 MB of its own memory as
   macOS counts it, 67 MB at most as `ps` shows it, and 1.2 seconds of
   processor time in a pass. The Mac's load averages stayed between 1.6
-  and 1.9, with other sessions working on it. The run would stop the node
+  and 1.9, with other work running on it. The run would stop the node
   at 1000 MB.
 
 ### The checks
@@ -5034,14 +5030,13 @@ The points go on from section 8.
 
 Written on 2026-11-23. Section 9 ended with wakes that were lost with
 nothing at the node to show it (point 214), and a wake was the one thing
-the standard sent with no acknowledgement. James decided the same day
-that it gets one: "We should know when a packet gets dropped." He chose
-"exponential back off", "3 tries max" and "checking for another path after
-the first failure", and to the question whether to build it into the node
-and the push bridges he said "Yes, build it". The standard has it at
+the standard sent with no acknowledgement. It was decided the same day that
+it gets one, since a node should know when a packet is dropped: exponential
+back-off, three tries at most, and a fresh look for a path after the first
+failure, built into the node and the push bridges. The standard has it at
 `a63d7e7`: section 6.3 from "The proof." on, the proof at a bridge in 6.4
-and at a device in 6.5. `DESIGN_PRINCIPLES.md` section 3 carries it as a
-decided exception to "no retries", for wakes alone.
+and at a device in 6.5. It is the one decided exception to the rule that a
+send which fails is not sent again, and it holds for wakes alone.
 
 This section tells what was built, each check with its times, how 6.3 was
 read where it is silent, and what is not proven. Nothing in
@@ -5050,15 +5045,15 @@ push was sent, nothing of production or of the NAS was touched, and
 nothing was deployed or pushed.
 
 **One thing is built differently from 6.3 as it stands at `a63d7e7`.** The
-session that writes the standard read the build against stock RNS and
+writer of the standard read the build against stock RNS and
 asked for one more check: the node as a program on a shared Reticulum
 instance. That check showed that a node which asks the network at the
 moment it drops the path is answered from the very path it dropped, and
 then loses all three tries with the network never asked. So the node
 drops the path at the first failure and asks only when the wait before
 try 2 is over. The part "The node as a program on a shared instance"
-below tells it (points 235 to 237), and that session brings 6.3 up to
-date from it.
+below tells it (points 235 to 237), and the writer brings 6.3 up to date
+from it.
 
 ### What was built
 
@@ -5484,7 +5479,7 @@ one wake was not seen, and is not ruled out.
 Every run before this one gave the node a Reticulum of its own. A node
 can also be a program on a shared instance: another process on the
 computer holds the interfaces, and the node's Reticulum joins it and has
-none. The session that writes the standard read `rfed/wakes.py` against
+none. The writer of the standard read `rfed/wakes.py` against
 RNS 1.5.2 and expected the wakes of such a node to fail in one case, so
 it asked for case 6 again that way: the stand-in bridge leaves the wake's
 first packet unproved, and nothing is wrong with the path.
@@ -5787,7 +5782,7 @@ are the check that was asked for later, and what it changed.
      The checks' own addresses now come up two a second at most.
 235. **A node that asks at the failure is answered from the path it has
      just dropped, where it is a program on a shared instance.** Seen as
-     the session that writes the standard had read it from RNS 1.5.2, in
+     the writer of the standard had read it from RNS 1.5.2, in
      the run kept above.
      - `drop_path` there only marks the path at the shared instance,
        which takes it out at its next look at its tables.
@@ -5810,7 +5805,7 @@ are the check that was asked for later, and what it changed.
      - **The node's own note of the drop stays.** Run once without it,
        try 2 left unasked when T was over and was lost, since on a shared
        instance the node's own table keeps the path (point 219).
-     - **The node's own table is left alone.** The session that writes the
+     - **The node's own table is left alone.** The writer of the
        standard named one more step for the case that try 2 leaves late:
        to drop the path in the node's own table as well, where it is a
        program on a shared instance. Try 2 did not leave late here, where
@@ -5835,7 +5830,7 @@ are the check that was asked for later, and what it changed.
        up to a quarter of a second. Asked at the failure, an answer that
        came in that time and carried an announce the node had seen would
        not be taken in; the path would then go, and the wake would end
-       "no path" with its relay in reach. The session that writes the
+       "no path" with its relay in reach. The writer of the
        standard read that too. It was never seen, and the asking now
        comes T later.
 
@@ -5945,13 +5940,13 @@ node does; the others are places where 6.3 is silent or less exact.
 
 ## 11. Today's apps with the two kinds of node side by side
 
-Written on 2026-11-24. James asked on 2026-11-23 for device tests on the
-M5, and picked "Side by side now": today's apps on a test node of today's
-kind, with the new node beside it, and a scripted device of the new
-protocol on the new node. He left the iPad out, and did not ask for the
-apps to change. Nothing of an app was changed, nothing in `RFed-spec-next`
-or in the old node's source, and nothing was pushed, merged or deployed.
-Everything ran on the M5, on 127.0.0.1. The iPad was not touched.
+Written on 2026-11-24. Device tests on the M5 were asked for on 2026-11-23,
+and this one was chosen: today's apps on a test node of today's kind, with
+the new node beside it, and a scripted device of the new protocol on the new
+node. The iPad was left out, and the apps were not to change. Nothing of an
+app was changed, nothing in `RFed-spec-next` or in the old node's source,
+and nothing was pushed, merged or deployed. Everything ran on the M5, on
+127.0.0.1. The iPad was not touched.
 
 **In short.** Today's apps keep working when a new node joins: posts and
 chat messages between two apps arrived once each, before and after. Across
@@ -5960,7 +5955,7 @@ ways. A chat message from a device on the new node arrived at an app. **A
 chat message from an app for a device on the new node did not arrive**, with
 the simulator, the emulator and the phone alike: today's node keeps it and
 does not hand it to the new node, since its stamp is worth less than the 13
-the new node's LXMF asks (point 245). James then decided that the new node
+the new node's LXMF asks (point 245). It was then decided that the new node
 takes the stamps today's apps make: with that setting the same crossing
 arrived four times of four (points 254 to 262).
 
@@ -5974,7 +5969,7 @@ today's apps ── the hub ── today's node ──┬── the new node ─
 
 238. **Today's node is production's set, built on the M5 for this test**
      (`rfed=2aded87 reticulum=b5b5755 lxmf=4e1b396 app_links=81ae4a2`, the
-     set STATUS.md gives as deployed on 2026-11-14), at
+     set recorded as deployed on 2026-11-14), at
      `~/Offline/side-by-side-ws/node/RFed-rust/target/release/rfed`. **The
      build the checks of sections 8 to 10 used is not that one:** it is
      `rfed=47caf4d reticulum=c8e938b lxmf=7a23d6e app_links=9fddda2`, of
@@ -6215,8 +6210,8 @@ simulator "Retichat-Staging-M5", booted before, is as it was.
 
 ### The stamps today's apps make (2026-11-24)
 
-James decided the same day that the new node takes the stamps today's apps
-make: "Yes, set it". The standard has it from `0859c12`: sections 8 and 11,
+It was decided the same day that the new node takes the stamps today's apps
+make. The standard has it from `0859c12`: sections 8 and 11,
 Appendix A's row on `lxmf.propagation`, and Appendix B item 19. The setting
 is built at `f401bd6`, and the rig's `old_upload` at `f4ee066`. Nothing of
 LXMF, RNS, the old node or the apps was changed.
@@ -6331,8 +6326,8 @@ Written on 2026-11-24. An app that changes to this standard removes its old
 push token at the bridge, in the old form, before it registers the token in
 the new one (RFed.md section 11). The bridges' old removal address answered
 nothing and proved nothing, so the app could not know whether the removal
-arrived. James chose "Bridge confirms it" that day: the bridges' new branch
-proves the removal. The standard has it from `d5b0dbc`: section 6.4,
+arrived. That day it was decided that the bridge confirms it: the bridges'
+new branch proves the removal. The standard has it from `d5b0dbc`: section 6.4,
 section 11, and Appendix B item 20 with its reading. The bridges changed at
 `0c5bf8e` on `push-new-form`, and the checks at `cec51b3` here. Nothing
 in `RFed-spec-next`, the node's code, Reticulum-rust or the apps was
@@ -6358,7 +6353,7 @@ unmerged.
      carried there as a bundle: the bridges' unit tests passed, 44 and 39
      as before, and both programs name `0c5bf8e` as their build, with no
      change beside it, on Reticulum-rust `d38cbbf`, LXMF-rust `4e1b396`
-     and app-links `8dc3578`. The apps session's runs on the M5 take the
+     and app-links `8dc3578`. The apps' own runs on the M5 take the
      Apple bridge from the same folder: from 13:18 that day they run this
      build, and the old removal they send is proved there.
 265. **The checks** (`tests/bridges.py`), at each bridge, in its run of the
@@ -6421,28 +6416,28 @@ unmerged.
      program of the run was on the M5, on 127.0.0.1, with its own folder
      and ports; each bridge wrote its pushes to a file and contacted
      neither Apple nor Google (each run's check of its sockets). Nothing
-     of the run runs or listens on the M5 now. The apps session's port and
-     folders there were not used; what runs there now is its own run,
+     of the run runs or listens on the M5 now. The port and folders of the
+     work on the apps there were not used; what runs there now is that
+     work's own run,
      started at 13:25:26, after this one had ended.
 
 ## 13. A device stamps at 8, and LXMF's flexibility of 8 is for good
 
 Written on 2026-11-24. The apps' move found that a moved phone stamped its
 upload on the link at the cost LXMF announces, 16: 256 times the work of 8,
-and on the M5 one upload took 3 s and the next 69 s. James answered: "You
-can put the stock LXMF default to the LXMF default. I want to keep our RFed
-node at 8. Retichat makes heavy use of RFed. I want to provide a good
-experience while I'm trying to increase adoption". The standard reads it as
-two costs, from `00f999b` (section 8, and Appendix B item 24 with its
-reading). LXMF's cost stays at its default of 16, which any LXMF app stamps
-for. A device of this standard stamps at 8, the announced cost less the
-announced flexibility. The 8 is LXMF's flexibility as `f401bd6` set it,
-now kept for good and not only for the transition: LXMF hands a peer only
-what that peer takes, so with LXMF's own flexibility of 3 a chat stamped at
-8 would stay at its first node. The node's behaviour did not change. What
-changed is what its code and checks say the 8 is for, and one run was added
-that shows the property the standard now rests on. The words and the run
-are in `354293c`. Nothing was pushed.
+and on the M5 one upload took 3 s and the next 69 s. It was decided to leave
+LXMF's cost at LXMF's default and keep the RFed node at 8, since Retichat
+makes heavy use of RFed and its sends have to stay quick while RFed is being
+adopted. The standard reads it as two costs, from `00f999b` (section 8, and
+Appendix B item 24 with its reading). LXMF's cost stays at its default of
+16, which any LXMF app stamps for. A device of this standard stamps at 8,
+the announced cost less the announced flexibility. The 8 is LXMF's
+flexibility as `f401bd6` set it, now kept for good and not only for the
+transition: LXMF hands a peer only what that peer takes, so with LXMF's own
+flexibility of 3 a chat stamped at 8 would stay at its first node. The
+node's behaviour did not change. What changed is what its code and checks
+say the 8 is for, and one run was added that shows the property the standard
+now rests on. The words and the run are in `354293c`. Nothing was pushed.
 
 269. **The words.** The node's settings (`rfed/settings.py`: the module's
      text; `LXMF_FLEXIBILITY`, now under a heading of its own for section 8;
@@ -6521,21 +6516,21 @@ are in `354293c`. Nothing was pushed.
 274. **What touched, or could have touched, production:** nothing. Every
      node of the runs was on the M5, on 127.0.0.1, with its own folder and
      ports; nothing used AutoInterface. Nothing of them runs or listens on
-     the M5 now, and the apps session's port, folders and builds there
-     were not touched. When the suite ended, a rig of the side-by-side
+     the M5 now, and the port, folders and builds of the work on the apps
+     there were not touched. When the suite ended, a rig of the side-by-side
      test (`tests/side_by_side.py serve`, run folder
      `side-by-side-20261124-162136`) was running on the M5 from this tree,
-     on 127.0.0.1:47300 to 47310. Another session started it at 16:21:36,
-     not this stage, and it was left as it was.
+     on 127.0.0.1:47300 to 47310. Other work started it at 16:21:36, not
+     this stage, and it was left as it was.
 
 ## 14. The home node names a backup node (`/backup`)
 
 Written on 2026-11-25. The apps' move built backup in the apps, and found
 that a phone's Reticulum takes no announce it did not ask for, so a phone
 never hears the announces from which section 7.3 had the app pick its backup
-node. James: "Have the phone query the RFed node for a backup node. It gets
-set on the phone automatically. User gets a setting that enables automatic
-backup node". The standard has the request from `30f8801` (sections 3.3,
+node. So the phone asks its RFed node for a backup node, which is set on
+the phone by itself, and the user has a setting that turns the automatic
+backup node on. The standard has the request from `30f8801` (sections 3.3,
 7.2 and 7.3, and Appendix B item 25 with its reading). It is built at
 `6eaf429`, with its checks. Nothing was pushed.
 
@@ -6602,25 +6597,25 @@ backup node". The standard has the request from `30f8801` (sections 3.3,
      same hops (any one is named); a peer whose newer announce says backup
      false after an older one said true. The code reads only the newest
      announce, as Reticulum holds it. Nor is the phones' side shown: the
-     apps session builds it against the same request.
+     work on the apps builds it against the same request.
 280. **The whole suite on the M5**, once, from `6eaf429` (run
      `rfed-20261125-064611`): 892 of 892, in 25 minutes. It had 875 checks
      before (point 273). The run `backup-ask` alone took 2.4 seconds.
 281. **What touched, or could have touched, production:** nothing. Every
      node and the hub ran on the M5, on 127.0.0.1, with folders and ports
      of their own (47160 to 47165); nothing used AutoInterface. Nothing of
-     them runs or listens on the M5 now. The apps session's ports, folders,
-     rigs and builds there were not touched.
+     them runs or listens on the M5 now. The ports, folders, rigs and builds
+     of the work on the apps there were not touched.
 
 ## 15. Ready for the NAS: the image, its workflow, the NAS's files, and a private dry run
 
-Written on 2026-11-25. Asked whether the new node should be made ready for the
-NAS, James answered "Yes, prepare it", having said before "Yes, default to a new
-node beside today's". Everything short of creating the node's repository,
-pushing and deploying, which stay his. The work is in `69585e8` (the node's
-three additions, the image, its workflow, the NAS's files and the README) and
-in `4a07fcc`, `c4c836a` and `ea63f7d` (the dry run, `tests/nas_dry_run.py`).
-Nothing was pushed, no remote was added, and nothing was done on the NAS.
+Written on 2026-11-25. The new node was to be made ready for the NAS, as a
+new node beside today's. Everything was done short of creating the node's
+repository, pushing and deploying, which are left to the project's owner.
+The work is in `69585e8` (the node's three additions, the image, its
+workflow, the NAS's files and the README) and in `4a07fcc`, `c4c836a` and
+`ea63f7d` (the dry run, `tests/nas_dry_run.py`). Nothing was pushed, no
+remote was added, and nothing was done on the NAS.
 
 282. **`requirements.txt`** pins `rns==1.5.2`, `lxmf==1.1.1`,
      `cryptography==49.0.0`, `cffi==2.0.0`, `pycparser==3.0` and
@@ -6681,17 +6676,17 @@ Nothing was pushed, no remote was added, and nothing was done on the NAS.
        gateway routes and a node of this standard needs no transport.
        `discover_interfaces = No` is added beyond the brief, as the rig
        writes it; RNS 1.5.2's default is off already.
-     - `deploy/NAS.md`, for James: make the folder and copy the two files,
-       pull, run as `rfed-python` with `--restart unless-stopped`, print the
-       identity, the `rfed.link` address and the build from `status.json`,
-       the lines of the log that tell the start and the gateway, and the
-       rollback.
+     - `deploy/NAS.md`, for the operator: make the folder and copy the two
+       files, pull, run as `rfed-python` with `--restart unless-stopped`,
+       print the identity, the `rfed.link` address and the build from
+       `status.json`, the lines of the log that tell the start and the
+       gateway, and the rollback.
 
      Nothing secret is in any of them.
 287. **The dry run, how it ran.** On the M5, with the M5's venv, which has
      the pinned versions, so nothing was downloaded. It ran from an export
      of the committed tree (`git archive`) in a folder of its own. It did not
-     run from the M5's copy of RFed-python, because the apps session's stage
+     run from the M5's copy of RFed-python, because the apps' current stage
      runs one of its nodes from that copy. The node was started exactly as
      the entrypoint starts it, from the tree as the image's working folder,
      with `RFED_PYTHON_COMMIT` set to the commit. DATA was `deploy/nas/` with
@@ -6786,7 +6781,7 @@ Nothing was pushed, no remote was added, and nothing was done on the NAS.
      run and the suite ran on the M5, on 127.0.0.1 alone (ports 47600 to
      47605, and 47620 on), in folders of their own under
      `~/Offline/nas-dry-run/`. Nothing ran on the NAS, and nothing was
-     pushed. Nothing of them runs or listens on the M5 now. The apps
-     session's stage, ports, folders and builds were not touched. Its
+     pushed. Nothing of them runs or listens on the M5 now. The stage, ports,
+     folders and builds of the work on the apps were not touched. Its
      Python node runs from the M5's copy of RFed-python, which this stage
      left as it was.

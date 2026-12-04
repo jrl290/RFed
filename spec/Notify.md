@@ -1,15 +1,13 @@
-> **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
-
 # RFed Notify Protocol
 
-> **Scope**: Push-notification registration — the `rfed.notify` destination.  
-> **Status**: Stable — implemented in Retichat-ios (`RfedNotifyRegistrar.swift`), Retichat-android (`RfedNotifyRegistrar.kt`), and RFed-rust.
+> **Scope**: Push-notification registration: the `rfed.notify` destination.  
+> **Status**: Stable. Implemented in Retichat-ios (`RfedNotifyRegistrar.swift`), Retichat-android (`RfedNotifyRegistrar.kt`), and RFed-rust.
 
 ---
 
 ## Overview
 
-RFed Notify bridges Reticulum to platform push services (APNS on iOS, FCM on Android). The client registers its platform push relay address with the RFed server so that the server can wake the device when new channel messages or LXMF deliveries arrive — without requiring a persistent foreground connection.
+RFed Notify bridges Reticulum to platform push services (APNS on iOS, FCM on Android). The client registers its platform push relay address with the RFed server so that the server can wake the device when new channel messages or LXMF deliveries arrive, without requiring a persistent foreground connection.
 
 ```
 Client device ──── /rfed/notify/register ──► rfed.notify dest
@@ -36,9 +34,9 @@ rfed server receives channel message          │
 |---------------|----------|----------|---------|
 | `rfed.notify` | `rfed`   | `notify` | Push-relay registration endpoint. One per RFed node. |
 
-The `rfed.notify` hash is the `rfed.channel` hash for the RFed node identity but with the `notify` aspect — it is **not** derived from a channel name. Clients learn it from a platform config file:
+The `rfed.notify` hash is the `rfed.channel` hash for the RFed node identity but with the `notify` aspect; it is **not** derived from a channel name. Clients learn it from a platform config file:
 
-- **iOS**: `PushBridgeConfig.plist` — key `apnsBridgeNotifyHex`
+- **iOS**: `PushBridgeConfig.plist`, key `apnsBridgeNotifyHex`
 - **Android**: `UserPreferences.rfedFcmDestHashHex` (from `rfed-nas.config` style provisioning)
 
 ---
@@ -117,7 +115,7 @@ When the rfed server has a stored message for a registered subscriber, it sends 
 
 ```
 {
-    "receiver": bin(16),         # subscriber lxmf.delivery dest hash — REQUIRED (channel wakes too)
+    "receiver": bin(16),         # subscriber lxmf.delivery dest hash: REQUIRED (channel wakes too)
     "sender":   bin(16) | absent,# originating sender hash (LXMF source)
     "channel":  bin(16) | absent # channel hash, present for channel wakeups
 }
@@ -125,7 +123,7 @@ When the rfed server has a stored message for a registered subscriber, it sends 
 
 Encoding rules:
 - Keys are msgpack `str` (`"receiver"`, `"sender"`, `"channel"`).
-- Values are msgpack `bin` of exactly 16 bytes — the raw destination/channel hash, **never** a hex string.
+- Values are msgpack `bin` of exactly 16 bytes: the raw destination/channel hash, **never** a hex string.
 - Optional fields (`sender`, `channel`) are omitted from the map entirely when absent (no `nil` entry).
 - Map order is not significant; bridges look up by key.
 
@@ -183,7 +181,7 @@ When a user joins a channel:
 | Requirement | Enforcement |
 |-------------|-------------|
 | Subscriber authenticity | Ed25519 signature over `value` bytes, verified by server using the included public key. |
-| Relay integrity | `relay_hex` is signed — server cannot be tricked into routing pushes to an attacker's relay. |
+| Relay integrity | `relay_hex` is signed: server cannot be tricked into routing pushes to an attacker's relay. |
 | Token privacy | The FCM/APNS token is held by the push bridge, never by the rfed server. The rfed server sees only the `relay_hex` dest hash. |
 
 ---

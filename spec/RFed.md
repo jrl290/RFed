@@ -1,24 +1,19 @@
 # RFed: what a node, a device and a push bridge say to each other
 
-> **See [DESIGN_PRINCIPLES.md](../../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
+**The standard of the new-version node, first drafted 2026-11-19 and revised since to the decisions of Appendix B. Sections 2 to 11 are built at the node (`python/` in this repository). Of sections 6 and 7 that is the node's side. The node has run in production since 2026-11-27, beside today's node, and the two are LXMF peers. The two push bridges in `rust/` take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), and have run in production since 2026-11-27. The Retichat apps speak this standard from Android 0.1.20 and iOS 1.38. Where Appendix B says a part is unmerged or not yet built, that was so when it was written.**
 
-**The standard of the new-version node, first drafted 2026-11-19 and revised to James's answers since (Appendix B). Sections 2 to 11 are built at the node (`python/` in this repository). Of sections 6 and 7 that is the node's side. The node has run in production since 2026-11-27, beside today's node, and the two are LXMF peers. The two push bridges in `rust/` take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), and have run in production since 2026-11-27. The Retichat apps speak this standard from Android 0.1.20 and iOS 1.38. Where an item of Appendix B says a part is unmerged or not yet built, that was so on the item's date.**
-
-This one file is the whole protocol of the new-version RFed node, after the
-simplifications James decided on 2026-11-19
-(`../../RFED-SIMPLIFICATION-2026-11-19.md`). The other files in this folder
+This one file is the whole protocol of the new-version RFed node, a
+simplification of today's (the table below). The other files in this folder
 (`Link.md`, `Channel.md`, `Notify.md`, `LXMFProp.md`, `Group.md`) and
 `rust/SPEC.md` stay as the record of the old-version node. "Today"
 below means that node (the Rust node in `rust/`, as of e20c938).
 
-James decided the first draft's ten open points on 2026-11-19, four more
-that came up afterwards, three on 2026-11-20 while the node was being
-built, one on 2026-11-23, after the run across two computers, six on
-2026-11-24 (one after the side-by-side device test, four as the apps began
-to move to this standard, and one on the transition), and one on
-2026-11-25, on the backup node. Appendix B records his answers, the
-readings taken of the shorter ones, and what building the node and the
-bridges, and running them across two computers, has changed.
+Appendix B records the decisions behind this standard, each as its rule
+and the reason for it: the first draft's ten open points, and those that
+came up as the node was built, run across two computers and tried beside
+today's apps, and as the apps began to move to it. It also records how the
+decisions given in a few words were read, and what building the node and
+the bridges, and running them across two computers, has changed.
 
 | | Today | This standard |
 |---|---|---|
@@ -65,8 +60,9 @@ Outside this standard:
 ### Conventions
 
 - Every payload is one msgpack value. Bytes are always msgpack `bin`, never
-  hex text and never a packed value inside a `bin`
-  (CHECK_THESE_THINGS_FIRST §11). `bin(16)` is a `bin` of 16 bytes.
+  hex text and never a packed value inside a `bin`: the other end would
+  read such a value as bytes, not as the array or number packed in it.
+  `bin(16)` is a `bin` of 16 bytes.
 - An address is a 16-byte Reticulum destination hash. A public key is the
   64-byte Reticulum public key. "Hash" with no other word is SHA-256, 32
   bytes.
@@ -680,10 +676,10 @@ and a device every packet that reaches its wake address (§6.5). The proof
 says that the packet arrived, and nothing more.
 
 **Trying again.** A wake that is not proved is tried again, and has three
-tries at most (James, 2026-11-23: Appendix B, item 18). It is the one
-thing a node sends again by itself, and DESIGN_PRINCIPLES §3 records the
-exception. Every time in it is Reticulum's own, or a multiple of one: a
-node sets none, so its §4 is not touched.
+tries at most (Appendix B, item 18). It is the one thing a node sends
+again by itself, the one exception to the rule that a send which fails is
+not sent again. Every time in it is Reticulum's own, or a multiple of one:
+a node sets none, and so has no timeout of its own to lengthen.
 
     T = the time Reticulum gives try 1 for its proof
 
@@ -870,7 +866,7 @@ A device judges its connection at each start, by the node's response time:
 the round trip Reticulum measures as the device's link to the node comes
 up. Over 1 second is a low data rate connection; 1 second or less is a
 fast one. The 1 second sorts connections. It is not a deadline, and
-nothing waits on it (DESIGN_PRINCIPLES §1, "LoRa connections").
+nothing waits on it.
 
 Such a device announces the wake address through the radio, or over the
 low data rate connection, when it has not announced it there in the last
@@ -1128,8 +1124,8 @@ itself, as LXMF's own daemon does at its interval.
 Nodes pass channel posts and Distro messages to each other. A node offers
 each peer what is new to that peer, once, and hands over what the peer
 wants of it. With nothing new, no link is opened and nothing passes
-between two nodes. LXMF propagation nodes sync this way, and James decided
-it for RFed's own sync on 2026-11-20 (Appendix B, item 17). Every item
+between two nodes. LXMF propagation nodes sync this way, and RFed's own
+sync does the same (Appendix B, item 17). Every item
 travels with its stamp, and every node checks it for itself (§9.3), as
 LXMF does with a message's stamp. Where this section leaves something
 open, a node does as a standard LXMF propagation node does with its peers.
@@ -1523,10 +1519,9 @@ the daemon's 500 MB, and LXMF's flexibility, where it takes 8 (§8).
 ## 11. Transition
 
 Today's nodes and apps, the old version, will run for a while beside
-those of this standard. James decided on 2026-11-19 that an old-version
-node runs beside a new-version node until the three outside nodes that
-sync with production today have changed over
-(`../../RFED-SIMPLIFICATION-2026-11-19.md`). Everything this standard asks
+those of this standard. An old-version node runs beside a new-version
+node until the three outside nodes that sync with production today have
+changed over. Everything this standard asks
 for that time is in this section, and nothing in sections 1 to 10 depends
 on it. When the last old-version node is gone, this section goes, and
 with it `rfed.node` and the bridges' old addresses.
@@ -1733,9 +1728,9 @@ node once, in the old form, to forget the device (Appendix B, item 21).
 | `/distro/announce` | changed | `[announce, ratchet]`; was `[flags and announce, Distro key, signature]`. The outer signature is replaced by the rule that the caller is registered under the Distro. Handed in when the node holds none, when what it says changes, and at a hello once a day at most; was handed in at every start |
 | `/distro/pull` | changed | Answers `[true, [message, ...], more]`; was pairs with the Distro Address |
 | `/distro/list` | gone | No app calls it |
-| (none) | new: `/distro/sync` | Distro Sync straight to RFed, decided 11-19: the message with a mark in front, and LXMF's stamp over both (§5.5) |
-| (none) | new: `/backup` | The home node names a backup node for the device, from its peers that take backup, decided 11-25; a phone hears no announce it did not ask for (§7.2, §7.3) |
-| `/node/offer`, `/node/get` | changed | Now `/node/offer` and a hand-over that needs no request, decided 11-20: a node offers a peer what is new to that peer and hands over what the peer wants as a Resource, as LXMF does, where today a node asks its peer for the list of everything it holds and fetches from it (§9). An offer is answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin`; today they are arrays of integers, a form kept only toward old-version nodes (§11). An offer tells of each item what its stamp is worth and whether it is a post or a Distro message. Each item comes with its stamp, and without its id, which the node that takes it makes itself; today an item comes with its id and no stamp (§9.2) |
+| (none) | new: `/distro/sync` | Distro Sync straight to RFed: the message with a mark in front, and LXMF's stamp over both (§5.5) |
+| (none) | new: `/backup` | The home node names a backup node for the device, from its peers that take backup; a phone hears no announce it did not ask for (§7.2, §7.3) |
+| `/node/offer`, `/node/get` | changed | Now `/node/offer` and a hand-over that needs no request: a node offers a peer what is new to that peer and hands over what the peer wants as a Resource, as LXMF does, where today a node asks its peer for the list of everything it holds and fetches from it (§9). An offer is answered only to a caller that has identified itself and is one of the node's peers; today to any caller, which stays so only on `rfed.node` (§11). Bytes are written as `bin`; today they are arrays of integers, a form kept only toward old-version nodes (§11). An offer tells of each item what its stamp is worth and whether it is a post or a Distro message. Each item comes with its stamp, and without its id, which the node that takes it makes itself; today an item comes with its id and no stamp (§9.2) |
 | An item a node has dropped, still offered by another node | changed | Not taken again: a node remembers an item's id for 180 days, as LXMF does (§10). Today's node takes it as new and hands it to its devices again |
 | A channel's posts from before the first device of a node subscribed | changed | Not fetched from a peer of this standard: a node gets what arrives from the time one of its devices subscribes, as every later subscriber at it does (§9.1). Today's node fetches what its peers hold of the channel, up to 30 days back, and hands it to that device. It still does so from a listed old-version node (§11) |
 | `/node/backup/push` | gone | The app arranges the backup |
@@ -1768,8 +1763,8 @@ node once, in the old form, to forget the device (Appendix B, item 21).
 |---|---|---|
 | The signed payload `[value, public key, signature]` | gone | The link's identity, proven by Reticulum's identify (§3.1), serves every request |
 | The Distro Sync proof in LXMF's upload, a signature made with the Distro's key | gone | A mark in front of the message takes its place, and the message's LXMF stamp covers it. The message needs that stamp, as today (§5.5) |
-| A stamp is checked once, where an item enters, and is not kept | changed | Kept with the item and checked again by every node it reaches, as LXMF does with a message's stamp; decided 11-19 (§9.3) |
-| Every 10 seconds a node asks each peer for the list of everything it holds, whatever is new | changed | A node offers each peer what is new to that peer, once. With nothing new no link is opened, as between LXMF propagation nodes; decided 11-20 (§9). The old way stays toward old-version nodes (§11) |
+| A stamp is checked once, where an item enters, and is not kept | changed | Kept with the item and checked again by every node it reaches, as LXMF does with a message's stamp (§9.3) |
+| Every 10 seconds a node asks each peer for the list of everything it holds, whatever is new | changed | A node offers each peer what is new to that peer, once. With nothing new no link is opened, as between LXMF propagation nodes (§9). The old way stays toward old-version nodes (§11) |
 | A node stores whatever another node hands it, under the id it is told | changed | It makes the id itself and checks the stamp; what does not pass is not stored, and the node that handed it over is held off for 180 seconds, as LXMF does (§9.3) |
 | A post's id is 16 random bytes | changed | Made from the post, so one stamp pays for one post however often it is handed over (§4.2) |
 | A Distro Sync message that arrives from another node wakes like any message | changed | Known by its mark at every node, and wakes only at the bounds (§5.5) |
@@ -1778,7 +1773,7 @@ node once, in the old form, to forget the device (Appendix B, item 21).
 | The wake `{"receiver", "channel", "message"}`, sent to a relay found by trying two names | changed | `[node, message, channel]`, encrypted to the alias; the bridge gets `[wake address, id, encrypted wake]` |
 | The bridge's registration map, unsigned | changed | `/register` on a link identified with the alias. A token ends one year after it was last registered; today it never ends |
 | The push's `rfed` fields: receiver, channel, message, in hex | changed | `id` and the encrypted `wake` |
-| A wake is sent once and asks no proof. With no path the node asks the network and drops the wake | changed | Whoever takes a wake in proves it. A wake that is not proved is tried again, three tries at most, with its path asked for afresh after the first failure. One with no path waits for the answer; decided 11-23 (§6.3) |
+| A wake is sent once and asks no proof. With no path the node asks the network and drops the wake | changed | Whoever takes a wake in proves it. A wake that is not proved is tried again, three tries at most, with its path asked for afresh after the first failure. One with no path waits for the answer (§6.3) |
 | The retry schedule in `Notify.md`, by which a device registers a relay again and again | gone | A request is sent once, and again with the next event (§1) |
 | The capabilities map | gone | With its request |
 | The cost of a post told in the announce, in the answer to every subscribe, and in the capabilities | changed | In the announce alone, as LXMF tells a stamp cost; a VIP's own cost in the hello's answer |
@@ -1812,39 +1807,36 @@ node once, in the old form, to forget the device (Appendix B, item 21).
 
 ## Appendix B. Decisions
 
-James decided these on 2026-11-19, and his words are quoted. The numbers
-are those of the first draft's questions; 11 to 14 came up afterwards, 15
-to 17 on 2026-11-20 while the node was being built, and 18 on 2026-11-23,
-after the run across two computers.
+Each item is one decision on this standard: its rule, and the reason for
+it. The numbers are those of the first draft's questions; 11 to 14 came up
+afterwards, 15 to 17 while the node was being built, 18 after the run
+across two computers, and 19 to 26 after that.
 
-1. **The VIP tier.** Asked whether to remove it: "No. It stays". §10.
-2. **Three requests no app sends.** "I think we need to have the "Forget
-   me" capability. We don't need "which devices". The standard way of
-   learning cost should be applied". Asked how much Forget me should erase
-   at a node: "Only subscriptions", and then: "I do mean subscriptions to
-   include wakes and notifies. Anything that is a registration. I just
-   don't want pending messages to be deleted if they haven't been
-   delivered yet". So: `/forget` (§3.6), which ends every registration and
-   deletes nothing that waits; no request that lists a Distro's devices;
-   no capabilities request, and the cost of a post is read from the node's
-   announce (§2).
-3. **One hello at a start.** "Yes". §3.2.
-4. **The link's identity for every request.** "Yes. Make sure identity is
-   proven though". §3.1 says what proves it. The old race between the
-   identify and the first request is gone, not hidden: there is one
-   identify for a connection, the first answer is the acknowledgement the
-   identify lacks, Reticulum takes the identify in before the request
-   behind it, and an unknown caller is refused aloud. A lost identify
-   costs one attempt and cannot give a wrong result.
-5. **Who hosts a wake address.** "Only low data rate connections. Low data
-   rate is determined by response time from RFed at start", and then
-   "agree about having a radio is enough". §6.5.
-6. **The new-version node is the Python node.** "Yes". Two things wanted a
+1. **The VIP tier.** It stays; removing it was considered and not taken.
+   §10.
+2. **Three requests no app sends.** Of the three, only Forget me stays.
+   `/forget` (§3.6) ends every registration, wakes and notifies included,
+   and deletes nothing that waits, so that no message is lost before it is
+   delivered. No request lists a Distro's devices. No request asks for
+   capabilities: the cost of a post is learnt the standard way, from the
+   node's announce (§2).
+3. **One hello at a start**, as §3.2 has it.
+4. **The link's identity for every request.** A request is taken as from
+   the identity proven on its link, so that identity has to be proven: §3.1
+   says what proves it. The old race between the identify and the first
+   request is gone, not hidden: there is one identify for a connection, the
+   first answer is the acknowledgement the identify lacks, Reticulum takes
+   the identify in before the request behind it, and an unknown caller is
+   refused aloud. A lost identify costs one attempt and cannot give a wrong
+   result.
+5. **Who hosts a wake address.** Only a device on a low data rate
+   connection, judged by the node's response time at a start, or a device
+   with a radio set up. §6.5.
+6. **The new-version node is the Python node.** Two things wanted a
    trial first: sending a Distro's announce on unchanged, and catching a
    message for a Distro before LXMF stores it. Both were tried on
    2026-11-19 and both work, on Reticulum 1.5.2 and LXMF 1.1.1 as
-   published, with no line of either changed or copied (the record is
-   `RFed-python-trials/REPORT.md` in the workspace). §5.3 and §8 can be
+   published, with no line of either changed or copied. §5.3 and §8 can be
    met as written. Each of the two leans on a part of the library that its
    documentation does not describe:
    - a message is caught by putting RFed's own step in front of one method
@@ -1860,35 +1852,33 @@ after the run across two computers.
    The trial also showed what a repeated announce does (§5.2, and item 11).
    The Rust node stays the old-version node until the transition ends.
 7. **Backup.** The app picks the nearest node that takes backup, and the
-   user can choose another: "Yes". And: "we might need to establish a
-   specific Backup registration for a node. That way it keeps everything
-   for the device but it doesn't push or notify anything unless
-   activated". Who activates it: "The Backup node doesn't have to monitor
-   the home. We'll keep that responsibility on the app itself. That will
-   result in a break in notifications until the app seeing the home node
-   is down. That is acceptable". This replaces two details he had first
-   said yes to, in which the backup node judged the home node by its sync
-   and took over by itself. On activating, the app says how long ago it
-   last heard from its home node, and the backup node hands over what
-   arrived in that time; he agreed, in his words: "the period when there
-   was a break in notifications, there are no messages lost". Once
-   activated, the backup node notifies as the home node did. §7.
-8. **Keeping addresses out of push notifications** (his item of 10-25).
-   "yes to all": the alias and the proven registration at a bridge, as he
-   decided on 10-25; a push id made from the alias and the message; a wake
-   only the phone can read; the alias also for a device's own wake
-   address; one address for a bridge. §6.2 to §6.5.
-9. **Three readings of earlier answers.** "Correct." Distro Sync is a
-   request of its own and needs no LXMF stamp (§5.5; item 14 has since
-   put the stamp back); the year of a relay, and of a Distro
-   registration, runs from the device's last hello (§10); whether a
-   registration is the backup one is said once, in the hello (§7.1).
-10. **Open points between nodes.** "Anything unknown about peer to peer
-    communication should default to standard LXMF Propagation protocol".
+   user can choose another. A node has a backup registration of its own:
+   it keeps everything for the device, and pushes and notifies nothing
+   until the registration is activated. The app activates it, and the
+   backup node does not watch the home node, so notifications break off
+   until the app finds its home node down. That break is accepted. This
+   replaces two details first agreed, in which the backup node judged the
+   home node by its sync and took over by itself. On activating, the app
+   says how long ago it last heard from its home node, and the backup node
+   hands over what arrived in that time, so that no message is lost in the
+   break. Once activated, the backup node notifies as the home node did.
+   §7.
+8. **Keeping addresses out of push notifications.** All five parts are
+   taken: the alias and the proven registration at a bridge; a push id
+   made from the alias and the message; a wake only the phone can read;
+   the alias also for a device's own wake address; one address for a
+   bridge. §6.2 to §6.5.
+9. **Three readings of earlier answers**, all three confirmed. Distro Sync
+   is a request of its own and needs no LXMF stamp (§5.5; item 14 has since
+   put the stamp back); the year of a relay, and of a Distro registration,
+   runs from the device's last hello (§10); whether a registration is the
+   backup one is said once, in the hello (§7.1).
+10. **Open points between nodes.** Anything not settled about how nodes
+    talk to each other follows the standard LXMF Propagation protocol.
     §9: bytes are `bin`, and a peer that is not listed is forgotten after
     14 days not heard.
-11. **How often a device hands in a new announce of its Distro.** "Once a
-    day". The question came out of the trial of item 6. Today a device
+11. **How often a device hands in a new announce of its Distro.** Once a
+    day. The question came out of the trial of item 6. Today a device
     makes a new announce and hands it in at every start, so the network
     hears of a Distro whenever one of its devices starts. The first
     write-up of this standard had cut that to "when it changes", to keep a
@@ -1901,109 +1891,93 @@ after the run across two computers.
     week. With a new announce once a day, one start in a day costs eight
     packets and the others six. The choices not taken: every start, as
     today, and only when it changes. §5.2.
-12. **Who a node answers when it is asked what it holds.** "Yes, follow
-    the standard". Today `/node/offer` and `/node/get` are answered to any
-    caller, and no identity is asked: anyone on the network can read the
-    list of everything a node stores and fetch any item, encrypted as it
-    is. Today's specification had listed this as James's decision since
-    2026-10-03. He asked first what LXMF Propagation does, and what
-    separates a peer from a stranger that calls itself one. What he was
-    told: an LXMF node hands its messages only to its peers, and with its
-    default settings any node whose announce it hears becomes a peer, so
-    the one wall is an operator's own list. On that he decided for the
-    standard: the two requests are answered only to a caller that has
-    identified itself and is one of the node's peers. §9.2. On `rfed.node`
-    nothing changes until it goes (§11). Item 17 has since changed the
-    two requests themselves: a node offers its items to its peers, and no
-    request reads what a node holds any longer, but on `rfed.node`.
-13. **Proof of work between nodes.** "Yes, as LXMF does". He had asked:
-    "Do we not have any proof of work between nodes?" For ordinary LXMF
-    messages there is, and it is LXMF's own. RFed's own sync had none, in
+12. **Who a node answers when it is asked what it holds.** Only its peers,
+    as the LXMF standard has it. Today `/node/offer` and `/node/get` are
+    answered to any caller, and no identity is asked: anyone on the network
+    can read the list of everything a node stores and fetch any item,
+    encrypted as it is. Today's specification records that as decided. An
+    LXMF node hands its messages only to its peers, and with its default
+    settings any node whose announce it hears becomes a peer, so the one
+    wall is an operator's own list. So in this standard the two requests
+    are answered only to a caller that has identified itself and is one of
+    the node's peers. §9.2. On `rfed.node` nothing changes until it goes
+    (§11). Item 17 has since changed the two requests themselves: a node
+    offers its items to its peers, and no request reads what a node holds
+    any longer, but on `rfed.node`.
+13. **Proof of work between nodes.** As LXMF does: a stamp stays with its
+    item, and every node checks it again at its own cost, as LXMF does
+    with a message's stamp. For ordinary LXMF messages there is proof of
+    work between nodes, and it is LXMF's own. RFed's own sync had none, in
     today's node and in this standard as first written: a stamp was
     checked once, where an item entered, and not kept, and a node stored
     whatever another node handed it. A node syncs with any node whose
     announce it has heard, so whoever announced as a node could put posts
     into any channel, and messages into any Distro, without paying for
-    them. What was put to him: a stamp stays with its item, and every node
-    checks it again at its own cost, as LXMF does with a message's stamp.
-    The choice not taken: as today, the cost paid once and nodes taking
-    each other's items on trust. §4.2, §5.3, §5.5, §9, §11.
-14. **How a Distro Sync message passes between nodes.** "Can we just give
-    it a "notify=0" mark? I don't think that could be exploited really",
-    and then: "Plain mark and stamp". A device's message to its own Distro
-    should not wake the user's other devices. Today only the node the
-    device hands it to knows it for Distro Sync, by a signature made with
-    the Distro's key that goes no further, and every other node wakes for
-    it. With item 13 that signature had been written in to go from node to
-    node in place of a stamp. James took the plain mark and the stamp
-    instead. He also asked: "Isn't there a hash preventing altering
-    messages in transit?" There is. So the mark sits where the stamp and
-    the id cover it, and it needs no rule of its own against a node that
-    puts it on or takes it off. A mark that only the Distro's own nodes
-    could read was offered too. He turned it down as overkill: a key
-    shared with every node of a Distro, to hide that an app sends to its
-    own other devices. So the mark is in the open (§10). §5.5, §9.2,
-    §9.3, §11.
-15. **Proof of work for a post when the operator sets no cost.** Asked
-    "Keep proof of work for a post on by default at the new node?", he
-    answered: "None, as today". Today's node asks no stamp of a post
-    unless its operator sets a cost. This standard had 16 for the default
-    tier and 8 for the VIP tier where none was set, and it said so when he
-    decided item 13. Now no post needs a stamp until a node's operator
-    sets a cost, and until then a node takes any post another node hands
-    it (§9.3). Item 13 stands: where a cost is set, the stamp stays with
-    the post and every node checks it. §2, §10.
-16. **The push bridges.** Asked "Go on to the push bridge next, built in
-    Python beside the two old ones?", he answered: "add the new form to
-    the Rust bridges". So no bridge is built in Python. The two bridges
-    that run today, Apple's and Google's, each take `rfed.push` beside the
-    addresses they hold for old-version nodes (§11). Item 6 stands for the
-    node. §6.4. Built on 2026-11-22 (the last block of this appendix, on
-    the bridges).
-17. **How nodes sync with each other.** "Yes, as LXMF does". James read in
-    this appendix that two nodes in step send each other their whole list
-    every 10 seconds, and asked: "Wasn't this supposed to be a way to be
-    efficient about data? What is a good way of syncing without wasting
-    bandwidth? What does LXMF Propagation do?" What he was told: today
-    each node asks each of its peers, 10 seconds after their last round,
-    what it stores, and gets the whole list, whatever is new. Between two
-    nodes that is about 0.7 GB a day at 1,000 stored items, and about 65
-    GB at 100,000. An LXMF propagation node notes each new message for
-    each of its peers but the one it came from, offers a peer only what
-    is noted for it, and opens no link when nothing is. Asked "Rebuild
-    node peer sync between new nodes the way LXMF does it?", he answered
-    as quoted. Two things were put to him with the question. It is a
-    rebuild of the part of the Python node's last stage that runs between
-    new-version nodes. And the first device at a node to subscribe to a
-    channel then gets only what arrives from then on, where today the
-    node fetches the channel's last 30 days from its peers. The choice not
-    taken: a small step, in which the asking node says where it left off
-    and the peer lists only what came since, which keeps a short exchange
-    with every peer every 10 seconds. §9, and §11 for the old-version
-    nodes, with which the sync stays as it is.
+    them. The choice not taken: as today, the cost paid once and nodes
+    taking each other's items on trust. §4.2, §5.3, §5.5, §9, §11.
+14. **How a Distro Sync message passes between nodes.** With a plain mark
+    and a stamp. A device's message to its own Distro should not wake the
+    user's other devices. Today only the node the device hands it to knows
+    it for Distro Sync, by a signature made with the Distro's key that goes
+    no further, and every other node wakes for it. With item 13 that
+    signature had been written in to go from node to node in place of a
+    stamp; the plain mark and the stamp replace it. A message's hash
+    already keeps it from being altered in transit, so the mark sits where
+    the stamp and the id cover it, and it needs no rule of its own against
+    a node that puts it on or takes it off. A mark that only the Distro's
+    own nodes could read was considered and turned down as more than the
+    case needs: a key shared with every node of a Distro, to hide that an
+    app sends to its own other devices. So the mark is in the open (§10).
+    §5.5, §9.2, §9.3, §11.
+15. **Proof of work for a post when the operator sets no cost.** None, as
+    today. Today's node asks no stamp of a post unless its operator sets a
+    cost. This standard had 16 for the default tier and 8 for the VIP tier
+    where none was set, and it said so when item 13 was decided. Now no
+    post needs a stamp until a node's operator sets a cost, and until then
+    a node takes any post another node hands it (§9.3). Item 13 stands:
+    where a cost is set, the stamp stays with the post and every node
+    checks it. §2, §10.
+16. **The push bridges.** The new form is added to the Rust bridges, rather
+    than built as a new bridge in Python beside the two old ones. So no
+    bridge is built in Python. The two bridges that run today, Apple's and
+    Google's, each take `rfed.push` beside the addresses they hold for
+    old-version nodes (§11). Item 6 stands for the node. §6.4. Built on
+    2026-11-22 (the last block of this appendix, on the bridges).
+17. **How nodes sync with each other.** As LXMF does, so as not to waste
+    bandwidth. Today two nodes in step send each other their whole list
+    every 10 seconds: each node asks each of its peers, 10 seconds after
+    their last round, what it stores, and gets the whole list, whatever is
+    new. Between two nodes that is about 0.7 GB a day at 1,000 stored
+    items, and about 65 GB at 100,000. An LXMF propagation node notes each
+    new message for each of its peers but the one it came from, offers a
+    peer only what is noted for it, and opens no link when nothing is. Two
+    costs were weighed with it. It is a rebuild of the part of the Python
+    node's last stage that runs between new-version nodes. And the first
+    device at a node to subscribe to a channel then gets only what arrives
+    from then on, where today the node fetches the channel's last 30 days
+    from its peers. The choice not taken: a small step, in which the asking
+    node says where it left off and the peer lists only what came since,
+    which keeps a short exchange with every peer every 10 seconds. §9, and
+    §11 for the old-version nodes, with which the sync stays as it is.
 18. **A wake is proved, and tried again when it is not.** The run across
     two computers lost wakes, with nothing at the node to show it (the
-    block on that run, below). Told that a wake is the one thing this
-    standard sends with no acknowledgement, James said: "I also don't
-    understand why we aren't looking for acknowledgements of packet
-    received. None of our transmissions are latency sensitive. We should
-    know when a packet gets dropped." Asked whether a wake that is not
-    acknowledged should only be said in the log, or sent once more, he
-    answered: "Go with LXMF standard retry". That schedule was then set
-    out to him: a try every 10 seconds up to five, the path dropped only
-    at the second failure, and one send with no path known. He answered:
-    "Yuck, you're right. I really don't like that retry. I much prefer
-    Alohanet and checking for another path after the first failure."
-    Asked whether to stop at one further try or to keep trying at random
-    times, his last word was: "Randomized isn't as important as
-    exponential back off. Let's do 3 tries max." So every wake asks for
+    block on that run, below). A wake was the one thing this standard sent
+    with no acknowledgement. None of RFed's sends is latency sensitive, and
+    a node should know when a packet is dropped, so a wake that is not
+    proved is sent again, not only said in the log. LXMF's own schedule
+    for sending again was taken first, and dropped once it was set out: a
+    try every 10 seconds up to five, the path dropped only at the second
+    failure, and one send with no path known. In its place: sending again
+    as ALOHAnet does, with another path looked for after the first
+    failure; waits that back off exponentially, which matters more than
+    making them random; and three tries at most. So every wake asks for
     Reticulum's proof; a bridge, and a device at its own wake address,
     prove each wake packet they take in; and a wake that is not proved is
     tried again, three tries at most: after the first failure its path is
-    asked for afresh, and the wait before a try doubles.
-    DESIGN_PRINCIPLES §3 records it as a decided exception to its rule
-    against sending again. §6, §6.3, §6.4, §6.5. It is built at the node
-    and at both bridges (the last block of this appendix).
+    asked for afresh, and the wait before a try doubles. It is the one
+    exception to the rule that a send which fails is not sent again. §6,
+    §6.3, §6.4, §6.5. It is built at the node and at both bridges (the
+    last block of this appendix).
 19. **The stamp a node of this standard takes from today's apps.** The
     side-by-side device test found that a chat message from today's app,
     left in today's node's store for a device of this standard, never
@@ -2012,91 +1986,79 @@ after the run across two computers.
     and today's node hands such a message to no node that asks more; a
     node with LXMF's settings as they come asks 16, less 3. LXMF cannot be
     set to ask less than 13, but it has a setting for how far below its
-    cost it takes a stamp. Asked "Should the new node accept the stamps
-    today's apps make?", with the suggestion that it keep asking 16 and
-    take a stamp worth 8 or more while old nodes are around, its guard
-    against floods then no stronger than today's node's, James answered:
-    "Yes, set it". §8, §11.
+    cost it takes a stamp. So a node of this standard takes the stamps
+    today's apps make: it keeps asking 16 and takes a stamp worth 8 or more
+    while old nodes are around, its guard against floods then no stronger
+    than today's node's. §8, §11.
 20. **Knowing that the old push token was removed.** An app that changes
     to this standard removes its old token at the bridge, in the old form,
     before it registers the token in the new one (§11), and the bridge's
-    old removal address answered nothing and proved nothing. As the apps
-    began to move, James was told that the app cannot know whether the
-    removal arrived, and that if it is lost the old node's wakes can still
-    reach the phone. Asked "What should happen?", with the suggestion that
-    the bridges' new branch prove the removal, "since your rule has every
-    send acknowledged; a missing proof is logged and acted on", he
-    answered on 2026-11-24: "Bridge confirms it". §6.4, §11.
-21. **The old node's rows for a device that moves.** Told that the old
-    node keeps a device's subscriptions, Distro registration and wake
-    registrations with no end, and after an update keeps queuing items for
-    the device and sends wakes that go nowhere, James was asked "Should
-    the moved app tell its old node once to forget it?". He answered on
-    2026-11-24: "Tell it once", the suggestion that the app ask it on its
-    first start after the update, keeping today's request for just that.
-    §11.
-22. **The transition in a section of its own.** Told of items 20 and 21,
-    James wrote on 2026-11-24: "Make sure any transitional notes in the
-    standard are in a separate section. It should be a pretty light
-    weight transition as not much has adopted RFed yet." Told that most
-    of §11 is the new node's sync with old-version nodes, which keeps
-    posts and Distro messages crossing between people who have updated
-    and people who have not, and that without it only chats are sure to
-    cross, he was asked "Keep the new node syncing with the old node
-    during the transition?". He answered the same day: "Keep it". §11.
-23. **An old removal that the bridge does not confirm.** Sending it again
-    is a retry, which DESIGN_PRINCIPLES §3 leaves to James, and the three
-    tries of item 18 are a wake's alone. Asked "Should the app send an
-    unconfirmed old-token removal again at its next start?", he answered
-    on 2026-11-24: "Yes, at next start". So a removal that is not proved
-    is logged and sent again at the app's next start, and never on a
-    timer. It is the one re-send decided for that send. §11.4.
+    old removal address answered nothing and proved nothing. So the app
+    cannot know whether the removal arrived, and if it is lost the old
+    node's wakes can still reach the phone. Every send is acknowledged, and
+    a missing proof is logged and acted on, so the bridges' new branch
+    proves the removal: the bridge confirms it. §6.4, §11.
+21. **The old node's rows for a device that moves.** The old node keeps a
+    device's subscriptions, Distro registration and wake registrations
+    with no end, and after an update keeps queuing items for the device
+    and sends wakes that go nowhere. So the moved app tells its old node
+    once to forget it: on its first start after the update, with today's
+    request for just that. §11.
+22. **The transition in a section of its own.** After items 20 and 21,
+    every note of this standard that holds only for the transition goes in
+    a section of its own, and the transition stays light, since little has
+    adopted RFed yet. Most of §11 is the new node's sync with old-version
+    nodes, which keeps posts and Distro messages crossing between people
+    who have updated and people who have not; without it only chats are
+    sure to cross. So the new node keeps syncing with the old node during
+    the transition. §11.
+23. **An old removal that the bridge does not confirm.** The app sends it
+    again at its next start. Sending it again is a retry, and nothing is
+    sent again without a decision for that send: the three tries of item 18
+    are a wake's alone. So a removal that is not proved is logged and sent
+    again at the app's next start, and never on a timer. It is the one
+    re-send decided for that send. §11.4.
 24. **The stamp a device of this standard makes for LXMF.** The apps'
     move found that a device stamping at the cost LXMF announces, 16, does
     256 times the work of today's 8: one upload took 3 seconds and the
-    next 69 on the computer that ran it. Asked "Which should it be?", with
-    the node asking 13, the phones stamping at 8, and the slow sends put
-    to him, James answered on 2026-11-24: "You can put the stock LXMF
-    default to the LXMF default. I want to keep our RFed node at 8.
-    Retichat makes heavy use of RFed. I want to provide a good experience
-    while I'm trying to increase adoption". §3.2, §8, §10, §11.3.
+    next 69 on the computer that ran it. So LXMF's cost is left at LXMF's
+    default, and a device stamps at 8 for its RFed node: Retichat makes
+    heavy use of RFed, and its sends have to stay quick while RFed is
+    being adopted. §3.2, §8, §10, §11.3.
 25. **The backup node, named by the home node.** A phone's Reticulum takes
     no announce it did not ask for, so a phone never heard the announces
-    from which §7.3 had the app pick its backup node. Asked "Should the
-    phones hear RFed nodes' announces, so they can pick a backup
-    themselves?", James answered on 2026-11-25: "Have the phone query the
-    RFed node for a backup node. It gets set on the phone automatically.
-    User gets a setting that enables automatic backup node". §3.3, §7.2,
-    §7.3.
+    from which §7.3 had the app pick its backup node. So the phone asks its
+    RFed node for a backup node, and the answer is set on the phone by
+    itself; the user has a setting that turns the automatic backup node on.
+    The choice not taken: phones that hear RFed nodes' announces and pick a
+    backup themselves. §3.3, §7.2, §7.3.
 26. **Only a peer whose rounds work is named as backup.** On 2026-11-30 a
     test node that took only its listed peers became a peer of a node in
     use. As that node's only peer that took backup, it was named to every
     device that asked, though no round with it could work. While it was
     named, devices' channel pulls at the node went unanswered; how is not
-    known. Asked whether to fix the faults found instead of looking
-    further, James answered on 2026-11-30: "Yes, fix them". §7.2: a node
-    names only a peer whose last round with it worked. §9.1: the node
-    keeps that over a restart.
+    known. The faults found were fixed rather than looked into further.
+    §7.2: a node names only a peer whose last round with it worked. §9.1:
+    the node keeps that over a restart.
 
-**Readings taken of these answers.** Each is the writer's until James says
-otherwise.
+**How these decisions were read.** Where a decision left something open,
+it was read as follows. Each reading stands until a decision replaces it.
 
-- *"Have the phone query the RFed node for a backup node"* (item 25) is
-  read for every device, the web's too, so that §7.3 has one way: a
-  device asks its home node with `/backup`. Which node the home node names
-  was left to the writer: one of its peers whose announce says backup, a
+- The phone asking its node for a backup node (item 25) is read for
+  every device, the web's too, so that §7.3 has one way: a device asks its
+  home node with `/backup`. Which node the home node names is a reading
+  too: one of its peers whose announce says backup, a
   listed one before one it has only heard, and of those the nearest.
   Listing a peer is how an operator puts the backup where they want it,
   on another computer for one, since the nearest may share the home
-  node's. *"User gets a setting that enables automatic backup node"* is
-  read as a switch that is on unless the user turns it off, as backup
+  node's. The user's setting for an automatic backup node is read as a
+  switch that is on unless the user turns it off, as backup
   itself is; with it off, the user chooses the backup node. The app asks
   while it has none: at a start, after the user changed the home node,
   and after the user switched the choice on. After a `nil` it asks again
   at its next start.
 
-- *"You can put the stock LXMF default to the LXMF default. I want to
-  keep our RFed node at 8"* (item 24) is read as two costs: LXMF's cost,
+- Item 24 is read as two costs: LXMF's cost,
   which any LXMF app stamps for, at LXMF's default of 16; and the stamp a
   device of this standard makes at its node, 8. The 8 is LXMF's
   flexibility, set as in item 19 and now for good rather than for the
@@ -2108,51 +2070,47 @@ otherwise.
   node is another, no backup node, and, from today's apps, no device of
   this standard (item 19).
 
-- *"Yes, at next start"* (item 23) is read for every start while the
-  removal is not yet proved, since the new form waits for its proof: a
+- The next start of item 23 is read as every start while the removal is
+  not yet proved, since the new form waits for its proof: a
   removal sent again and still not proved is sent again at the start
   after that. Only the app's start brings it, not a wake or the user's
   act, which §1 counts as events too.
 
-- *"Make sure any transitional notes in the standard are in a separate
-  section"* (item 22) is read for sections 1 to 10: what holds only while
+- The section of its own (item 22) is read for sections 1 to 10: what
+  holds only while
   old-version nodes exist is in §11, and sections 1 to 10 neither name the
   old version nor depend on it. The appendices keep their record of it.
-  *"It should be a pretty light weight transition"* is read as no more
-  than §11 holds, with its sync with old-version nodes (§11.2) kept, as
-  he then answered.
+  A light transition is read as no more than §11 holds, with its sync
+  with old-version nodes (§11.2) kept, as item 22 then settled.
 
-- *"Bridge confirms it"* (item 20) is read for the old removal address
+- The bridge's confirmation (item 20) is read for the old removal address
   alone: a bridge proves every packet that reaches it, as at `rfed.push`,
   and its other old addresses prove no packet sent straight to them, as
-  today. What "acted on" means was then put to him (item 23). The app
+  today. What "acted on" means was decided next (item 23). The app
   keeps the order of §11 and registers in the new form only once a removal
   is proved, so that the bridge never files the token under both addresses
   at once.
 
-- *"Yes, set it"* (item 19) is read as the suggestion put to him: a node
-  leaves LXMF's cost as it comes and sets LXMF's flexibility to 8. LXMF
+- Item 19 is read as it was proposed: a node leaves LXMF's cost as it
+  comes and sets LXMF's flexibility to 8. LXMF
   applies it to a device's stamp and to another node's alike. "While old
   nodes are around" was read as the time of §11, until item 24 kept the
   setting for good. A node does not look for old-version nodes before it
   sets it, since today's nodes find it by LXMF's announce, not by its
   list.
 
-- The last two answers of item 18 are read as §6.3 has them, and as
-  DESIGN_PRINCIPLES §3 records them: three tries; a try has failed when
+- The end of item 18 is read as §6.3 has it: three tries; a try has
+  failed when
   Reticulum reports no proof in its own time for one; and every time is
   Reticulum's or a multiple of one, so that a node sets none. With it:
-  - *"Randomized isn't as important as exponential back off"* is read as
-    no random part at all. The wait before the second try is as long as
-    Reticulum gave the first try for its proof, and the wait before the
-    third is twice that;
-  - *"checking for another path after the first failure"* is read for
-    the first failure alone. After the second the node keeps the path it
-    has. The path is dropped at that failure and asked for when the wait
-    before the second try is over, not at the failure: asked at once,
-    Reticulum can answer from the path it was just told to drop (§6.3,
-    and the last block of this appendix). James was told so on
-    2026-11-23;
+  - the back-off is read as having no random part at all. The wait before
+    the second try is as long as Reticulum gave the first try for its
+    proof, and the wait before the third is twice that;
+  - looking for another path is read for the first failure alone. After the
+    second the node keeps the path it has. The path is dropped at that
+    failure and asked for when the wait before the second try is over, not
+    at the failure: asked at once, Reticulum can answer from the path it
+    was just told to drop (§6.3, and the last block of this appendix);
   - each wait counts from the failure before it. The second try goes when
     its wait is over and a path is known, whichever comes later. Both
     waits are as long as Reticulum gave the first try, whatever path a
@@ -2165,8 +2123,8 @@ otherwise.
   - a relay whose path the node dropped has no path for the node until it
     has asked and been handed an announce of that relay, or the time for
     that asking is over. The node notes the drop itself (§6.3);
-  - LXMF's schedule, which his answer before had taken, is gone from
-    this standard with all its numbers;
+  - LXMF's schedule, which had been taken first, is gone from this
+    standard with all its numbers;
   - the proof says that the packet arrived, and no more. A bridge proves
     every packet that reaches `rfed.push`, also a wake for an address it
     holds no token for, so that such a wake is not sent three times
@@ -2195,30 +2153,29 @@ otherwise.
   - the old-version node and the bridges' old addresses stay as they
     are, with no proof (§11).
 
-- *"None, as today"* is read for both tiers: a VIP is asked no stamp
+- Item 15 is read for both tiers: a VIP is asked no stamp
   either, until the operator sets the VIP tier's cost. Today's node has 8
   for a VIP where none is set and never applies it: it asks every poster
   what the default tier asks.
-- *"add the new form to the Rust bridges"* is read for both bridges, and
-  as adding: what they do for old-version nodes stays as it is until
-  those are gone (§11). What Google's push carries had not been written;
-  it is today's data message with the two new fields (§6.4).
-- *"Yes, as LXMF does"*, of the sync itself (item 17), is read as what
-  was put to him: a node keeps for each peer what that peer has not been
-  offered, offers only that, and opens no link when there is nothing.
-  Taken from LXMF with it: a new peer is offered nothing from before;
-  what a peer did not want is not offered to it again; a peer that hands
-  over an item that does not pass is held off for 180 seconds; and items
-  are handed over as a Resource with no answer asked, which was first
-  written as a request with an answer (below, from "The sync of item 17
-  was built"). Kept from
-  RFed's own sync: who the peers are, the two limits (now on what a node
-  hands over), the waits after a round that failed, and that a node asks
-  only for what its own devices have, where an LXMF node takes
-  everything. Not taken from LXMF: its look every 24 seconds (a round
-  starts when an item arrives), and the key a node works out before it
-  hands messages to a peer, left out with item 13. Three
-  things follow that were not put to him in so many words:
+- Item 16 is read for both bridges, and as adding: what they do for
+  old-version nodes stays as it is until those are gone (§11). What
+  Google's push carries had not been written; it is today's data message
+  with the two new fields (§6.4).
+- Item 17, of the sync itself, is read as it was proposed: a node keeps for
+  each peer what that peer has not been offered, offers only that, and
+  opens no link when there is nothing. Taken from LXMF with it: a new peer
+  is offered nothing from before; what a peer did not want is not offered
+  to it again; a peer that hands over an item that does not pass is held
+  off for 180 seconds; and items are handed over as a Resource with no
+  answer asked, which was first written as a request with an answer (below,
+  from "The sync of item 17 was built"). Kept from RFed's own sync: who the
+  peers are, the two limits (now on what a node hands over), the waits
+  after a round that failed, and that a node asks only for what its own
+  devices have, where an LXMF node takes everything. Not taken from LXMF:
+  its look every 24 seconds (a round starts when an item arrives), and the
+  key a node works out before it hands messages to a peer, left out with
+  item 13. Three things follow that the proposal did not say in so many
+  words:
   - an offer says of each item whether it is a post or a Distro message.
     A hash can be a channel at one node and a Distro Address at another,
     so without that anyone could hand one node a post that the next node
@@ -2229,64 +2186,65 @@ otherwise.
     a round every 10 seconds, the whole list, and a channel's last 30
     days fetched for a node's first subscriber (§11).
 
-- *"Anything that is a registration"* is read as everything a hello
+- The registrations Forget me ends (item 2) are read as everything a hello
   renews: the device's subscriptions, its registrations under Distros and
   its relays. The push token is the bridge's, and is removed there (§6.4).
-- *"Pending messages"* is read as what the node has queued for the device.
+- The messages Forget me keeps (item 2) are read as what the node has
+  queued for the device.
   The rule is applied to every way a registration ends, not to Forget me
   alone (§3.5): today's node already leaves the queue when a device
   unsubscribes or leaves a Distro, and hands it over without a
   subscription. Only a subscription that expires takes its queued posts
   with it today, and that rule goes.
-- *"The standard way of learning cost"* is read as LXMF's: the cost is in
-  the announce. An announce is the same for everyone, so a VIP's own cost
-  is the one cost the hello still tells (§3.2). A changed cost reaches a
-  device with the node's next announce; a post stamped at the old cost is
+- The standard way of learning a cost (item 2) is read as LXMF's: the cost
+  is in the announce. An announce is the same for everyone, so a VIP's own
+  cost is the one cost the hello still tells (§3.2). A changed cost reaches
+  a device with the node's next announce; a post stamped at the old cost is
   refused, and the device then asks for the announce (§4.2).
-- *"Having a radio is enough"* is read together with the answer before it:
-  a radio set up, or a low data rate connection, either one. "Response
-  time from RFed at start" is the round trip Reticulum measures as the
-  link comes up, with the 1 second DESIGN_PRINCIPLES §1 already has. The
-  wake address is announced at most once a day over one connection.
-- *The backup registration.* "Keeps everything" is read as holding the
-  device's registrations and storing what arrives for them, with nothing
-  queued or sent. "The app seeing the home node is down" is read as: the
-  app cannot open its link to the home node. The backup node is no longer
-  told which node is the home node, and so no longer keeps it as a peer.
+- Item 5 is read as a radio set up, or a low data rate connection, either
+  one. The response time at a start is the round trip Reticulum measures as
+  the link comes up, and over 1 second is a low data rate connection, as
+  the apps already count it. The wake address is announced at most once a
+  day over one connection.
+- *The backup registration* (item 7). Keeping everything is read as holding
+  the device's registrations and storing what arrives for them, with
+  nothing queued or sent. The app finding its home node down is read as:
+  the app cannot open its link to the home node. The backup node is no
+  longer told which node is the home node, and so no longer keeps it as a
+  peer.
 - *The VIP tier.* A VIP is listed by its Device Address (today by its
   identity hash; production's list is empty), and its stamp cost applies
   to its posts (today the poster is not known, so everyone pays the
   default tier's).
-- *"Default to standard LXMF propagation"* is applied to what was open.
+- Item 10 is applied to what was open.
   What today's sync is known to do stayed: who the peers are, the two
   requests, the rounds and the limits. Who is answered was decided
   afterwards (item 12), and then how the sync itself runs (item 17).
 - Two limits the standard needed and today's node lacks: the largest post
   (1,000,000 bytes) and the relays one device may have (4).
-- *"Once a day"* is read as it was put to him: at a start, which begins
+- Once a day (item 11) is read as it was proposed: at a start, which begins
   with a hello, when the device's last hand-in is a day old or more. The
   day is counted for each node, so a backup node gets a new announce at
   the device's hellos there. Nothing is sent on a timer: a device that
   keeps one link for days hands in none until its next hello.
-- *"Follow the standard"* is read as the choice put to him as "only its
-  peers", which makes RFed as open as LXMF and no more. It was not read
-  as changing how the sync works, which James decided later (item 17).
-  Who the peers are stays as §9.1 has it. LXMF's two limits on peers it finds
+- Item 12 is read as the choice proposed as "only its peers", which makes
+  RFed as open as LXMF and no more. It was not read as changing how the
+  sync works, which item 17 decided later. Who the peers are stays as
+  §9.1 has it. LXMF's two limits on peers it finds
   by itself (heard within 4 hops, 20 at most) are not taken over: today's
   sync has neither, and they would change who syncs with whom. LXMF's
   proof of work between nodes was left out of this reading, for a reason
   that does not hold (that no node pushes into another: a node asks every
-  peer for items, which protects it no better). James decided it
-  afterwards (item 13).
-- *"As LXMF does"*, of proof of work between nodes (item 13), is read
-  with what was put to him beside it. A VIP's
-  own cost of a post holds at its node, and every other node asks its
-  own. A post from a node that asks no cost stops at the nodes that ask
-  one. Old-version nodes' items are taken only from the old-version nodes
-  a node's settings list. LXMF's other proof of work, the key a node
-  works out before it hands messages to a peer, is not taken over: it is
-  paid once and prices nothing after that. Four things follow that were
-  not put to him in so many words:
+  peer for items, which protects it no better). Item 13 decided it
+  afterwards.
+- Item 13, of proof of work between nodes, is read with what was proposed
+  beside it. A VIP's own cost of a post holds at its node, and every other
+  node asks its own. A post from a node that asks no cost stops at the
+  nodes that ask one. Old-version nodes' items are taken only from the
+  old-version nodes a node's settings list. LXMF's other proof of work, the
+  key a node works out before it hands messages to a peer, is not taken
+  over: it is paid once and prices nothing after that. Four things follow
+  that the proposal did not say in so many words:
   - a post's id is made from the post and is no longer random, so that
     one stamp pays for one post however often it is handed over (§4.2);
   - the offer tells what each stamp is worth, so that a node does not
@@ -2296,7 +2254,8 @@ otherwise.
     held off as LXMF holds one off (§9.3);
   - a device that is asked less than its node announces may stamp higher,
     so that its post passes other nodes too (§4.2).
-- *"Plain mark and stamp"* is written as the 16 bytes `rfed.distro.sync`
+- The plain mark and stamp of item 14 are written as the 16 bytes
+  `rfed.distro.sync`
   in front of the message, with LXMF's stamp made by the device over the
   mark and the message together. Making a stamp is work today's apps
   already do for a Distro Sync message; item 9 had taken it away. A
@@ -2308,8 +2267,8 @@ otherwise.
 **What building the node has changed.** The node of §2 to §4 was built
 first, on 2026-11-19, on Reticulum 1.5.2 and LXMF 1.1.1 as published
 (`python/` in this repository; its `REPORT.md` is the record). These
-were written in from it. Each reading is the writer's until James says
-otherwise.
+were written in from it. Each reading stands until a decision replaces
+it.
 
 - Rule 4 of §3.1 said that a node handles one link's packets in the order
   they arrive. Reticulum hands each request to a node by itself, so no
@@ -2370,7 +2329,7 @@ listened. From that build:
 §6 was built next, on 2026-11-20: the node's side of it, tried against a
 stand-in push bridge and a scripted device that hosts its wake address. No
 push bridge and no app was built then (§6.4, §6.5). Whether the bridges
-are rebuilt or changed in place James decided afterwards (item 16), and
+are rebuilt or changed in place was decided afterwards (item 16), and
 the two bridges took the new form on 2026-11-22 (the last block of this
 appendix). From that build:
 
@@ -2420,15 +2379,15 @@ to both nodes themselves. No app is built (§7.3). From that build:
   setting left out of `[policy.vip]` has the VIP tier's own default, as at
   today's node, and that the two `allow` settings refuse the request only
   (§10).
-- A reading taken while James was away, the writer's until he says
-  otherwise: a device's backup node can hand it its own Distro Sync
+- A reading taken with no decision to go by, which stands until one
+  replaces it: a device's backup node can hand it its own Distro Sync
   message (§5.5, §7.2). The other way is for a node to keep, with each
   Distro Sync message a device hands it, which device that was. That is
   one more thing kept about a user, and it would not cover what node peer
   sync brings.
 - Found while checking that build: at today's node a `stamp_cost` left
   out of `[policy.default]` asks no stamp of a post, where this standard's
-  node asked 16. James decided it the same day (item 15).
+  node asked 16. Item 15 settled it.
 - For §9: a node holds, and offers its peers, a VIP's posts worth less
   than its own default tier asks. §9.3 already has such a post stop at the
   nodes that ask more.
@@ -2461,8 +2420,8 @@ old-version nodes (§11). From that build:
   node announces `rfed.node` with each of its own announces, answers
   unreadable data there with the empty list, and counts both addresses
   against the same limits (§11).
-- Four readings taken while James was away, the writer's until he says
-  otherwise:
+- Four readings taken with no decision to go by, each standing until one
+  replaces it:
   - A node remembers the id of what it has stored for 180 days (§10). The
     build showed what happens without it: an item a node has dropped
     comes back from a peer that still holds it, is handed to the devices
@@ -2479,9 +2438,8 @@ old-version nodes (§11). From that build:
 - Every round sent the whole offer, whatever was new, as between today's
   nodes: 38 bytes for each item the answering node stores, so that two
   nodes that each store 100,000 items passed 3.8 MB each way every 10
-  seconds while they were in step. This was first left as it is. James
-  asked about it and decided item 17. It stays so only toward old-version
-  nodes (§11).
+  seconds while they were in step. This was first left as it is, until
+  item 17 changed it. It stays so only toward old-version nodes (§11).
 - Left as it is: a node takes whatever an old-version node on its list
   hands it, also what it did not ask for (§11). Nothing such a node hands
   over can be checked, and the operator's list is all that stands for it.
@@ -2706,9 +2664,8 @@ same day. No push was sent to Apple or to Google. From it:
   the images that are built for production, nothing having run on Linux;
   any distance or load.
 
-One run across two computers was made on 2026-11-23, when James allowed
-a second computer for it ("Yes, use this Mac as the second computer"):
-one node on one Mac, and a second node, the scripted devices and one of
+One run across two computers was made on 2026-11-23: one node on one
+Mac, and a second node, the scripted devices and one of
 the Rust push bridges on another, joined by TCP across one house's Wi-Fi
 with no transport node among them (section 9 of the node's `REPORT.md`).
 The build passed it three times in a row with Apple's bridge and once
@@ -2749,7 +2706,7 @@ From it:
   today's bridges announce every 6 hours. The checks now have both nodes
   take the bridge's address from the bridge's own announce; the asking
   of §6.3 stays checked with one node.
-- Decided the same day (item 18): every wake is proved, and one that is
+- Item 18 followed from it: every wake is proved, and one that is
   not proved is tried again. A wake that ends at such an instance then
   shows as a proof that does not come, and the node drops that path and
   asks afresh before it tries again (§6.3).
@@ -2769,7 +2726,7 @@ From it:
   running; a transport node anywhere; an old-version node, or a third
   node, across a link.
 
-Item 18 was built on 2026-11-23, the day it was decided: at the node
+Item 18 was built on 2026-11-23: at the node
 (`python/`, `3f846a1`, with its report in `9aeb6e3`) and at both
 bridges (`push-new-form`, `51adf14`: one call in each, which sets
 `rfed.push` to prove all). The writer read the node's code against §6.3
@@ -2855,8 +2812,8 @@ From the build:
 - LXMF's schedule stood in §6.3 for a few hours of 2026-11-23, in the
   two commits before the text of item 18, and was built nowhere.
 
-The side-by-side device test ran on 2026-11-23 and 24, as James asked
-("Side by side now", with the iPad left out). Today's node, built from
+The side-by-side device test ran on 2026-11-23 and 24, with the iPad
+left out. Today's node, built from
 the set production runs, had a node of this standard beside it; two of
 today's apps, unchanged, ran in an iOS simulator and an Android
 emulator, and then the phone took the emulator's place; a scripted
@@ -2877,8 +2834,8 @@ it:
   of four. The app found no way straight to the device, and left the
   message in today's node's store with a stamp worth 8 to 11. Today's
   node dropped it from its sync to the new node, whose LXMF asks 13 (16
-  less 3), and kept it. James decided on 2026-11-24 that a node of this
-  standard takes such a stamp (item 19, §11). Run again with that
+  less 3), and kept it. Item 19 has a node of this standard take such a
+  stamp (§11). Run again with that
   setting (`python/`, `f401bd6`), the message arrived four times of
   four, twice from each app, each once, within 25 seconds. Today's node
   then wrote that the new node asks 8, and kept back only a message the
@@ -2887,8 +2844,8 @@ it:
   sits behind the house's gateway; a push; a slow link; more than one
   channel, one device and one computer.
 
-The apps began to move to this standard on 2026-11-24, as James asked
-("Start moving the apps to the new protocol"). Building their first stage
+The apps began to move to this standard on 2026-11-24. Building their
+first stage
 found three things this standard had not said, and it now says them:
 
 - the reason a device gives when it refuses a push: the node's own,
@@ -2926,7 +2883,7 @@ there fetched it. The third node was not handed it: LXMF wrote that its
 stamp was below that peer's requirement of 13. The node's checks passed
 875 of 875 on one computer.
 
-Item 25 was built at the node the day it was decided (`python/`,
+Item 25 was built at the node on 2026-11-25 (`python/`,
 `6eaf429`, with the report in `ea57fc1`). A run of five nodes and a stock
 Reticulum hub, all on one computer, showed what §7.2 asks. A node with no
 peers answered `nil`, and one whose only peer announced backup off
@@ -2947,7 +2904,7 @@ passed in the run of item 25). The apps close the link after `/forget`.
 §3.6, §7.1 and §7.3 now say when the registration ends; nothing changed
 at the node.
 
-Item 26 was built at the node the day it was decided (`python/`,
+Item 26 was built at the node on 2026-11-30 (`python/`,
 `adabd2b`). A run of six nodes and a stock Reticulum hub, all on one
 computer, showed what §7.2 now asks. A node had heard three peers that
 take backup and had stored nothing since, and it named none of them. Once

@@ -81,7 +81,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-fcm-musl-
 
-      - name: Build release binary (musl — fully static)
+      - name: Build release binary (musl, fully static)
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: cargo build --release --target x86_64-unknown-linux-musl -p fcm-bridge

@@ -284,8 +284,8 @@ first check fails and the rest of the run is left out.
     python tests/across.py       # one run across two computers, about a minute (see the end of this section)
 
 All of them but the last start Reticulum instances that reach only 127.0.0.1,
-and stop every one of them when they end. In this workspace those are run on
-the M5, never on the M1:
+and stop every one of them when they end. Here they run on a second Mac, the
+M5, and never on the Mac the code is written on, the M1:
 
     rsync -a --delete --exclude runs/ --exclude __pycache__/ --exclude .git/ ./ 192.168.2.120:/Users/james/Offline/Reticulum/RFed-python/
     ssh 192.168.2.120 'cd /Users/james/Offline/Reticulum/RFed-python && ../.venv/bin/python tests/run.py'

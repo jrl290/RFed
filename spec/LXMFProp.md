@@ -1,11 +1,9 @@
-> **See [DESIGN_PRINCIPLES.md](../DESIGN_PRINCIPLES.md) — must be considered on every reply.**
-
 # LXMF Propagation Protocol
 
 > **Scope**: The wire protocol spoken between an LXMF client and an LXMF
 > Propagation Node, and between two cooperating Propagation Nodes.  
-> **Source of truth**: [`LXMF-master/LXMF`](../LXMF-master/LXMF) — the
-> Python canon implementation. Where this document and the canon disagree,
+> **Source of truth**: LXMF's own Python code (its `LXMF` package), the
+> canon implementation. Where this document and the canon disagree,
 > the canon wins.  
 > **Why this file exists**: RFed is *LXMF Propagation with a few alterations*.
 > Everything in RFed except `rfed.notify` works because it conforms to this
@@ -159,7 +157,7 @@ Key invariants:
 - `transient_id = full_hash(lxmf_data)` is computed **before** the stamp is
   appended. This is what the stamp workblock derives from.
 - The `propagation_packed` form (a msgpack list `[timebase, [lxmf_data, ...]]`)
-  is what the client sends to the PN — single packet over a link if it fits,
+  is what the client sends to the PN: single packet over a link if it fits,
   otherwise a Resource. Multiple `lxmf_data` entries can ride in one
   upload.
 
@@ -246,7 +244,7 @@ It also accepts unsolicited Link **packets** and **Resources** for upload
 
 Two transports for the *same* `propagation_packed = msgpack([timebase, [lxmf_data, ...]])`:
 
-#### 5.2.1 Single-packet upload — `propagation_packet`
+#### 5.2.1 Single-packet upload: `propagation_packet`
 
 If `len(propagation_packed) <= LINK_PACKET_MDU - LXMF_OVERHEAD`, the client
 sends it as a single Link packet. The PN handler
@@ -273,7 +271,7 @@ Notes:
 - The PN replies with a Reticulum **proof** if all messages validated.
 - A single failure tears the link down with `ERROR_INVALID_STAMP`.
 
-#### 5.2.2 Resource upload — `propagation_resource_concluded`
+#### 5.2.2 Resource upload: `propagation_resource_concluded`
 
 If the packed bytes exceed the single-packet content limit, the client
 sends a `RNS.Resource(propagation_packed, link)`. The PN must accept it via
@@ -289,7 +287,7 @@ if len(messages) > 1 and not peering_key_validated:
 This path is the only way peers (PNs) push large batches; clients
 generally use it only when they have a single oversized LXM.
 
-### 5.3 Download — `/get` (`MESSAGE_GET_PATH`)
+### 5.3 Download: `/get` (`MESSAGE_GET_PATH`)
 
 ```python
 link.identify(client_identity)
@@ -318,7 +316,7 @@ PN behavior (`LXMRouter.message_get_request`):
     `lxmf_data`, **strip the trailing 32-byte stamp**
     (`response_messages.append(lxmf_data[:-LXStamper.STAMP_SIZE])`), and
     add to the response while respecting `transfer_limit_kb`.
-  - Return `list[bin]` — the bare LXMF blobs **without stamps**.
+  - Return `list[bin]`: the bare LXMF blobs **without stamps**.
 
 Authorization: the PN compares the file's stored recipient hash against
 `RNS.Destination(remote_identity, OUT, SINGLE, "lxmf", "delivery").hash`,
@@ -402,7 +400,7 @@ After validation, `LXMRouter.lxmf_propagation(lxmf_data, ...)` stores:
 Dedup is by `transient_id = full_hash(dest_hash || EC_encrypted_tail)`.
 Because the EC encryption uses the destination identity's *current ratchet*
 (§3.2), two encryptions of the same plaintext with different ratchets
-produce different `transient_id`s — they will be treated as distinct
+produce different `transient_id`s; they will be treated as distinct
 messages, but the recipient still successfully decrypts only those whose
 ratchet it still holds.
 
@@ -410,7 +408,7 @@ ratchet it still holds.
 
 ## 8. Recipient pull and decrypt
 
-A receiving client wakes (by whatever means — for canon LXMF this is just
+A receiving client wakes (by whatever means; for canon LXMF this is just
 a periodic background poll initiated by the client UI) and runs the
 sequence in §5.3 against its outbound propagation node:
 
@@ -421,7 +419,7 @@ sequence in §5.3 against its outbound propagation node:
    - Splits dest/source/signature/payload.
    - The encrypted tail is decrypted by the receiver's
      `RNS.Destination(..., "lxmf", "delivery")` identity. **Decryption uses
-     whichever ratchet the EC blob was stamped with by the sender** —
+     whichever ratchet the EC blob was stamped with by the sender**:
      RNS Identity tracks recent ratchets and tries them in turn. If the
      sender used a ratchet the receiver has retired, decryption fails.
    - Signature is verified against the recovered `signed_part`.
@@ -432,7 +430,7 @@ sequence in §5.3 against its outbound propagation node:
 
 ---
 
-## 9. Ratchets — what to know for propagation
+## 9. Ratchets: what to know for propagation
 
 Ratchets are an RNS Identity feature, not an LXMF one, but propagation
 exercises them more aggressively than DM because the message can sit on a
@@ -456,8 +454,8 @@ Diagnosing a propagation ratchet failure:
 1. Confirm `/get` returned bytes and `signature_validated` is **False with
    reason `SIGNATURE_INVALID`** (decryption succeeded, signing key wrong)
    versus a decrypt exception (ratchet missing).
-2. Compare `lxmf_data[:16]` against the local `lxmf.delivery` dest hash —
-   mismatch means a routing bug, not a ratchet bug.
+2. Compare `lxmf_data[:16]` against the local `lxmf.delivery` dest hash;
+   a mismatch means a routing bug, not a ratchet bug.
 3. Check whether the sender's `ratchet_id` (carried on the encryption
    header) is one the receiver still holds.
 
@@ -477,11 +475,11 @@ behavior is *not* listed here MUST behave exactly as canon LXMF prop above.
   for every subscriber.
 - `rfed.channel` is a *separate* server endpoint clients link to for
   subscribe/unsubscribe/send. It is **not** the channel hash.
-- Stamp rule: per the universal stamp principle (§4 + DESIGN_PRINCIPLES),
+- Stamp rule: per the universal stamp principle (§4),
   the **receiver** sets the cost. RFed fanout therefore re-stamps per
   subscriber on egress to satisfy each subscriber's required cost.
 - Pull is a server-limited window (`more_pending`), always against an
-  explicit address — never an unlimited dump.
+  explicit address, never an unlimited dump.
 
 ### 10.2 Group LXMF (see [Group.md](Group.md))
 
@@ -489,7 +487,7 @@ behavior is *not* listed here MUST behave exactly as canon LXMF prop above.
 - No interaction with the propagation protocol described in this file.
   Groups are completely separate from channels.
 
-### 10.3 `rfed.notify` — **NOT in canon LXMF Propagation**
+### 10.3 `rfed.notify`: **NOT in canon LXMF Propagation**
 
 Canon LXMF has **no push/wake mechanism**. Clients pull on their own
 schedule (§8). RFed adds a `rfed.notify` destination so a PN can fire a
@@ -508,16 +506,16 @@ This is the suspect for the current ratchet failures because:
    server is still using a retired ratchet, the bridge cannot decrypt the
    wake.
 3. There is no reverse direction (the bridge does not reply on the wake
-   path), so the failure is silent — the wake packet appears to leave
+   path), so the failure is silent: the wake packet appears to leave
    cleanly on the server side.
 
-Deterministic events to investigate before any timeout/retry change
-(DESIGN_PRINCIPLES §1, §3, §4):
+Deterministic events to investigate before any timeout/retry change, since
+a longer timeout or a retry would only hide the fault:
 
-- Bridge log line: `Wake: cannot parse msgpack map` — wake arrived but the
+- Bridge log line: `Wake: cannot parse msgpack map`. The wake arrived but the
   ciphertext decoded to junk → ratchet mismatch is the most likely cause.
 - Bridge log line: no log at all when the rfed server logged a wake send →
-  packet was dropped at the RNS layer, almost certainly because the bridge
+  packet was dropped at the RNS layer, most likely because the bridge
   destination ratchet was unknown to the sender.
 - Compare `latest_ratchet_id` on the rfed server's cached
   `Destination(bridge_identity, OUT, SINGLE, "rfed", "notify")` with the
@@ -527,10 +525,9 @@ The fix is to align the wake transport with one of the canon-supported
 encryption paths (e.g., establish a Link to the bridge, which negotiates
 the ratchet during Link setup), or to ensure the sender refreshes the
 bridge's announce/ratchet **before** every wake send and waits for a
-deterministic readiness signal — never a sleep, never a retry, per
-DESIGN_PRINCIPLES.
+deterministic readiness signal: never a sleep, never a retry.
 
-### 10.4 `rfed.propagation.stream` — live-only RFed extension
+### 10.4 `rfed.propagation.stream`: live-only RFed extension
 
 Canon LXMF propagation is pull-based: clients upload via the propagation
 link and retrieve stored traffic via `/get`. RFed adds `rfed.propagation.stream`
@@ -560,7 +557,7 @@ the messagestore, so `/get` never returns them. A distro blob pushed on this
 stream and never proved goes to the distro deferred queue, and the device
 collects it with `/distro/pull` (RFed SPEC §17.3).
 
-### 10.5 Distro sync proof on the client upload — RFed alteration
+### 10.5 Distro sync proof on the client upload: RFed alteration
 
 RFed accepts a third element on a client's propagation upload:
 `[timebase, [lxmf_data, ...], {"rfed.distro.sync": [claim, ...]}]`, with
@@ -574,7 +571,7 @@ alone and stores the upload as an ordinary one. RFed reads the element only
 from a client's batch; peers never send or forward it. Note: RFed's link
 stack proves a client's DATA packet before its stamps are validated
 (Reticulum-rust `link.rs`), unlike LXMF, which proves only when every stamp
-validates. The departure is tracked, not fixed (James, 2026-10-10); the
+validates. The departure is tracked, not fixed; the
 messages of a client's batch that RFed drops are logged in one WARNING that
 counts them by reason, an invalid stamp or too short to be an LXMF message
 (`LXMF_OVERHEAD + STAMP_SIZE` = 144 bytes or fewer, which `validate_pn_stamp`
@@ -586,7 +583,7 @@ upload's claims summary counts it as `not checked`, apart from `unmatched`
 (RFed SPEC §17.13), so a batch of N such messages with N claims writes three
 lines, that WARNING, the summary and the usual `processed` line.
 
-### 10.6 The propagation operations on `rfed.link` — RFed alteration
+### 10.6 The propagation operations on `rfed.link`: RFed alteration
 
 An RFed node also takes this section's client and peer operations on its
 `rfed.link` destination, so a client holds one link to the node instead of
@@ -609,7 +606,7 @@ implemented in RFed-rust the same day.
 
 ---
 
-## 11. Quick reference — request paths & payloads
+## 11. Quick reference: request paths & payloads
 
 | Path                  | Direction       | Payload                                                           | Response                                                                    |
 |-----------------------|-----------------|-------------------------------------------------------------------|-----------------------------------------------------------------------------|
@@ -638,12 +635,7 @@ implemented in RFed-rust the same day.
 
 ## 12. Cross-references
 
-- Canon: [`LXMF-master/LXMF/LXMRouter.py`](../LXMF-master/LXMF/LXMRouter.py),
-  [`LXMessage.py`](../LXMF-master/LXMF/LXMessage.py),
-  [`LXStamper.py`](../LXMF-master/LXMF/LXStamper.py),
-  [`LXMPeer.py`](../LXMF-master/LXMF/LXMPeer.py),
-  [`Handlers.py`](../LXMF-master/LXMF/Handlers.py),
-  [`LXMF.py`](../LXMF-master/LXMF/LXMF.py).
+- Canon: LXMF's `LXMF/LXMRouter.py`, `LXMessage.py`, `LXStamper.py`,
+  `LXMPeer.py`, `Handlers.py` and `LXMF.py`.
 - RFed deltas: [`Channel.md`](Channel.md), [`Group.md`](Group.md),
   [`Notify.md`](Notify.md).
-- Design rules every change MUST satisfy: [`DESIGN_PRINCIPLES.md`](../DESIGN_PRINCIPLES.md).

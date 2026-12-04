@@ -983,9 +983,9 @@ class Round:
     def ask(self, path, data, then):
         """Send a request on the round's link, and go on with then(answer) when it is answered.
 
-        The request is watched as every transfer is (DESIGN_PRINCIPLES.md
-        section 1): one that needs a Resource moves with each part, and any
-        request moves once more when its answer comes.
+        The request is watched as every transfer is, for a silence of more than
+        5 seconds on a fast link: one that needs a Resource moves with each part,
+        and any request moves once more when its answer comes.
         """
         watch = Moving(self.peers.links, self.held, f"{path} to {self.name}")
         failed = lambda why: self.end(False, f"{path} {why}")

@@ -67,8 +67,8 @@ def interface_of(interface):
 
 class Node:
     def __init__(self, folder, rnsconfig=None, verbosity=0, logfile=None):
-        # In the order each part needs the one before it (DESIGN_PRINCIPLES.md
-        # section 5): settings, Reticulum and its interfaces, the identity,
+        # In the order each part needs the one before it, each made only once the
+        # one it needs is ready: settings, Reticulum and its interfaces, the identity,
         # what the node kept, the parts of the standard, LXMF's propagation
         # node, and last the address devices link to. The first announce
         # comes after all of it, in `run`. LXMF sets signal handlers when its

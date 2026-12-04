@@ -6,7 +6,7 @@ on:
   #   gh api repos/<owner>/RFed-rust/dispatches \
   #     -f event_type=sibling-updated
   # This is the mechanism that replaces remembering. Until the sibling repos
-  # send it, the drift is at least detectable — see below.
+  # send it, the drift is at least detectable (see below).
   repository_dispatch:
     types: [sibling-updated]
   push:
@@ -24,13 +24,13 @@ on:
   # since the last build. The deployed binary is therefore a function of when CI
   # last ran, not of any ref.
   #
-  # That used to be invisible. Every build now compiles the four commit shas
+  # To make that visible, every build compiles the four commit shas
   # into the binary (build-stamp/, shared with the two bridges); `rfed --build` prints them, the startup
   # banner logs them, the CAPABILITIES response returns them, and
   # `scripts/check-sibling-drift.sh` turns them into "N commits behind" against
   # local HEADs. Run that before concluding a fix did not work.
   #
-  # The trail of "Trigger:" comments below is what this replaced — each one a
+  # The trail of "Trigger:" comments below is what this replaced: each one a
   # rebuild that had to be remembered, with no way to count the ones that were
   # not.
   # Trigger: pick up Reticulum-rust d54bb61 (TCP shutdown-on-write-error reconnect fix).
@@ -104,7 +104,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-rfed-musl-
 
-      - name: Build release binary (musl — fully static)
+      - name: Build release binary (musl, fully static)
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: cargo build --release --target x86_64-unknown-linux-musl -p rfed
@@ -129,7 +129,7 @@ jobs:
           for component in rfed reticulum lxmf app_links; do
             case "$stamp" in
               *"${component}=unknown"*)
-                echo "::error::${component} did not resolve to a commit — the image would be unattributable"
+                echo "::error::${component} did not resolve to a commit; the image would be unattributable"
                 exit 1 ;;
               *"${component}=+dirty"*|*"${component}=unknown+dirty"*)
                 echo "::error::${component} is dirty in CI, which should be impossible"
@@ -170,7 +170,7 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/rfed:latest
             ghcr.io/${{ github.repository_owner }}/rfed:${{ github.sha }}
           # `:latest` alone cannot tell you what a node is running, and the
-          # `:${{ github.sha }}` tag only identifies *this* repo — not the three
+          # `:${{ github.sha }}` tag only identifies *this* repo, not the three
           # path dependencies compiled into the binary. Label all four so the
           # registry can answer it without pulling the image.
           labels: |

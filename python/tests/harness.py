@@ -18,8 +18,9 @@ program on a stock Reticulum that runs in a process of the rig
 127.0.0.1, so that it meets no other Reticulum on the computer.
 
 Every wait is on an event, and every wait has a bound. The bound only detects
-a failure: a missing event fails the check, and no bound is there to be
-lengthened (DESIGN_PRINCIPLES.md sections 1, 4 and 7).
+a failure: a missing event fails the check. No bound is there to be
+lengthened, since a check that passes only with a longer wait has found a
+fault.
 """
 
 import json
@@ -36,8 +37,8 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 
-# DESIGN_PRINCIPLES.md section 1: on loopback, a network action that needs
-# longer than this is a finding, never a reason to wait longer.
+# On loopback, a network action that needs longer than this is a finding, never
+# a reason to wait longer: a late success hides a fault before it.
 NETWORK_BOUND = 5.0
 # Starting a Python process that loads RNS is not a network action.
 START_BOUND = 30.0

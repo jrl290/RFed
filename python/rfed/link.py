@@ -517,11 +517,12 @@ class Links:
                 store.unregister_if_idle(caller.device)
         return OK
 
-    # ---- DESIGN_PRINCIPLES.md section 1: the 5-second rule ---------------------
+    # ---- The 5-second rule: on a fast link nothing stands still for 5 s ---------
 
     def fast(self, held):
         """Whether the link is a high-speed one: its round trip, as Reticulum measured it when the
-        link came up, is 1 second or less ("LoRa connections")."""
+        link came up, is 1 second or less. A slower link is taken for LoRa, where airtime alone can
+        pass 5 seconds, so the 5-second rule does not hold there."""
         # UNDOCUMENTED attribute `Link.rtt`: RNS has no getter for a link's round trip.
         return held.link.rtt is not None and held.link.rtt <= 1.0
 
@@ -529,12 +530,13 @@ class Links:
 class Moving:
     """Something on its way to a device: a push, or a pulled page.
 
-    On a high-speed link it may not stand still for more than 5 seconds
-    (DESIGN_PRINCIPLES.md section 1). A push in one packet moves once, when it
-    is answered; a Resource moves with each part, and may take minutes in all
-    ("Bulk transfers"). A silence is logged as a fault to be found. It never
-    fails the transfer and nothing is sent again: Reticulum's own conclusion
-    decides what happens to the item.
+    On a high-speed link it may not stand still for more than 5 seconds: one
+    that does and then succeeds is a late success, and hides a slow or
+    out-of-order step before it. A push in one packet moves once, when it is
+    answered; a Resource moves with each part, and may take minutes in all, so
+    only its silences count, never its whole time. A silence is logged as a
+    fault to be found. It never fails the transfer and nothing is sent again:
+    Reticulum's own conclusion decides what happens to the item.
     """
 
     def __init__(self, links, held, what):
@@ -544,6 +546,9 @@ class Moving:
     def moved(self):
         now = time.time()
         silence, self.last = now - self.last, now
-        if silence > 5.0 and self.links.fast(self.held):  # NEVER REMOVE EVER — see DESIGN_PRINCIPLES.md §1
-            RNS.log(f"DESIGN_PRINCIPLES 1: {self.what} on {self.held.link} stood still for {silence:.1f} s. "
-                    f"A late success hides a fault upstream; find it.", RNS.LOG_ERROR)
+        # NEVER REMOVE EVER: without this check a fast link that stalls and then succeeds leaves
+        # no trace, and the slow or out-of-order step behind the stall is never looked for.
+        if silence > 5.0 and self.links.fast(self.held):
+            RNS.log(f"Late on a fast link: {self.what} on {self.held.link} stood still for {silence:.1f} s, "
+                    f"past the 5 s allowed. A late success hides a slow or out-of-order step upstream; "
+                    f"find it.", RNS.LOG_ERROR)
