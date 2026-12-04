@@ -591,10 +591,21 @@ A wake goes to each of the device's relays. A device with no relay is not
 woken. For a device whose registration is silent, nothing is queued or
 sent at all (§7.2).
 
-Each item brings its own wake. A node that stops sends no wake for a push
-still unconfirmed at that moment, and none at its next start: what was on
-its way waits, and the device's next hello counts it. Nor does a node
-that stops keep a wake it has not finished (§6.3).
+A node has at most two wakes on their way to a device: one being tried,
+and one waiting behind it. A wake is being tried from when it leaves
+until each of the device's relays is done with it: the wake was proved
+there, its three tries went unproved, or no path to the relay came
+(§6.3). An item that arrives while a wake is being tried brings a wake
+that waits, and leaves when the one being tried is done. An item that
+arrives while one is being tried and one waits brings no wake. It waits
+for the device like any other item, and the device collects it at its
+next hello. So a device whose relays never prove a wake costs the node
+at most two wakes on their way, however much arrives for it.
+
+A node that stops sends no wake for a push still unconfirmed at that
+moment, and none at its next start: what was on its way waits, and the
+device's next hello counts it. Nor does a node that stops keep a wake it
+has not finished, or one that waits (§6.3).
 
 ### 6.2 The alias and the relays
 
@@ -1810,7 +1821,7 @@ node once, in the old form, to forget the device (Appendix B, item 21).
 Each item is one decision on this standard: its rule, and the reason for
 it. The numbers are those of the first draft's questions; 11 to 14 came up
 afterwards, 15 to 17 while the node was being built, 18 after the run
-across two computers, and 19 to 26 after that.
+across two computers, and 19 to 27 after that.
 
 1. **The VIP tier.** It stays; removing it was considered and not taken.
    §10.
@@ -2040,9 +2051,25 @@ across two computers, and 19 to 26 after that.
     known. The faults found were fixed rather than looked into further.
     §7.2: a node names only a peer whose last round with it worked. §9.1:
     the node keeps that over a restart.
+27. **At most two wakes on their way to a device.** A node in use, just
+    started again, sent 87 wakes in one minute to three wake addresses
+    whose wakes had failed all along: each item brought a wake of its own,
+    and each wake its three tries. A device that cannot be reached is told
+    nothing more by a hundred wakes than by one, and a device that can be
+    reached collects everything at its next hello. So a node has one wake
+    being tried for a device and at most one waiting behind it, and an item
+    that arrives while both places are taken brings no wake. §6.1.
 
 **How these decisions were read.** Where a decision left something open,
 it was read as follows. Each reading stands until a decision replaces it.
+
+- Item 27 is read per device, across all of its relays: a wake is being
+  tried until each relay is done with it, so a relay that proves late
+  holds up the device's next wake through the others. A wake given up
+  frees its place as a proved one does. A waiting wake is named for the
+  item that brought it, goes to the relays the device had when that item
+  arrived, and leaves when the wake before it is done, also if the device
+  has opened its link since.
 
 - The phone asking its node for a backup node (item 25) is read for
   every device, the web's too, so that §7.3 has one way: a device asks its
