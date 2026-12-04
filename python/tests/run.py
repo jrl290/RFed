@@ -115,6 +115,7 @@ what a large offer costs to build and to answer.
 
 import argparse
 import base64
+import contextlib
 import io
 import math
 import os
@@ -7637,7 +7638,8 @@ def pieces_run(rig, c, cleanup):
         looked_up.append(len(ids))
         return lookup(ids)
     kept.remembered_of = counted
-    node = types.SimpleNamespace(store=kept, settings=settings, links=types.SimpleNamespace(holds_link=nobody),
+    node = types.SimpleNamespace(store=kept, settings=settings,
+                                 links=types.SimpleNamespace(holds_link=nobody, together=contextlib.nullcontext),
                                  propagation=types.SimpleNamespace(asks=lambda: (3, 256000)))
     wanted = peers.Peers.wanted(node, entries)
     want = [(here, id, False) for id in mixed if id in new_ids] + [(club_address, new_ids[552], True), (here, new_ids[554], False)]
