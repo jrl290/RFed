@@ -4,7 +4,7 @@ A wake is one packet that tells a device holding no link to open one and
 fetch. It carries no content. Every wake packet asks for Reticulum's proof,
 and a wake that is not proved is tried again: three tries at most.
 
-    6.1  when a node wakes a device
+    6.1  when a node wakes a device, and the two wakes a device may have on their way
     6.2  /notify/register, /notify/unregister: the alias and the relays
     6.3  the wake, straight to the device or through a push bridge; its
          proof, and its three tries
@@ -53,19 +53,32 @@ def path_time():
     return max(RNS.Transport.PATH_REQUEST_TIMEOUT, RNS.Reticulum.get_instance().get_medium_path_timeout() or 0)
 
 
+class Wake:
+    """One wake for a device, to each of the device's relays, from when it is due until every relay
+    is done with it (section 6.1). It is in memory only, as its Leavings are."""
+
+    def __init__(self, device, wake, message, relays):
+        self.device = device            # the Device Address
+        self.wake = wake                # the packed wake
+        self.message = message          # the hash of the item it is for
+        self.relays = relays            # (wake address, alias key, bridge) of each relay the device had when the item arrived
+        self.open = 0                   # how many of its relays are not done with it
+
+
 class Leaving:
     """One wake on its way to one relay, from when it comes due until it is proved or given up.
     It is in memory only: a node that stops forgets it (section 6.3)."""
 
-    def __init__(self, wake, message, address, alias, bridge):
-        self.wake = wake                # the packed wake
-        self.message = message          # the hash of the item it is for
+    def __init__(self, of, address, bridge):
+        self.of = of                    # the Wake it is part of
+        self.wake = of.wake             # the packed wake
+        self.message = of.message       # the hash of the item it is for
         self.address = address          # the device's wake address
-        self.alias = alias              # the alias, as an identity that holds its public key
+        self.alias = None               # the alias, as an identity that holds its public key
         self.bridge = bridge            # the bridge it goes through, or None
         self.to = bridge or address     # the relay's own address: where the packet goes, and what a path is asked for
         # How the log names it: the wake address, a short form of the item's hash, and the relay.
-        self.about = f"A wake for {RNS.prettyhexrep(address)} (item {message[:4].hex()})"
+        self.about = f"A wake for {RNS.prettyhexrep(address)} (item {self.message[:4].hex()})"
         self.relay = "the wake address" if bridge is None else f"the bridge {RNS.prettyhexrep(bridge)}"
         self.how = f"straight to {self.relay}" if bridge is None else f"through {self.relay}"
         self.tries = 0                  # how many packets of it have left
@@ -101,7 +114,9 @@ class Wakes:
         # Reticulum takes a dropped path out of its table a moment after the call, and until then says that it
         # has it. Where the node is a program on a shared instance, its own table keeps the path.
         self.dropped = {}
-        self.unfinished = 0                 # how many wakes are on their way
+        self.unfinished = 0                 # how many wakes are on their way, counted by relay
+        # A Device Address -> [the Wake being tried, the Wake that waits behind it or None] (section 6.1).
+        self.devices = {}
         links.wake = self.wake
         links.serve("/notify/register", self._register)
         links.serve("/notify/unregister", self._unregister)
@@ -110,9 +125,10 @@ class Wakes:
     def stop(self):
         """The node is stopping. A wake that is not finished is in memory only (section 6.3): it is
         forgotten, and none is sent when the node starts again."""
-        if self.unfinished:
-            RNS.log(f"{self.unfinished} wake(s) were not finished. They are forgotten: none is sent when the node starts again",
-                    RNS.LOG_NOTICE)
+        waited = sum(1 for places in list(self.devices.values()) if places[1] is not None)
+        if self.unfinished or waited:
+            RNS.log(f"{self.unfinished} wake(s) were not finished{f', and {waited} waited' if waited else ''}. They are "
+                    f"forgotten: none is sent when the node starts again", RNS.LOG_NOTICE)
 
     # ---- 6.1 When a node wakes a device ----------------------------------------
 
@@ -129,8 +145,9 @@ class Wakes:
 
         A wake goes to each of the device's relays. A device with no relay is
         not woken. This is called inside the store's transaction: the wake is
-        noted, and leaves once the transaction is on disk. Returns what the
-        log says of it.
+        noted, and is due once the transaction is on disk. Whether it leaves
+        then, waits, or is not sent is decided as it comes due (`_due`).
+        Returns what the log says of it.
         """
         relays = store.relays(device)
         if not relays:
@@ -140,8 +157,8 @@ class Wakes:
         if kind == SYNC and store.waiting_of_distro(device, hash) < SYNC_WAKE_WAITING and store.waiting_in_all() < SYNC_WAKE_QUEUE:
             return "no wake, Distro Sync is below its bounds"
         wake = umsgpack.packb([self.node, digest, hash if kind == POST else None])
-        store.after(lambda: self.events.put(("due", wake, digest, relays)))
-        return f"a wake goes to its {len(relays)} relay(s)"
+        store.after(lambda: self.events.put(("due", device, wake, digest, relays)))
+        return f"a wake is due for its {len(relays)} relay(s)"
 
     # ---- 6.2 The alias and the relays -------------------------------------------
 
@@ -250,16 +267,51 @@ class Wakes:
                     if isinstance(part, Leaving):
                         self._end(part)
 
-    def _due(self, wake, message, relays):
-        """A wake is due. It goes to each of the device's relays, and tries for each by itself."""
-        for address, key, bridge in relays:
-            leaving = Leaving(wake, message, address, identity_of(key), bridge)
+    def _due(self, device, wake, message, relays):
+        """A wake for the device is due (section 6.1). With none being tried for the device, it
+        leaves now. With one being tried, it waits behind that one. With one being tried and one
+        waiting, none is sent for this item: the device collects it at its next hello."""
+        places = self.devices.get(device)
+        if places is None:
+            return self._start(Wake(device, wake, message, relays))
+        item, tried = message[:4].hex(), places[0].message[:4].hex()
+        if places[1] is None:
+            places[1] = Wake(device, wake, message, relays)
+            RNS.log(f"A wake for {RNS.prettyhexrep(device)} (item {item}) waits: the wake for item {tried} is being tried",
+                    RNS.LOG_VERBOSE)
+        else:
+            RNS.log(f"No wake for {RNS.prettyhexrep(device)} (item {item}): the wake for item {tried} is being tried and the "
+                    f"one for item {places[1].message[:4].hex()} waits. The device collects the item at its next hello",
+                    RNS.LOG_VERBOSE)
+
+    def _start(self, wake):
+        """The wake leaves, to each of its relays, which it tries for by itself (section 6.3)."""
+        self.devices[wake.device] = [wake, None]
+        wake.open = len(wake.relays)        # all of them first: a relay can be done with it before the next is tried
+        for address, key, bridge in wake.relays:
             self.unfinished += 1
+            leaving = None
             try:
+                leaving = Leaving(wake, address, bridge)
+                leaving.alias = identity_of(key)
                 self._go_on(leaving)
             except Exception:
-                RNS.log(f"{leaving.about} could not be sent:\n{traceback.format_exc()}", RNS.LOG_ERROR)
-                self._end(leaving)
+                # A relay that cannot be tried is done with the wake, so that the device's next wake is not held up.
+                RNS.log(f"A wake for {RNS.prettyhexrep(address)} could not be sent:\n{traceback.format_exc()}", RNS.LOG_ERROR)
+                if leaving is None:
+                    self._relay_done(wake)
+                else:
+                    self._end(leaving)
+
+    def _done(self, wake):
+        """Every relay is done with the wake: the one waiting behind it, if any, leaves now."""
+        places = self.devices.get(wake.device)
+        if places is None or places[0] is not wake:
+            return
+        if places[1] is None:
+            del self.devices[wake.device]
+        else:
+            self._start(places[1])
 
     def _go_on(self, leaving, over=False):
         """Send the wake's next try, if its relay has a path and the wait before that try is over.
@@ -410,9 +462,17 @@ class Wakes:
                     RNS.Transport.deregister_announce_handler(self)     # documented. No wake waits for a path
 
     def _end(self, leaving):
-        """The wake is done with: proved, or given up. Nothing of it is kept, and nothing sends it later."""
+        """The relay is done with the wake: it was proved, or given up. Nothing of it is kept, and
+        nothing sends it later. Once every relay is done, the device's next wake may leave."""
         if not leaving.done:
             leaving.done = True
             self._found(leaving)
             leaving.receipt = leaving.wait = None
-            self.unfinished -= 1
+            self._relay_done(leaving.of)
+
+    def _relay_done(self, wake):
+        """One relay is done with the wake. Once every relay is, the device's next wake may leave."""
+        self.unfinished -= 1
+        wake.open -= 1
+        if wake.open == 0:
+            self._done(wake)

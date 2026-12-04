@@ -4,7 +4,7 @@
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices and
-scripted peers on stock RNS (tests/device.py). Twenty-eight runs, each with a
+scripted peers on stock RNS (tests/device.py). Twenty-nine runs, each with a
 node or more of its own:
 
     defaults   no settings file: the defaults of section 10, and LXMF's own.
@@ -44,6 +44,9 @@ node or more of its own:
                Reticulum instance (tests/shared.py): a wake proved at once,
                a wake whose first proof is lost, and the first wake after the
                node alone is started again
+    two-wakes  section 6.1: at most two wakes on their way to a device, one being
+               tried and one waiting. 30 messages for a device whose wake address
+               proves none, and 30 for one whose wake address proves all
     backup     section 7: a home node and a backup node. The silent
                registration in every row of the table of 6.1, the hello that
                makes it active with `since`, the hello that makes it silent
@@ -2270,7 +2273,7 @@ def peers_run(rig, c, cleanup):
             sent[1] in came and there.read(came[sent[1]]) == texts[1], pushes)
     c.check("8", "case 3, from a peer: for a device registered here that holds no link, the node comes to where it wakes the device, "
                  "with the message known as an LXMF message for its Device Address",
-            logs(node, not_given_live(away, "an LXMF message", away.address, "a wake goes to its 1 relay(s)"), mark))
+            logs(node, not_given_live(away, "an LXMF message", away.address, "a wake is due for its 1 relay(s)"), mark))
     wakes = away.alias.wait_wakes(3)
     c.check("6.1", "and that device, which has a relay, is woken for each of the three that arrived while it held no link, whatever way "
                    "they came: the other device's message for the Distro, and from the peer a message for the Distro and one for its "
@@ -2952,7 +2955,7 @@ def relay_lifetimes(rig, node, c):
     message_for(old, "an hour short of a year")
     c.check("10", "a relay lives one year after the device's last hello at the node: an hour short of 365 days it is still there, and a "
                   "message for the device comes to a wake through it",
-            logs(node, not_given_live(old, "an LXMF message", old.address, "a wake goes to its 1 relay(s)"), mark))
+            logs(node, not_given_live(old, "an LXMF message", old.address, "a wake is due for its 1 relay(s)"), mark))
     rig.pace()          # the rig's Reticulum will answer the node's path request with an announce
     mark = len(node.lines)
     after = message_for(ren, "the first after the node's restart")
@@ -2988,7 +2991,7 @@ def relay_lifetimes(rig, node, c):
     told = ended(node, ren.alias, transient_id(renewed), mark)
     c.check("10", "a hello renews the device's relays: the device that said hello two hours ago still comes to a wake, which waits "
                   "for the path after this restart too, and arrives",
-            logs(node, not_given_live(ren, "an LXMF message", ren.address, "a wake goes to its 1 relay(s)"), mark)
+            logs(node, not_given_live(ren, "an LXMF message", ren.address, "a wake is due for its 1 relay(s)"), mark)
             and told == ["asked", "try 1", "proved 1"] and same(ren.alias.wait_wakes(3)[2], [node.hash, transient_id(renewed), None]), told)
     c.check("10", "an hour past 365 days after its last hello a device's relay has ended: the node comes to no wake for it",
             not logs(node, f"Not given live to {pretty(old.address)}", mark, QUIET))
@@ -3141,6 +3144,9 @@ def tries_run(rig, c, cleanup):
         return device
     ada, bea, cyd, dov = person("ada", hosts=True), person("bea", steady), person("cyd", mute), person("dov", lost)
     eli, fay, gus, hal = person("eli"), person("fay", second), person("gus", steady), person("hal", mute)
+    # Devices that use gus's bridge too. Case 7's wakes for the same relay are theirs: a device has two
+    # wakes on their way at most (section 6.1), and gus's own are checked for that.
+    neighbours = [person(f"gus's neighbour {n}", steady) for n in range(1, 13)]
     sender = Device("tries sender")
     s, _ = sender.hello(node)
 
@@ -3205,14 +3211,16 @@ def tries_run(rig, c, cleanup):
     unproved = message_for(gus, "the one whose proof does not come")
     node.wait_log(f"{wake_of(gus.alias, transient_id(unproved))} left, ", NETWORK_BOUND, mark)
     left = lines_of(gus, unproved, " left, ", mark)[1][0]
-    during = []
-    while time.time() < left + one_hop - 3.0:
-        during.append(message_for(gus, f"due while one is unproved, {len(during) + 1}"))
-        said.append(ended(node, gus.alias, transient_id(during[-1]), mark))
+    behind = [message_for(gus, f"due for gus while its wake is unproved, {n}") for n in (1, 2, 3)]
+    during, by = [], []
+    while time.time() < left + one_hop - 3.0 and len(during) < len(neighbours) - 3:
+        by.append(neighbours[len(during)])
+        during.append(message_for(by[-1], f"due while one is unproved, {len(during) + 1}"))
+        said.append(ended(node, by[-1].alias, transient_id(during[-1]), mark))
         time.sleep(1.2)
     c.check("6.3", f"(wakes keep coming due for one relay, a bridge that proves, while one wake for it is out unproved: the bridge "
                    f"was told to leave that one packet unproved) each of the {len(said)} others goes at once and is proved: a "
-                   f"wake that waits for its proof holds up no other",
+                   f"wake that waits for its proof holds up no wake of another device that uses the same bridge",
             len(said) >= 5 and all(each == ["try 1", "proved 1"] for each in said), said)
     # The line to the bridge goes dead a second before Reticulum's time for that proof is over, so
     # that the wakes that come due after the failure get no answer to their asking at once.
@@ -3221,9 +3229,10 @@ def tries_run(rig, c, cleanup):
     steady_line.cut()
     node.wait_log(f"{wake_of(gus.alias, transient_id(unproved))} was not proved, ", NETWORK_BOUND, mark)
     failed, failed_at = lines_of(gus, unproved, " was not proved, ", mark)
-    meanwhile = [message_for(gus, f"due while the relay has no path, {n}") for n in (1, 2)]
-    waits = [logs(node, f"{wake_of(gus.alias, transient_id(m))} waits for a path to the bridge {pretty(steady.address)}: the network "
-                        f"was asked", mark) for m in meanwhile]
+    meanwhile_by = neighbours[len(during):len(during) + 2]
+    meanwhile = [message_for(device, f"due while the relay has no path, {n}") for n, device in enumerate(meanwhile_by, 1)]
+    waits = [logs(node, f"{wake_of(device.alias, transient_id(m))} waits for a path to the bridge {pretty(steady.address)}: the "
+                        f"network was asked", mark) for m, device in zip(meanwhile, meanwhile_by)]
     time.sleep(QUIET)
     c.check("6.3", "Reticulum reports no proof of that one wake's first packet: the node says so in its log and drops the path to "
                    "the relay. A wake that comes due for the same relay now finds no path: the node hands Reticulum no packet for "
@@ -3232,10 +3241,12 @@ def tries_run(rig, c, cleanup):
             len(failed) == 1 and "[Notice]" in failed[0] and "try 1 of 3" in failed[0] and all(waits)
             and len(from_node(steady_line, steady.address)) == quiet
             and not any(from_node(line, steady.address) for line in (mute_line, second_line, lost_line))
-            and all(story(node, gus.alias, transient_id(m), mark) == ["asked"] for m in meanwhile), tails(failed))
+            and all(story(node, device.alias, transient_id(m), mark) == ["asked"] for m, device in zip(meanwhile, meanwhile_by)),
+            tails(failed))
     steady_line.light()
-    back = message_for(gus, "due when the line is back")
-    after = [ended(node, gus.alias, transient_id(m), mark) for m in meanwhile + [back]]
+    back_by = neighbours[len(during) + 2]
+    back = message_for(back_by, "due when the line is back")
+    after = [ended(node, device.alias, transient_id(m), mark) for m, device in zip(meanwhile + [back], meanwhile_by + [back_by])]
     answers = [when for packet, when in steady_line.packets(0, times=True)
                for address, answer, _, _ in announces_in([packet]) if bytes(address) == steady.address and answer and when > failed_at[0]]
     between = [when for _, when in from_node(steady_line, steady.address) if answers and failed_at[0] <= when <= answers[0]]
@@ -3247,9 +3258,12 @@ def tries_run(rig, c, cleanup):
     again = lines_of(gus, unproved, " left, ", mark)[0]
     waited = seconds_in(again[-1], "try 2,") if len(again) == 2 else None
     T = seconds_in(failed[0], "Reticulum gave") if failed else None
-    ids = [push["payload"]["rfed"]["id"] for push in steady.written() if push["token"] == "gus's token"]
-    every = [first, unproved] + during + meanwhile + [back]
-    want = sorted([wake_id(gus.alias.address, transient_id(m)).hex() for m in every]
+    queued = ended(node, gus.alias, transient_id(behind[0]), mark)
+    every = ([(gus, first), (gus, unproved), (gus, behind[0])] + list(zip(by, during)) + list(zip(meanwhile_by, meanwhile))
+             + [(back_by, back)])
+    tokens = {f"{device.name}'s token" for device, _ in every}
+    ids = [push["payload"]["rfed"]["id"] for push in steady.written() if push["token"] in tokens]
+    want = sorted([wake_id(device.alias.address, transient_id(m)).hex() for device, m in every]
                   + [wake_id(gus.alias.address, transient_id(unproved)).hex()])
     c.check("6.3", f"and the wake whose proof did not come is sent again as its try 2, when T has passed since the failure (the node "
                    f"waited {waited} s; T, the time Reticulum gave its try 1, was {T} s). A path is known by then, the one the "
@@ -3258,6 +3272,27 @@ def tries_run(rig, c, cleanup):
                    f"sent twice",
             told == ["try 1", "unproved 1", "try 2", "proved 2"] and T is not None and waited is not None
             and abs(T - one_hop) < 0.001 and T <= waited < T + 0.5 and sorted(ids) == want, [told, T, waited, len(ids)])
+
+    def item(message):
+        return transient_id(message)[:4].hex()
+    waited_line = node.log_lines(f"A wake for {pretty(gus.address)} (item {item(behind[0])}) waits: the wake for item "
+                                 f"{item(unproved)} is being tried", mark)
+    none_lines = [node.log_lines(f"No wake for {pretty(gus.address)} (item {item(m)}): the wake for item {item(unproved)} is being "
+                                 f"tried and the one for item {item(behind[0])} waits", mark) for m in behind[1:]]
+    c.check("6.1", "section 6.1 for gus itself, which had three more messages while its wake was out unproved. The first brought a "
+                   "wake that waited behind that one, left when that one was proved, as its try 1, and was proved. The other two "
+                   "brought no wake: gus had one wake being tried and one waiting",
+            queued == ["try 1", "proved 1"] and len(waited_line) == 1 and all(len(lines) == 1 for lines in none_lines)
+            and all(story(node, gus.alias, transient_id(m), mark) == [] for m in behind[1:])
+            and in_turn(node, mark, f"{wake_of(gus.alias, transient_id(unproved))} was proved",
+                        f"{wake_of(gus.alias, transient_id(behind[0]))} left, "),
+            [queued, tails(waited_line), [tails(lines) for lines in none_lines]])
+    session, answer = gus.hello(node)
+    got = fetch(session)
+    session.close()
+    c.check("6.1", "and every message still reaches gus: its next hello counts the 5 that LXMF holds for it, the two that brought "
+                   "no wake among them, and it fetches all 5",
+            answer[5] == 5 and sorted(got) == sorted([first, unproved] + behind), [answer[5], len(got)])
     asked = [len(asked_in(line.packets(1, times=True), steady.address)) for line in all_lines]
     c.note("6.3", "how often the node asked the network for that bridge's path in this case, as each of the four lines saw it: once "
                   "for each wake that came due and found none, since each wake tries for itself", asked)
@@ -3516,6 +3551,129 @@ def shared_run(rig, c, cleanup):
             how.endswith("terminated (0)") and told == ["asked", "try 1", "proved 1"]
             and len(from_node(bridge.address)) == before[0] + 1 and len(asked()) == before[1]
             and same(device.alias.open(push), [node.hash, transient_id(m3), None]) and bridge.no_push("ina's token"), [how, told])
+    the_end(node, c, s)
+
+
+# ==============================================================================
+# two-wakes: section 6.1, at most two wakes on their way to a device
+# ==============================================================================
+
+def two_wakes_run(rig, c, cleanup):
+    """Section 6.1: a node has at most two wakes on their way to a device, one being tried and one
+    waiting behind it. 30 messages come for a device whose wake address takes every packet and proves
+    none, then 30 for one whose wake address proves every packet. Every time is Reticulum's own, as
+    in `tries`: a wake that is never proved takes about six times the proof time of one hop."""
+    node = Node(rig, "two-wakes", WAKES, outside=True, loglevel=7)      # log level 7: Reticulum says when it takes in a path
+    cleanup(node.stop)
+    node.start()
+    sender = Device("two-wakes sender")
+    s, _ = sender.hello(node)
+
+    def person(name):
+        """A device that hosts its wake address, announced, with one relay straight to it."""
+        device = Device(name)
+        hosting(node, device)
+        session, _ = device.hello(node)
+        relay(session, device.alias)
+        session.close()
+        return device
+    silent, awake = person("never proves"), person("proves all")
+    silent.alias.proves(-1)
+
+    def item(message):
+        return transient_id(message)[:4].hex()
+
+    def places(device, mark):
+        """The wakes for `device` in the node's lines from `mark` on, in the order the wake thread wrote
+        them: the most being tried at once, the most waiting at once, the items whose wake left (in
+        order), those whose wake waited, those that brought none, and those whose wake was proved."""
+        wake_address, address = pretty(device.alias.address), pretty(device.address)
+        tried, waiting, most = set(), set(), [0, 0]
+        left, waited, none, proved = [], [], [], []
+        with node.wrote:
+            lines = node.lines[mark:]
+        for line in lines:
+            found = re.search(r"(A wake|No wake) for (<[0-9a-f]+>) \(item ([0-9a-f]{8})\)(.*)", line)
+            if not found:
+                continue
+            kind, who, hash, rest = found.groups()
+            if kind == "No wake" and who == address:
+                none.append(hash)
+            elif who == address and rest.startswith(" waits: "):
+                waiting.add(hash)
+                waited.append(hash)
+            elif who == wake_address and re.match(r" left, .*?: try 1\b", rest):
+                waiting.discard(hash)
+                tried.add(hash)
+                left.append(hash)
+            elif who == wake_address and (rest.startswith(" was proved") or rest.startswith(" was not delivered")):
+                tried.discard(hash)
+                if rest.startswith(" was proved"):
+                    proved.append(hash)
+            most = [max(most[0], len(tried)), max(most[1], len(waiting))]
+        return most, left, waited, none, proved
+
+    def decided(device, mark, count, bound=NETWORK_BOUND):
+        """Wait until the node has decided the wake of each of `count` messages for the device."""
+        ends = time.time() + bound
+        while time.time() < ends:
+            _, left, waited, none, _ = places(device, mark)
+            if len(set(left) | set(waited)) + len(none) >= count:
+                return True
+            time.sleep(0.1)
+        return False
+
+    # ---- 30 messages for a device whose wake address never proves
+    mark = len(node.lines)
+    sent = [hand_up(s, sender.message_to(silent.identity, f"for a device that never proves, {n:02}")) for n in range(30)]
+    decided(silent, mark, 30)
+    most, left, waited, none, _ = places(silent, mark)
+    c.check("6.1", "30 messages for a device whose wake address takes every packet and proves none: the first message's wake "
+                   "leaves and is tried, the second's waits behind it, and the other 28 bring no wake. The device has at most two "
+                   "wakes on their way at once",
+            most == [1, 1] and left == [item(sent[0])] and waited == [item(sent[1])] and sorted(none) == sorted(map(item, sent[2:])),
+            [most, left, waited, len(none)])
+    unproved = f"{wake_of(silent.alias, transient_id(sent[0]))} was not proved, "
+    node.wait_log(unproved, 30.0 + NETWORK_BOUND, mark)
+    T = seconds_in(node.log_lines(unproved, mark)[0], "Reticulum gave")      # the time Reticulum gave try 1 for its proof
+    node.wait_log(f"{wake_of(silent.alias, transient_id(sent[0]))} was not delivered", 6 * T + 3 * NETWORK_BOUND, mark)
+    node.wait_log(f"{wake_of(silent.alias, transient_id(sent[1]))} left, ", NETWORK_BOUND, mark)
+    first = story(node, silent.alias, transient_id(sent[0]), mark)
+    most, left, waited, none, _ = places(silent, mark)
+    c.check("6.1", "the first wake goes out three times, none is proved, and it is given up. Then the wake that waited leaves, and "
+                   "no other: the 28 never get one, and at no moment were more than two on their way",
+            first[0] == "try 1" and first[-1] == "not delivered" and first.count("unproved 1") == 1
+            and left == [item(sent[0]), item(sent[1])] and most == [1, 1] and len(none) == 28
+            and in_turn(node, mark, f"{wake_of(silent.alias, transient_id(sent[0]))} was not delivered",
+                        f"{wake_of(silent.alias, transient_id(sent[1]))} left, "), [first, most, left])
+    session, answer = silent.hello(node)
+    got = fetch(session)
+    session.close()
+    c.check("6.1", "the device collects all 30 at its next hello: the answer counts the 30 that LXMF holds for it, and it fetches "
+                   "all 30", answer[5] == 30 and sorted(got) == sorted(sent), [answer[5], len(got)])
+
+    # ---- 30 messages for a device whose wake address proves every packet
+    mark = len(node.lines)
+    sent = [hand_up(s, sender.message_to(awake.identity, f"for a device that proves, {n:02}")) for n in range(30)]
+    decided(awake, mark, 30)
+    ends = time.time() + NETWORK_BOUND
+    while time.time() < ends:
+        most, left, waited, none, proved = places(awake, mark)
+        if sorted(proved) == sorted(left) and set(waited) <= set(left):
+            break
+        time.sleep(0.1)
+    c.check("6.1", f"30 messages for a device whose wake address proves every packet: {len(left)} wakes left and each was proved, "
+                   f"{len(none)} messages brought none, and at no moment were more than two on their way",
+            most[0] <= 1 and most[1] <= 1 and left and sorted(proved) == sorted(left) and set(waited) <= set(left)
+            and len(left) + len(none) == 30 and len(set(left)) == len(left), [most, len(left), len(waited), len(none)])
+    session, answer = awake.hello(node)
+    got = fetch(session)
+    session.close()
+    last = hand_up(s, sender.message_to(awake.identity, "after the others"))
+    told = ended(node, awake.alias, transient_id(last), mark)
+    c.check("6.1", "every message still reaches the device: its next hello counts the 30 that LXMF holds for it, and it fetches "
+                   "all 30. A message after that brings a wake of its own again, which leaves at once and is proved",
+            answer[5] == 30 and sorted(got) == sorted(sent) and told == ["try 1", "proved 1"], [answer[5], len(got), told])
     the_end(node, c, s)
 
 
@@ -4156,7 +4314,7 @@ def silent_lifetimes(rig, node, c):
     mark = later(20)
     day_20 = post("day 20")
     states = [logs(node, nothing_for(renewer, "a post", L), mark), logs(node, nothing_for(sleeper, "a post", L), mark),
-              logs(node, not_given_live(awake, "a post", L, "a wake goes to its 1 relay(s)"), mark)]
+              logs(node, not_given_live(awake, "a post", L, "a wake is due for its 1 relay(s)"), mark)]
     c.check("7.1", "the state is kept with the device's registration across the node's restart, for a device that holds no link: "
                    "after a restart a post is kept and nothing more for the two silent devices, and queued, with a wake due, for "
                    "the active one", all(states), states)
@@ -7859,6 +8017,7 @@ def real_run(rig, c, cleanup):
 
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
         "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
+        "two-wakes": two_wakes_run,
         "backup": backup_run, "backup-ask": backup_ask_run, "requests": requests_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "handover": handover_run,
         "backup-sync": backup_sync_run, "old": old_run, "pieces": pieces_run, "real": real_run}
 

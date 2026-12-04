@@ -256,7 +256,7 @@ def a_device(node, c, where, clock, since):
                         "and the node wakes the device with one packet straight to its wake address, which names the node's "
                         "link address and the message's hash",
             same(answer, [True]) and same(wakes, [[node.hash, transient_id(message), None]])
-            and logs(node, not_given_live(carol, "an LXMF message", carol.address, "a wake goes to its 1 relay(s)"), mark), [answer, wakes])
+            and logs(node, not_given_live(carol, "an LXMF message", carol.address, "a wake is due for its 1 relay(s)"), mark), [answer, wakes])
     told, after = ended(node, carol.alias, transient_id(message), mark), proof_ms(node, carol.alias, transient_id(message), mark)
     c.check("6.3", at + f"the node asked for Reticulum's proof of that packet, and the device's wake address proves all (section "
                         f"6.5): the node's Reticulum took the proof, {after} ms after the packet left as it counts them, and the "
