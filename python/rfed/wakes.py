@@ -4,7 +4,7 @@ A wake is one packet that tells a device holding no link to open one and
 fetch. It carries no content. Every wake packet asks for Reticulum's proof,
 and a wake that is not proved is tried again: three tries at most.
 
-    6.1  when a node wakes a device, and the two wakes a device may have on their way
+    6.1  when a node wakes a device; coalescing, and the two wakes a device may have on their way
     6.2  /notify/register, /notify/unregister: the alias and the relays
     6.3  the wake, straight to the device or through a push bridge; its
          proof, and its three tries
@@ -17,6 +17,8 @@ Every call into RNS here is one its documentation describes, but for the
 three marked UNDOCUMENTED.
 """
 
+import collections
+import contextlib
 import heapq
 import itertools
 import queue
@@ -55,13 +57,16 @@ def path_time():
 
 class Wake:
     """One wake for a device, to each of the device's relays, from when it is due until every relay
-    is done with it (section 6.1). It is in memory only, as its Leavings are."""
+    is done with it (section 6.1). It stands for its own item and for every item for the device that
+    came due before it left. It is in memory only, as its Leavings are."""
 
     def __init__(self, device, wake, message, relays):
         self.device = device            # the Device Address
-        self.wake = wake                # the packed wake
-        self.message = message          # the hash of the item it is for
-        self.relays = relays            # (wake address, alias key, bridge) of each relay the device had when the item arrived
+        self.wake = wake                # the packed wake, which names the first item
+        self.message = message          # the hash of the first item
+        self.relays = relays            # (wake address, alias key, bridge) of each relay the device had when that item arrived
+        self.items = 1                  # how many items it stands for
+        self.sent = False               # whether a packet of it has left
         self.open = 0                   # how many of its relays are not done with it
 
 
@@ -115,9 +120,11 @@ class Wakes:
         # has it. Where the node is a program on a shared instance, its own table keeps the path.
         self.dropped = {}
         self.unfinished = 0                 # how many wakes are on their way, counted by relay
-        # A Device Address -> [the Wake being tried, the Wake that waits behind it or None] (section 6.1).
+        # A Device Address -> [its Wake that left or is about to, the Wake that waits behind it or None] (section 6.1).
         self.devices = {}
+        self.local = threading.local()      # `batch`: the items of a hand-over that is being taken in on this thread
         links.wake = self.wake
+        links.together = self.together
         links.serve("/notify/register", self._register)
         links.serve("/notify/unregister", self._unregister)
         threading.Thread(target=self._run, daemon=True).start()
@@ -146,8 +153,8 @@ class Wakes:
         A wake goes to each of the device's relays. A device with no relay is
         not woken. This is called inside the store's transaction: the wake is
         noted, and is due once the transaction is on disk. Whether it leaves
-        then, waits, or is not sent is decided as it comes due (`_due`).
-        Returns what the log says of it.
+        then, joins a wake that has not left, or waits is decided as it comes
+        due (`_due`). Returns what the log says of it.
         """
         relays = store.relays(device)
         if not relays:
@@ -156,9 +163,34 @@ class Wakes:
             return "no wake, the subscription has no wake flag"
         if kind == SYNC and store.waiting_of_distro(device, hash) < SYNC_WAKE_WAITING and store.waiting_in_all() < SYNC_WAKE_QUEUE:
             return "no wake, Distro Sync is below its bounds"
-        wake = umsgpack.packb([self.node, digest, hash if kind == POST else None])
-        store.after(lambda: self.events.put(("due", device, wake, digest, relays)))
+        due = (device, umsgpack.packb([self.node, digest, hash if kind == POST else None]), digest, relays)
+        store.after(lambda: self._noted(due))
         return f"a wake is due for its {len(relays)} relay(s)"
+
+    def _noted(self, due):
+        """A wake is due, and its item is on disk. This thread is the one that stored the item: inside
+        a hand-over (`together`) the wake goes with the hand-over's others, and otherwise by itself."""
+        batch = getattr(self.local, "batch", None)
+        if batch is not None:
+            batch.append(due)
+        else:
+            self.events.put(("due", [due]))
+
+    @contextlib.contextmanager
+    def together(self):
+        """The items stored on this thread inside this come due together, as one hand-over of a peer
+        does: their wakes reach the wake thread at once, once the last is stored, so that each device
+        gets one wake for all of them (section 6.1)."""
+        if getattr(self.local, "batch", None) is not None:
+            yield                           # inside another: that one hands them on
+            return
+        self.local.batch = []
+        try:
+            yield
+        finally:
+            batch, self.local.batch = self.local.batch, None
+            if batch:
+                self.events.put(("due", batch))
 
     # ---- 6.2 The alias and the relays -------------------------------------------
 
@@ -244,7 +276,13 @@ class Wakes:
         wait. It looks at nothing in between. While no wake is unfinished no
         wait runs and Reticulum calls nothing here: this thread waits for
         the next wake that comes due.
+
+        Wakes that come due are taken together with every other wake that is
+        due by then, so that the items of a burst make one wake for a device
+        (section 6.1). What else was waiting here goes on after them, in the
+        order it came.
         """
+        later = collections.deque()         # what came while wakes that were due were taken together
         while True:
             # A timer whose wake is done with, or has gone on another way, is dropped as it reaches
             # the top. So once no wake is unfinished no timer is left.
@@ -254,11 +292,22 @@ class Wakes:
             if self.timers and self.timers[0][0] <= now:
                 _, number, leaving = heapq.heappop(self.timers)
                 event = ("timer", leaving, number)
+            elif later:
+                event = later.popleft()
             else:
                 try:
                     event = self.events.get(timeout=self.timers[0][0] - now if self.timers else None)
                 except queue.Empty:
                     continue
+            while event[0] == "due":
+                try:
+                    more = self.events.get_nowait()
+                except queue.Empty:
+                    break
+                if more[0] == "due":
+                    event = ("due", event[1] + more[1])
+                else:
+                    later.append(more)
             try:
                 getattr(self, "_" + event[0])(*event[1:])
             except Exception:
@@ -267,26 +316,37 @@ class Wakes:
                     if isinstance(part, Leaving):
                         self._end(part)
 
-    def _due(self, device, wake, message, relays):
-        """A wake for the device is due (section 6.1). With none being tried for the device, it
-        leaves now. With one being tried, it waits behind that one. With one being tried and one
-        waiting, none is sent for this item: the device collects it at its next hello."""
-        places = self.devices.get(device)
-        if places is None:
-            return self._start(Wake(device, wake, message, relays))
-        item, tried = message[:4].hex(), places[0].message[:4].hex()
-        if places[1] is None:
-            places[1] = Wake(device, wake, message, relays)
-            RNS.log(f"A wake for {RNS.prettyhexrep(device)} (item {item}) waits: the wake for item {tried} is being tried",
-                    RNS.LOG_VERBOSE)
-        else:
-            RNS.log(f"No wake for {RNS.prettyhexrep(device)} (item {item}): the wake for item {tried} is being tried and the "
-                    f"one for item {places[1].message[:4].hex()} waits. The device collects the item at its next hello",
-                    RNS.LOG_VERBOSE)
+    def _due(self, due):
+        """Wakes are due, each (device, packed wake, item, relays), in the order their items came due
+        (section 6.1). A device's wake that has not left yet takes the item in: it stands for every
+        item that came due before it left. Once it has left, the next item makes a wake that waits
+        behind it, and every item after that joins the one that waits. The new wakes leave once all
+        of `due` is taken in, so that items that came due together make one wake."""
+        new = []
+        for device, wake, message, relays in due:
+            places = self.devices.get(device)
+            if places is None:
+                self.devices[device] = [Wake(device, wake, message, relays), None]
+                new.append(self.devices[device][0])
+                continue
+            item, first = message[:4].hex(), places[0].message[:4].hex()
+            if not places[0].sent:
+                places[0].items += 1
+                RNS.log(f"Item {item} for {RNS.prettyhexrep(device)} joins the wake for item {first}, which has not left yet",
+                        RNS.LOG_VERBOSE)
+            elif places[1] is None:
+                places[1] = Wake(device, wake, message, relays)
+                RNS.log(f"A wake for {RNS.prettyhexrep(device)} (item {item}) waits: the wake for item {first} has left and "
+                        f"is being tried", RNS.LOG_VERBOSE)
+            else:
+                places[1].items += 1
+                RNS.log(f"Item {item} for {RNS.prettyhexrep(device)} joins the wake for item {places[1].message[:4].hex()}, "
+                        f"which waits", RNS.LOG_VERBOSE)
+        for wake in new:
+            self._start(wake)
 
     def _start(self, wake):
         """The wake leaves, to each of its relays, which it tries for by itself (section 6.3)."""
-        self.devices[wake.device] = [wake, None]
         wake.open = len(wake.relays)        # all of them first: a relay can be done with it before the next is tried
         for address, key, bridge in wake.relays:
             self.unfinished += 1
@@ -311,6 +371,7 @@ class Wakes:
         if places[1] is None:
             del self.devices[wake.device]
         else:
+            self.devices[wake.device] = [places[1], None]
             self._start(places[1])
 
     def _go_on(self, leaving, over=False):
@@ -378,6 +439,7 @@ class Wakes:
             return self._end(leaving)
         leaving.tries += 1
         leaving.receipt = receipt
+        leaving.of.sent = True              # from now on an item that comes due for the device makes the wake that waits
         if leaving.tries == 1:
             # UNDOCUMENTED attribute `PacketReceipt.timeout`: RNS has no getter for the time it gives a receipt.
             leaving.T = receipt.timeout

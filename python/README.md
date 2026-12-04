@@ -68,10 +68,10 @@ With the standard at `a63d7e7` the node took one more, on 2026-11-23:
   and each wake given up is in the node's log with its relay, as a notice
   or a warning. A wake that is not finished is in memory only, and nothing
   else follows from one that is given up: the relay stays, and the item
-  waits for the device. A device has at most two wakes on their way, one
-  being tried and one waiting behind it (6.1). An item that arrives while
-  both places are taken brings no wake, and the device collects it at its
-  next hello. A relay proves by setting its address to prove
+  waits for the device. Wakes for a device are coalesced (6.1): one wake
+  stands for every item that comes due before it leaves. A device has at
+  most two on their way, one that has left and one waiting behind it,
+  which every later item joins. A relay proves by setting its address to prove
   all: a push bridge its `rfed.push` (6.4), a device its own wake address
   (6.5).
 

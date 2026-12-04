@@ -44,9 +44,10 @@ node or more of its own:
                Reticulum instance (tests/shared.py): a wake proved at once,
                a wake whose first proof is lost, and the first wake after the
                node alone is started again
-    two-wakes  section 6.1: at most two wakes on their way to a device, one being
-               tried and one waiting. 30 messages for a device whose wake address
-               proves none, and 30 for one whose wake address proves all
+    two-wakes  section 6.1: coalescing, and at most two wakes on their way to a
+               device. 30 messages one after another and 30 posts a peer hands
+               over at once, each for a device whose wake address proves none,
+               and 30 messages for one whose wake address proves all
     backup     section 7: a home node and a backup node. The silent
                registration in every row of the table of 6.1, the hello that
                makes it active with `since`, the hello that makes it silent
@@ -3276,12 +3277,12 @@ def tries_run(rig, c, cleanup):
     def item(message):
         return transient_id(message)[:4].hex()
     waited_line = node.log_lines(f"A wake for {pretty(gus.address)} (item {item(behind[0])}) waits: the wake for item "
-                                 f"{item(unproved)} is being tried", mark)
-    none_lines = [node.log_lines(f"No wake for {pretty(gus.address)} (item {item(m)}): the wake for item {item(unproved)} is being "
-                                 f"tried and the one for item {item(behind[0])} waits", mark) for m in behind[1:]]
+                                 f"{item(unproved)} has left and is being tried", mark)
+    none_lines = [node.log_lines(f"Item {item(m)} for {pretty(gus.address)} joins the wake for item {item(behind[0])}, which "
+                                 f"waits", mark) for m in behind[1:]]
     c.check("6.1", "section 6.1 for gus itself, which had three more messages while its wake was out unproved. The first brought a "
-                   "wake that waited behind that one, left when that one was proved, as its try 1, and was proved. The other two "
-                   "brought no wake: gus had one wake being tried and one waiting",
+                   "wake that waited behind that one, and the other two joined it: one wake stood for the three. It left when "
+                   "the one before it was proved, as its try 1, and was proved",
             queued == ["try 1", "proved 1"] and len(waited_line) == 1 and all(len(lines) == 1 for lines in none_lines)
             and all(story(node, gus.alias, transient_id(m), mark) == [] for m in behind[1:])
             and in_turn(node, mark, f"{wake_of(gus.alias, transient_id(unproved))} was proved",
@@ -3559,98 +3560,138 @@ def shared_run(rig, c, cleanup):
 # ==============================================================================
 
 def two_wakes_run(rig, c, cleanup):
-    """Section 6.1: a node has at most two wakes on their way to a device, one being tried and one
-    waiting behind it. 30 messages come for a device whose wake address takes every packet and proves
-    none, then 30 for one whose wake address proves every packet. Every time is Reticulum's own, as
-    in `tries`: a wake that is never proved takes about six times the proof time of one hop."""
+    """Section 6.1: a node has at most two wakes on their way to a device, one that has left and one
+    waiting behind it, and a wake stands for every item that came due before it left. 30 messages come
+    for a device whose wake address takes every packet and proves none, one request after another; a
+    peer hands over 30 posts for another such device at once; and 30 messages come for a device whose
+    wake address proves every packet. Every time is Reticulum's own, as in `tries`: a wake that is
+    never proved takes about six times the proof time of one hop."""
     node = Node(rig, "two-wakes", WAKES, outside=True, loglevel=7)      # log level 7: Reticulum says when it takes in a path
     cleanup(node.stop)
     node.start()
     sender = Device("two-wakes sender")
     s, _ = sender.hello(node)
+    Y = channel("two-wakes")
 
-    def person(name):
-        """A device that hosts its wake address, announced, with one relay straight to it."""
+    def person(name, wakes_for=None):
+        """A device that hosts its wake address, announced, with one relay straight to it; with
+        `wakes_for`, subscribed to that channel with the wake flag."""
         device = Device(name)
         hosting(node, device)
         session, _ = device.hello(node)
         relay(session, device.alias)
+        if wakes_for is not None:
+            session.ask("/channel/subscribe", [wakes_for, True])
         session.close()
         return device
-    silent, awake = person("never proves"), person("proves all")
+    silent, together, awake = person("never proves"), person("never proves, posts", Y), person("proves all")
     silent.alias.proves(-1)
+    together.alias.proves(-1)
 
     def item(message):
         return transient_id(message)[:4].hex()
 
     def places(device, mark):
         """The wakes for `device` in the node's lines from `mark` on, in the order the wake thread wrote
-        them: the most being tried at once, the most waiting at once, the items whose wake left (in
-        order), those whose wake waited, those that brought none, and those whose wake was proved."""
+        them: the most that had left and were not done at once, the most waiting at once, the items
+        whose wake left (in order), those whose wake waited, each item that joined a wake as (item, the
+        wake's item, "has not left yet" or "waits"), and the items whose wake was proved."""
         wake_address, address = pretty(device.alias.address), pretty(device.address)
-        tried, waiting, most = set(), set(), [0, 0]
-        left, waited, none, proved = [], [], [], []
+        out, waiting, most = set(), set(), [0, 0]
+        left, waited, joined, proved = [], [], [], []
         with node.wrote:
             lines = node.lines[mark:]
         for line in lines:
-            found = re.search(r"(A wake|No wake) for (<[0-9a-f]+>) \(item ([0-9a-f]{8})\)(.*)", line)
+            join = re.search(r"Item ([0-9a-f]{8}) for (<[0-9a-f]+>) joins the wake for item ([0-9a-f]{8}), which "
+                             r"(has not left yet|waits)", line)
+            if join and join.group(2) == address:
+                joined.append((join.group(1), join.group(3), join.group(4)))
+                continue
+            found = re.search(r"A wake for (<[0-9a-f]+>) \(item ([0-9a-f]{8})\)(.*)", line)
             if not found:
                 continue
-            kind, who, hash, rest = found.groups()
-            if kind == "No wake" and who == address:
-                none.append(hash)
-            elif who == address and rest.startswith(" waits: "):
+            who, hash, rest = found.groups()
+            if who == address and rest.startswith(" waits: "):
                 waiting.add(hash)
                 waited.append(hash)
             elif who == wake_address and re.match(r" left, .*?: try 1\b", rest):
                 waiting.discard(hash)
-                tried.add(hash)
+                out.add(hash)
                 left.append(hash)
             elif who == wake_address and (rest.startswith(" was proved") or rest.startswith(" was not delivered")):
-                tried.discard(hash)
+                out.discard(hash)
                 if rest.startswith(" was proved"):
                     proved.append(hash)
-            most = [max(most[0], len(tried)), max(most[1], len(waiting))]
-        return most, left, waited, none, proved
+            most = [max(most[0], len(out)), max(most[1], len(waiting))]
+        return most, left, waited, joined, proved
 
     def decided(device, mark, count, bound=NETWORK_BOUND):
-        """Wait until the node has decided the wake of each of `count` messages for the device."""
+        """Wait until the node has decided the wake of each of `count` items for the device: it left,
+        waited, or joined a wake."""
         ends = time.time() + bound
         while time.time() < ends:
-            _, left, waited, none, _ = places(device, mark)
-            if len(set(left) | set(waited)) + len(none) >= count:
+            _, left, waited, joined, _ = places(device, mark)
+            if len(set(left) | set(waited)) + len(joined) >= count:
                 return True
             time.sleep(0.1)
         return False
 
-    # ---- 30 messages for a device whose wake address never proves
+    # ---- 30 messages, one request after another, for a device whose wake address never proves
     mark = len(node.lines)
     sent = [hand_up(s, sender.message_to(silent.identity, f"for a device that never proves, {n:02}")) for n in range(30)]
     decided(silent, mark, 30)
-    most, left, waited, none, _ = places(silent, mark)
-    c.check("6.1", "30 messages for a device whose wake address takes every packet and proves none: the first message's wake "
-                   "leaves and is tried, the second's waits behind it, and the other 28 bring no wake. The device has at most two "
-                   "wakes on their way at once",
-            most == [1, 1] and left == [item(sent[0])] and waited == [item(sent[1])] and sorted(none) == sorted(map(item, sent[2:])),
-            [most, left, waited, len(none)])
+    most, left, waited, joined, _ = places(silent, mark)
+    c.check("6.1", "30 messages for a device whose wake address takes every packet and proves none, one request after another: the "
+                   "first message's wake leaves at once, the second's waits behind it, and the other 28 join the one that waits. The "
+                   "device has at most two wakes on their way at once",
+            most == [1, 1] and left == [item(sent[0])] and waited == [item(sent[1])]
+            and sorted(joined) == sorted((item(m), item(sent[1]), "waits") for m in sent[2:]), [most, left, waited, len(joined)])
+
+    # ---- 30 posts a peer hands over at once, for another device whose wake address never proves
+    peer = ScriptedNode(rig, "a peer that hands over 30 posts")
+    peer.announce()
+    node.wait_log(f"Node {pretty(peer.address)} announced itself (version 3): it is a peer now", NETWORK_BOUND, mark)
+    posts = [f"a post handed over with 29 others, {n:02}".encode() for n in range(30)]
+    gave = peer.give(peer.link(node), [(Y, None, post, False) for post in posts])
+    decided(together, mark, 30)
+    most_t, left_t, waited_t, joined_t, _ = places(together, mark)
+    c.check("6.1", "30 posts that a peer hands over at once, for a device that subscribes with the wake flag and whose wake address "
+                   "proves none: they come due together, and one wake stands for all 30. The first post's wake takes in the other 29 "
+                   "before it leaves, and no wake waits behind it",
+            gave[0][0] is True and len(gave[0][1]) == 30 and len(left_t) == 1 and waited_t == [] and len(joined_t) == 29
+            and all(into == left_t[0] and state == "has not left yet" for _, into, state in joined_t),
+            [len(gave[0][1]) if type(gave[0]) is list and len(gave[0]) == 2 else gave[0], left_t, waited_t, len(joined_t)])
+
+    # ---- the first wake of each is given up
     unproved = f"{wake_of(silent.alias, transient_id(sent[0]))} was not proved, "
     node.wait_log(unproved, 30.0 + NETWORK_BOUND, mark)
     T = seconds_in(node.log_lines(unproved, mark)[0], "Reticulum gave")      # the time Reticulum gave try 1 for its proof
     node.wait_log(f"{wake_of(silent.alias, transient_id(sent[0]))} was not delivered", 6 * T + 3 * NETWORK_BOUND, mark)
     node.wait_log(f"{wake_of(silent.alias, transient_id(sent[1]))} left, ", NETWORK_BOUND, mark)
+    node.wait_log(f"A wake for {pretty(together.alias.address)} (item {left_t[0] if left_t else '?'}) was not delivered",
+                  6 * T + 3 * NETWORK_BOUND, mark)
+    time.sleep(QUIET)
     first = story(node, silent.alias, transient_id(sent[0]), mark)
-    most, left, waited, none, _ = places(silent, mark)
-    c.check("6.1", "the first wake goes out three times, none is proved, and it is given up. Then the wake that waited leaves, and "
-                   "no other: the 28 never get one, and at no moment were more than two on their way",
-            first[0] == "try 1" and first[-1] == "not delivered" and first.count("unproved 1") == 1
-            and left == [item(sent[0]), item(sent[1])] and most == [1, 1] and len(none) == 28
+    most, left, waited, joined, _ = places(silent, mark)
+    most_t, left_t, waited_t, joined_t, _ = places(together, mark)
+    c.check("6.1", "the first wake goes out three times, none is proved, and it is given up. Then the wake that waited leaves, and no "
+                   "other: two wakes in all for the 30 messages, and at no moment were more than two on their way",
+            first[0] == "try 1" and first[-1] == "not delivered" and left == [item(sent[0]), item(sent[1])] and most == [1, 1]
             and in_turn(node, mark, f"{wake_of(silent.alias, transient_id(sent[0]))} was not delivered",
                         f"{wake_of(silent.alias, transient_id(sent[1]))} left, "), [first, most, left])
+    c.check("6.1", "and for the 30 posts handed over at once, exactly one wake: given up after its three tries, with nothing behind it",
+            len(left_t) == 1 and waited_t == [] and most_t == [1, 0], [left_t, waited_t, most_t])
     session, answer = silent.hello(node)
     got = fetch(session)
     session.close()
-    c.check("6.1", "the device collects all 30 at its next hello: the answer counts the 30 that LXMF holds for it, and it fetches "
-                   "all 30", answer[5] == 30 and sorted(got) == sorted(sent), [answer[5], len(got)])
+    c.check("6.1", "the device collects all 30 messages at its next hello: the answer counts the 30 that LXMF holds for it, and it "
+                   "fetches all 30", answer[5] == 30 and sorted(got) == sorted(sent), [answer[5], len(got)])
+    session, answer = together.hello(node)
+    pages = session.drain(Y)
+    session.close()
+    c.check("6.1", "and the other collects all 30 posts: the answer counts 30 waiting under the channel, and its pulls hand over all 30",
+            same(answer[4], [[Y, 30]]) and sorted(post for page in pages for post in page[0]) == sorted(posts),
+            [answer[4], sum(len(page[0]) for page in pages)])
 
     # ---- 30 messages for a device whose wake address proves every packet
     mark = len(node.lines)
@@ -3658,14 +3699,14 @@ def two_wakes_run(rig, c, cleanup):
     decided(awake, mark, 30)
     ends = time.time() + NETWORK_BOUND
     while time.time() < ends:
-        most, left, waited, none, proved = places(awake, mark)
+        most, left, waited, joined, proved = places(awake, mark)
         if sorted(proved) == sorted(left) and set(waited) <= set(left):
             break
         time.sleep(0.1)
     c.check("6.1", f"30 messages for a device whose wake address proves every packet: {len(left)} wakes left and each was proved, "
-                   f"{len(none)} messages brought none, and at no moment were more than two on their way",
+                   f"{len(joined)} messages joined a wake, and at no moment were more than two on their way",
             most[0] <= 1 and most[1] <= 1 and left and sorted(proved) == sorted(left) and set(waited) <= set(left)
-            and len(left) + len(none) == 30 and len(set(left)) == len(left), [most, len(left), len(waited), len(none)])
+            and len(left) + len(joined) == 30 and len(set(left)) == len(left), [most, len(left), len(waited), len(joined)])
     session, answer = awake.hello(node)
     got = fetch(session)
     session.close()

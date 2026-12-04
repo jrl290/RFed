@@ -591,16 +591,21 @@ A wake goes to each of the device's relays. A device with no relay is not
 woken. For a device whose registration is silent, nothing is queued or
 sent at all (§7.2).
 
-A node has at most two wakes on their way to a device: one being tried,
-and one waiting behind it. A wake is being tried from when it leaves
-until each of the device's relays is done with it: the wake was proved
-there, its three tries went unproved, or no path to the relay came
-(§6.3). An item that arrives while a wake is being tried brings a wake
-that waits, and leaves when the one being tried is done. An item that
-arrives while one is being tried and one waits brings no wake. It waits
-for the device like any other item, and the device collects it at its
-next hello. So a device whose relays never prove a wake costs the node
-at most two wakes on their way, however much arrives for it.
+Wakes for a device are coalesced: one wake stands for every item that
+comes due for the device before the wake leaves, which is when its first
+packet is sent. Items that come due together, such as the items of one
+hand-over from a peer, make one wake. A node has at most two wakes on
+their way to a device: one that has left, and one waiting behind it. A
+wake that has left is on its way until each of the device's relays is
+done with it: the wake was proved there, its three tries went unproved,
+or no path to the relay came (§6.3). The first item that comes due after
+it left makes the wake that waits, every later item joins that one, and
+the waiting wake leaves when the one before it is done. An item that
+joins a wake brings no wake of its own. It waits for the device like any
+other item, and the device collects it at its next hello. So however
+much arrives for a device, a node has at most two wakes on their way to
+it, and a device whose relays never prove a wake costs the node no more
+than that.
 
 A node that stops sends no wake for a push still unconfirmed at that
 moment, and none at its next start: what was on its way waits, and the
@@ -653,7 +658,8 @@ the subscription (§4.1).
 
 - `node`: the link address of the node that sends the wake. The device
   links to that node to fetch.
-- `message`: the hash of the item the wake is for. For an LXMF message (for
+- `message`: the hash of the item the wake is for, the first of them for a
+  wake that stands for several (§6.1). For an LXMF message (for
   the device or for its Distro) it is LXMF's transient id, the hash of the
   message without its propagation stamp, and without the mark of a Distro
   Sync message (§5.5). For a post it is the hash of `channel (16) | post`.
@@ -2051,25 +2057,32 @@ across two computers, and 19 to 27 after that.
     known. The faults found were fixed rather than looked into further.
     §7.2: a node names only a peer whose last round with it worked. §9.1:
     the node keeps that over a restart.
-27. **At most two wakes on their way to a device.** A node in use, just
-    started again, sent 87 wakes in one minute to three wake addresses
-    whose wakes had failed all along: each item brought a wake of its own,
-    and each wake its three tries. A device that cannot be reached is told
-    nothing more by a hundred wakes than by one, and a device that can be
-    reached collects everything at its next hello. So a node has one wake
-    being tried for a device and at most one waiting behind it, and an item
-    that arrives while both places are taken brings no wake. §6.1.
+27. **One wake for what comes due before it leaves, and at most two on
+    their way.** A node in use, just started again, sent 87 wakes in one
+    minute to three wake addresses whose wakes had failed all along: the
+    backlog it took in brought a wake for each item, and each wake its
+    three tries. A device that cannot be reached is told nothing more by a
+    hundred wakes than by one, and a device that can be reached collects
+    everything at its next hello, so a backlog needs one wake. So wakes are
+    coalesced: a wake stands for every item that comes due for the device
+    before it leaves. Once it has left, the next item makes one wake that
+    waits behind it, every later item joins that one, and no third is
+    made. §6.1.
 
 **How these decisions were read.** Where a decision left something open,
 it was read as follows. Each reading stands until a decision replaces it.
 
-- Item 27 is read per device, across all of its relays: a wake is being
-  tried until each relay is done with it, so a relay that proves late
-  holds up the device's next wake through the others. A wake given up
-  frees its place as a proved one does. A waiting wake is named for the
-  item that brought it, goes to the relays the device had when that item
-  arrived, and leaves when the wake before it is done, also if the device
-  has opened its link since.
+- Item 27 is read per device, across all of its relays: a wake is on its
+  way until each relay is done with it, so a relay that proves late holds
+  up the device's next wake through the others. A wake given up frees its
+  place as a proved one does. A wake that waits for a path to its relay
+  has not left: no packet of it has been sent, and it still takes items
+  in. A wake names the first of its items and goes to the relays the
+  device had when that item arrived. A waiting wake leaves when the wake
+  before it is done, also if the device has opened its link since. Items
+  come due together when they arrive in one hand-over, or before the node
+  has sent the wake of the first; an item that comes due a moment after a
+  wake left makes the waiting wake.
 
 - The phone asking its node for a backup node (item 25) is read for
   every device, the web's too, so that §7.3 has one way: a device asks its

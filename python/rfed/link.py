@@ -26,6 +26,7 @@ Calls into RNS that its documentation does not describe are marked
 UNDOCUMENTED, each with the reason there is no documented way.
 """
 
+import contextlib
 import threading
 import time
 import traceback
@@ -133,6 +134,9 @@ class Links:
         # Section 6.1: whether a device is woken for what `queued` is told of.
         # wakes.py puts its `wake` here. It answers with what the log says.
         self.wake = lambda store, device, kind, hash, digest: "no part of the node wakes"
+        # Section 6.1: what a hand-over of many items is taken in inside, so that their wakes come due
+        # together. wakes.py puts its `together` here.
+        self.together = contextlib.nullcontext
         # Section 9.2: whether a Resource that comes with no request is accepted on a link,
         # and what is done with one that Reticulum has concluded. peers.py puts its own two
         # here. A device sends no such Resource.

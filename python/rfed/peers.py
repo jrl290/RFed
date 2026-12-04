@@ -782,7 +782,8 @@ class Peers:
             return
         try:
             # Documented by RNS's Filetransfer example: `data` of a Resource that has arrived is an open file.
-            self.take_in(held, held.peer, peer, resource.data)
+            with self.links.together():     # section 6.1: the wakes for these items come due together
+                self.take_in(held, held.peer, peer, resource.data)
         except Exception:
             RNS.log(f"The node met an error of its own while it took in what {peer} handed over. What it had not stored of that "
                     f"hand-over by then is not taken, and that peer does not offer it again:\n{traceback.format_exc()}", RNS.LOG_ERROR)

@@ -280,7 +280,8 @@ class OldRound(Round):
         del answer
         items, whole = found
         try:
-            new = self.take(items)
+            with self.peers.links.together():   # section 6.1: the wakes for these items come due together
+                new = self.take(items)
         except Full as full:
             return self.end(False, f"an item was handed over that the node's storage cannot hold: {full}")
         if not whole:
