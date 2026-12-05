@@ -69,8 +69,10 @@ needed no change for it.
 
 The node of sections 2 to 11 of the standard: everything the standard asks
 of a node. It runs as `python -m rfed`, on RNS 1.5.2 and LXMF 1.1.1 as they
-are installed in the workspace `.venv`. It imports both and changes or
-copies nothing of either. Nothing was translated from `RFed-rust/` or from
+are installed in the workspace `.venv`, and on RNS 1.6.2 and LXMF 1.3.2
+(section 16). It imports both and changes or copies nothing of either.
+What a stamp is worth it works out itself, with Python's `hashlib` and
+`hmac` (`rfed/stamps.py`, section 16). Nothing was translated from `RFed-rust/` or from
 the Rust ports. For stage 5 the old node's own sync code was read for how
 today's sync behaves, as the brief allows, and the Python was written from
 that behaviour. For the rebuild of node peer sync LXMF's own peer sync was
@@ -6788,3 +6790,271 @@ remote was added, and nothing was done on the NAS.
      folders and builds of the work on the apps were not touched. Its
      Python node runs from the M5's copy of RFed-python, which this stage
      left as it was.
+
+## 16. Reticulum 1.6.2 and LXMF 1.3.2
+
+Written on 2026-12-05. Reticulum 1.6.2 and LXMF 1.3.2 were published on
+2026-12-02. This section tells what the node needed to run on them, what
+it still takes from either that they do not document, and what the move
+means for the devices, bridges and nodes that stamp nothing. Everything
+ran on the M1, whose Python 3.13 is an x86_64 build run under Rosetta, in
+a venv of its own with `rns==1.6.2` and `lxmf==1.3.2`. The work is on the
+branch `node/rns-1.6.2`; nothing was pushed or deployed.
+
+293. **What Reticulum 1.6 adds: network stamps.** Every announce, path
+     request and link request an instance sends carries proof of work, and
+     an instance drops an announce or a path request with none and refuses
+     a link request with none. The defaults: an announce's stamp is made
+     worth 25 bits, once for each address, and kept in the instance's
+     `storage/stamps`; one worth 23.5 is taken. A path request's is worth
+     15.8. A link request's stamp is its X25519 key, made again until it is
+     worth the link cost the address announces (12.5 unless the address
+     sets one; LXMF sets 3.25 on `lxmf.propagation`). Its config's
+     `[stamps]` section sets the costs, and can switch stamping and
+     checking on but never off. An announce carries its stamp in 18 bytes
+     after its app_data: the byte 0xC1, which msgpack never writes, a byte
+     of flags, 14 bytes of stamp and 2 of link cost, signed with the rest.
+     An instance of 1.6 takes them off before it hands the app_data on; an
+     instance of 1.5 hands them on as part of it.
+294. **What LXMF 1.3 changes.** Its stamper is now Reticulum's
+     (`RNS.Stamps`). A stamp's worth is given in 256ths of a bit. It makes
+     propagation stamps and peering keys in a new form, over the hash with
+     no workblock, and takes the old form too. Its defaults rose:
+     propagation cost 22.5 (was 16), peering cost 23.2 (was 18), the most
+     it pays a peer 31.5 (was 26). The `lxmf.propagation` announce gives
+     the three costs rounded up in element 5 and as given in a new element
+     7, and names the program (0xFE) and its version (0) in element 6.
+295. **What broke in the node.** The first run on the two
+     (`rfed-20261205-141637`) failed 9 checks of 235 and ended in the
+     seventh run.
+     - The node had left LXMF's propagation cost to LXMF where the
+       operator sets none. LXMF 1.3 asks 23 there, so the node took a
+       stamp worth 15 or more (23 less its flexibility of 8), and every
+       upload stamped at 8 by a device of this standard was refused
+       `[false, "stamp_invalid"]`. Three checks of section 8 failed, and
+       one of section 11: the announce of the old address said 23. The node
+       now sets 16 itself where the operator sets none (`LXMF_COST` in
+       `rfed/settings.py`). An operator's `propagation_cost` still decides,
+       and like the flexibility it is a whole number.
+     - LXMF's stamper. The node weighed every stamp with LXMF's
+       `LXStamper` (section 4.2's posts, section 8's uploads, section 9's
+       items). Under LXMF 1.3 `stamp_value` returns fractions: three post
+       stamps LXMF 1.1.1 weighs at 0, 7 and 14 come back as 0.14, 7.14
+       and 14.96. A scripted peer that offered posts with those values was
+       answered `[false, "invalid"]`, since a value on the wire is a whole
+       number (section 9.2). And `validate_pn_stamp` tries the new form
+       first and reports its worth when it passes: two stamps today's
+       devices made, worth 5 and 10, come back as 0.20 and 0.50 when asked
+       at a cost of 0. The node now weighs stamps itself, in
+       `rfed/stamps.py`, with Python's `hashlib` and `hmac`: a post's as
+       before, and a propagation stamp as the more of its two forms. It
+       calls nothing of LXMF's stamper, so no version of LXMF or
+       Reticulum can change what a stamp is worth to it. Two checks of the
+       `pieces` run hold it to fixed stamps: the three posts at 0, 7 and
+       14, and two propagation stamps of the old form at 5 and 10 and one
+       LXMF 1.3.2 made in its own form at 15.
+     - Its speed. A propagation stamp of the old form needs a workblock of
+       1000 rounds, 256,000 bytes. The first version of `stamps.py` made
+       one in 34 ms, and in the `handover` run the node offered 2,401
+       Distro messages did not finish checking them in the 60 s the check
+       waits (four checks failed). It now keeps HMAC's padded key states
+       and copies them for each 32 bytes: 21.0 ms, against 24.9 ms for
+       Reticulum 1.6.2's own and 28.8 ms for LXMF 1.1.1's (the best of
+       three passes over 30 hashes, all on the M1). A Distro message
+       uploaded on the device's link is weighed once: its worth goes with
+       it through LXMF's router to the Distro's catch.
+     - In the checks: `Transport.PATHFINDER_E` is gone (the path's
+       lifetime, point 301); Reticulum writes what an announce's stamp is
+       worth into its path line ("Destination <…> (v:25) is now 1 hops
+       away"), and the checks' waits for that line looked for it without;
+       a Distro's announce, made by the device's Reticulum, is 18 bytes
+       longer when that Reticulum stamps; and the checks' own stamps were
+       made with LXMF's stamper. `tests/device.py` makes and weighs them
+       now.
+296. **What the node still takes from either that they do not document.**
+     The code marks each place UNDOCUMENTED, with the reason: 17 for
+     Reticulum and 4 for LXMF. Each name is still there in 1.6.2 and
+     1.3.2, and the suite passes. From Reticulum: `Transport.interfaces`;
+     an interface's `OUT`, `online` and `mode`, and the TCP interfaces'
+     `name`, `target_ip`, `target_port`, `bind_ip` and `bind_port`; the
+     arguments `packet_type`, `context_flag` and `attached_interface` of
+     `RNS.Packet`; `RNS.logfile` with `logdest`; `Link.link_id`,
+     `Link.rtt` and `Link.teardown_reason`; `RequestReceipt.packet_receipt`
+     and `.resource`; `Resource.progress_callback` and `Resource.REJECTED`;
+     the arguments `request_id` and `is_response`;
+     `Transport.PATH_REQUEST_TIMEOUT`, `PacketReceipt.timeout` and
+     `Reticulum.drop_path`. From LXMF: the router's `lxmf_propagation`,
+     extended, `message_get_request`, `get_propagation_node_app_data` and
+     `client_propagation_messages_received`. The three stamper calls are
+     gone. One of them means less now: Reticulum 1.6 reports a request
+     that left in one packet and was not answered through
+     `failed_callback` itself, from the packet receipt's timeout callback,
+     which the node sets for the same purpose since Reticulum 1.5 never
+     reported it (`rfed/link.py`, `rfed/peers.py`). The node's callback
+     takes the place of Reticulum's, and the push or round is settled once
+     either way. With 1.6 as the least version that branch can go.
+     `tests/stock.py`, the checks of stock Reticulum behaviour the node
+     relies on, passed 43 of 43 on 1.6.2 (`stock-20261205-141135`).
+297. **The node's own stamps.** The node on 1.6.2 at Reticulum's default
+     costs was started twice on one folder, with a stock 1.6.2 instance at
+     its defaults (destination cost 23.5, path request 15.8, link 12.5)
+     joined to it over TCP. The scripts are kept with the notes of this
+     work. On the first start:
+
+     | address            | stamp worth | made in       | taken in by the other instance |
+     |--------------------|-------------|---------------|--------------------------------|
+     | `rfed.link`        | 25.82       | 5.83 s        | 6.3 s after the node started   |
+     | `rfed.node`        | 27.46       | 19.76 s       | 25.9 s                         |
+     | `lxmf.propagation` | 25.33       | 1 min 58.02 s | 144.0 s                        |
+
+     Reticulum made the three one after another on one core ("Multi-core
+     stamp generation on this platform is not supported, work limited to
+     single CPU core."), at 325,930 to 329,290 tries a second. A stamp
+     worth 25 takes 2^25 tries on average, about 100 s at that rate. The
+     same stamper run natively (arm64, Python 3.12) made four stamps worth
+     25 in 56.0, 26.1, 98.3 and 38.8 s; its hashing alone does 671,525
+     tries a second on one core there. On Linux Reticulum uses up to all
+     the cores; the NAS was not measured. On the second start Reticulum
+     loaded the three stamps it had kept ("Loaded stamp with value 25.824
+     for <rfed.link…>") and announced at once; the other instance, which
+     joined after those announces, had all three paths within about a
+     second of asking. The suite, at costs of 8, shows the same keeping
+     and loading, and the node's own link requests stamped ("Generating
+     stamped key with cost 8.0").
+     - The node writes "Announced <…>" when it calls `announce()`. Under
+       1.6 that only queues the announce until its stamp is made: on the
+       first start the line for the old address was written 25 seconds
+       before its announce left.
+     - Path requests wait behind a destination stamp that is being made
+       (Reticulum's stamper is one thread with a queue for each, 32
+       entries, path requests first).
+298. **Devices, bridges and nodes that stamp nothing.** A run outside the
+     suite, whose scripts are kept with the notes of this work and not in
+     the repository. The node on 1.6.2 joined a stock Reticulum 1.5.2 with
+     transport on, in the gateway's place: like the Rust gateway it stamps
+     and checks nothing. A device on stock Reticulum 1.5.2 joined the same
+     transport node. It asked for the paths to `rfed.link` and
+     `lxmf.propagation`, read the two announces, opened three links to
+     `rfed.link` and five to `lxmf.propagation`, and announced an address
+     of its own, as an app announces its wake address. A second 1.5.2
+     instance joined the node directly and asked it for the path to
+     `rfed.link`. The node was started four ways, with costs of 8 for its
+     own stamps:
+     - as it is: Reticulum 1.6.2 stamps what the node sends and checks what
+       arrives;
+     - checks off: `Transport.STAMPS_ENFORCED` and
+       `Transport.LR_STAMPS_ENFORCED` set false before Reticulum starts,
+       two class attributes Reticulum does not document. It still stamps;
+     - link cost 0: `rfed.link` asks a link cost of 0, with Reticulum's
+       documented `Destination.set_link_cost`;
+     - `lr_cost = 0` in the `[stamps]` section of the node's Reticulum
+       config.
+
+     |                                          | as it is  | checks off         | link cost 0 | `lr_cost = 0` |
+     |------------------------------------------|-----------|--------------------|-------------|---------------|
+     | the two paths, from the transport node   | yes       | yes                | yes         | yes           |
+     | links to `rfed.link`                     | 0 of 3    | 3 of 3             | 3 of 3      | 3 of 3        |
+     | links to `lxmf.propagation`              | 0 of 5    | 5 of 5             | 0 of 5      | 0 of 5        |
+     | the device's own announce taken in       | no        | yes                | no          | no            |
+     | a path request straight to the node      | no answer | answered in 0.06 s | no answer   | no answer     |
+
+     With checks on, the node logged a refusal for each link request that
+     reached it ("Validating incoming link request failed: Insufficient
+     link request stamp value 0.33203125"), and dropped the announce and
+     the path request without a line. A link request to `lxmf.propagation`
+     passes there by chance about one time in ten (a key worth 3.25,
+     LXMF's link cost for it), and none did. In each of those runs one of
+     the five never reached the node: after a link that never comes up,
+     the device's Reticulum drops the path and asks for it again at most
+     every 20 seconds, and that request went out while it had none.
+     `lr_cost = 0` did what link cost 0 did. Reticulum takes the config's
+     cost for each of the node's addresses that sets none of its own
+     (`Destination.get_link_cost`), so it covers `rfed.node` as well, and
+     LXMF sets 3.25 on `lxmf.propagation` itself.
+
+     What that means for each thing of ours that stamps nothing:
+     - the apps (Reticulum-rust through app-links): their links to the node
+       pass only with checks off or a link cost of 0, and the node takes in
+       the announce of a device's wake address only with checks off. Either
+       way they cannot read the node's announces (point 299);
+     - the push bridges announce `rfed.push` with no stamp, as the device
+       announced its address here: only with checks off does the node take
+       it in, and so learn the bridge's key and send it wakes. The bridges
+       were not run: those built on the M1 predate the form of section 6.4;
+     - RFed-rust's nodes (point 302): node peer sync works with checks off,
+       and not otherwise;
+     - the gateway relays path requests as it gets them, with no stamp: a
+       request that reaches the node through it is answered only with
+       checks off.
+
+     Stock Reticulum 1.5.2 and LXMF 1.1.1 read both stamped announces: their
+     `umsgpack` stops after the first value, and LXMF 1.1.1 takes the node's
+     `lxmf.propagation` announce for a propagation node's.
+299. **The stamp at the end of an announce, read by our own code.** The
+     standard says every payload is one msgpack value, and two of the
+     clients that read a node's announces hold them to it:
+     - app-links, which both apps use (`rfed.rs`, `unpack`: "One msgpack
+       value that takes all of `bytes`"), for `rfed.link`
+       (`NodeAnnounce::read`) and `lxmf.propagation`
+       (`PropagationTerms::read`);
+     - the web client (`lib/rfed.js`, `decode`: "Exactly one msgpack value
+       from `bytes`"), for the same two.
+
+     Their Reticulum stacks do not take the 18 bytes off, so neither
+     announce of a node on 1.6 is read: app-links reports the node "not
+     heard", with no name, post cost or version, and no LXMF terms. Both
+     apps then leave LXMF's propagation off the node's link and cannot
+     make a Distro Sync message ("LXMF's terms at the RFed node are not
+     heard yet", in each app's Distro outbox). Stock Reticulum 1.5.2
+     (`umsgpack`), LXMF 1.1.1, RFed-rust and LXMF-rust read the first
+     value and leave the rest, and so does the node.
+300. **LXMF's own peering across the versions.** LXMF 1.3.2 makes a
+     peering key in its new form; LXMF 1.1.1 checks one in the old form
+     only, with a workblock of 25 rounds (`LXStamper.validate_peering_key`
+     in each; LXMF 1.1.1 answers an offer with a key that does not pass
+     with its error for an invalid key). So LXMF's own sync runs from
+     older nodes to a node on LXMF 1.3, and not back. LXMF-rust, which
+     today's node runs, checks the old form only too. Node peer sync
+     (section 9) is the node's own and is not touched.
+301. **The path's lifetime.** Reticulum 1.6 keeps a path that is used for
+     about a week, but drops one that has never been used after 12
+     minutes at an instance with no transport and after 1¾ hours at a
+     transport node, ten times that on an interface slower than 25,000
+     bits a second; a path is used when a packet is sent or passed on
+     along it. A Distro's address is announced by its node every 6 hours,
+     and the node answers no path request for it. So a Distro that
+     nobody sends to for 1¾ hours can be unknown to the transport nodes
+     between it and a sender until its next announce, and a sender that
+     asks for a path then gets none. Read from the code; not run.
+302. **The whole suite on both pairs.** On 1.6.2 and 1.3.2, run
+     `rfed-20261205-143015`, before the faster `stamps.py`: 901 of 907 in
+     33 minutes. The six failures:
+     - four in `handover`, the slow stamp check of point 295. With the
+       faster one the run passed 28 of 28 (`rfed-20261205-150620`, with
+       `pieces`); the node offered checked the 2,401 stamps in 54.7 s, which
+       is close to the check's 60 s wait on the M1. The two checks the
+       `pieces` run has for `stamps.py` passed there;
+     - one in `shared`: the node exited with code 255 at its first stop,
+       after "RFed node stopped". It is the intermittent failure point 256
+       tells of, which main has as well; the run alone then passed 8 of 8,
+       twice (`rfed-20261205-151503`, `rfed-20261205-151534`);
+     - one in `real`: no old-version node is built beside this worktree.
+       Given RFed-rust's build of 10-18 (`RFED_OLD_NODE`), the run stops at
+       its first wait (`rfed-20261205-151606`): the rig's Reticulum takes in
+       no announce of the real node, which stamps nothing. With stamp checks
+       off in every Python program of the rig (a `sitecustomize.py` outside
+       the repository setting the two attributes of point 298), it passed
+       25 of 25 (`rfed-20261205-151639`): the node and the real node took
+       each other for peers, and items went both ways, as on 1.5.2. The
+       real node read the node's stamped `rfed.node` announce.
+     The branch on Reticulum 1.5.2 and LXMF 1.1.1, the workspace `.venv`,
+     with RFed-rust's build of 10-18 as the real node: 931 of 932 in 34.5
+     minutes (`rfed-20261205-153349`). The one failure is in `shared`, as
+     on 1.6.2: the node exited with code 255 (point 256), and the run
+     alone then passed 8 of 8, twice (`rfed-20261205-160835`,
+     `rfed-20261205-160906`). The `real` run, where neither side stamps,
+     passed whole, and so did the two checks of `stamps.py`. The node's
+     changes run on both pairs.
+303. **What touched, or could have touched, production:** nothing. Every
+     program ran on the M1, on 127.0.0.1, with folders of its own;
+     nothing used AutoInterface; the main RFed checkout was not touched.
