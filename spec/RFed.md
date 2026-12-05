@@ -63,6 +63,13 @@ Outside this standard:
   hex text and never a packed value inside a `bin`: the other end would
   read such a value as bytes, not as the array or number packed in it.
   `bin(16)` is a `bin` of 16 bytes.
+- The app_data of an announce is one msgpack value as well, but
+  Reticulum 1.6 adds the announce's stamp after it: 18 bytes, the first of
+  them 0xC1, which msgpack never writes. Reticulum 1.6 takes them off when
+  the stamp is worth the cost it asks, and otherwise hands them on with
+  the app_data, as Reticulum 1.5 always does. So a reader takes the one
+  msgpack value at the start of an announce's app_data and leaves whatever
+  follows it.
 - An address is a 16-byte Reticulum destination hash. A public key is the
   64-byte Reticulum public key. "Hash" with no other word is SHA-256, 32
   bytes.
@@ -333,13 +340,20 @@ days after the device's last hello at the node (§10).
 ### 4.2 Posting
 
 `/channel/publish` `[channel, post, stamp]`. The caller need not be
-subscribed. `stamp` is an LXMF stamp for the post, made and checked with
-LXMF's own stamper:
+subscribed. `stamp` is a stamp of 32 bytes for the post, made as LXMF 1.1
+makes a stamp, with a workblock of 16 blocks:
 
-    material  = channel (16 bytes) followed by post
-    workblock = LXStamper.stamp_workblock(SHA-256(material), expand_rounds = 16)
-    value     = LXStamper.stamp_value(workblock, stamp); 0 when stamp is nil
+    hash      = SHA-256(channel (16 bytes) | post)
+    block n   = 256 bytes of HKDF-SHA256 (RFC 5869) of hash, with the salt
+                SHA-256(hash | n), n written as a msgpack unsigned int,
+                and no info
+    workblock = block 0 | block 1 | ... | block 15
+    value     = the number of leading zero bits of
+                SHA-256(workblock | stamp); 0 when stamp is nil
     valid when  value >= cost - flexibility
+
+LXMF 1.3 gives a stamp's worth in fractions of a bit. Its whole part is
+`value`.
 
 `cost` and `flexibility` are those of the caller's tier (§10). The device
 takes `cost` from the newest announce of the node it has heard (§2), or,
@@ -354,11 +368,12 @@ asks the network for the node's announce before it stamps another post:
 the cost may have changed.
 
 The node stores an accepted post with its stamp, answers `[true]`, and
-fans it out. The post's id is the first 16 bytes of SHA-256(material), so
-it is the same at every node. A post whose id the node remembers (§10) is
-answered `[true]` and is not stored or fanned out again. The node looks
-for the id last: a post it would refuse is refused, remembered or not. Of
-a post it still holds, the node keeps the stamp it stored first.
+fans it out. The post's id is the first 16 bytes of
+SHA-256(channel | post), so it is the same at every node. A post whose id
+the node remembers (§10) is answered `[true]` and is not stored or fanned
+out again. The node looks for the id last: a post it would refuse is
+refused, remembered or not. Of a post it still holds, the node keeps the
+stamp it stored first.
 
 The stamp stays with the post because every node the post reaches checks
 it again, at the cost that node announces (§9.3). A post stamped for less
@@ -446,23 +461,33 @@ answers no path request for a Distro Address. A transport node that has
 heard the announce does, as for any address.
 
 Reticulum takes in an announce it has heard before only where it no longer
-holds a path to the address, and it holds a path for about a week. So the
-node's repeats bring a Distro back where it has been forgotten, and change
-nothing where it is still known. Only a new announce is taken in
-everywhere, and only a device can make one. Reticulum counts an announce
-as new only when the time inside it, in whole seconds, is later than that
-of the last one it took in: of two that a device makes within one second,
-the network keeps the first.
+holds a path to the address. It holds a path for about a week after it
+last heard from the address. Reticulum 1.6 drops one that was never used
+sooner: after 12 minutes at an instance that runs no transport and after
+1 3/4 hours at a transport node, ten times that on an interface slower
+than 25,000 bits a second. A path is used when a packet is sent or passed
+on along it. So the node's repeats bring a Distro back where it has been
+forgotten, and change nothing where it is still known. Only a new announce
+is taken in everywhere, and only a device can make one. Reticulum counts
+an announce as new only when the time inside it, in whole seconds, is
+later than that of the last one it took in: of two that a device makes
+within one second, the network keeps the first.
 
 A node's repeats leave one after the other. Reticulum holds back announces
 that arrive that fast when they are of addresses it does not know, and
-takes them in later (Reticulum 1.5.2: after a quarter of a minute or more,
-one every 5 seconds, holding at most 256 for an interface). So a forgotten
+takes them in later (Reticulum 1.6.2: after a quarter of a minute or more,
+one every 5 seconds, holding at most 64 for an interface). So a forgotten
 Distro comes back a little after the repeat, and where a neighbour has
-forgotten more than 256 at once, the rest come back with later repeats.
+forgotten more than 64 at once, the rest come back with later repeats.
 Reticulum does not slow a node's own announces on their way out: a node
 sends every announce it keeps on each of those interfaces, a slow one
 included.
+
+Since Reticulum 1.6.2, an instance takes in no announce without a stamp
+worth its destination cost (23.5 by default). The stamp is part of the
+app_data the announce signs, so a node cannot add one to a Distro's
+announce: the device that makes the announce stamps it, or those
+instances never take it in.
 
 A device makes a new announce and hands it in:
 
@@ -522,10 +547,8 @@ that says: do not wake for this.
 
 `mark` is the 16 ASCII bytes `rfed.distro.sync`. After it comes one LXMF
 message addressed and encrypted to the Distro, as LXMF would upload it.
-`stamp` is LXMF's propagation stamp, made and checked with LXMF's own
-stamper over the mark and the message together:
-
-    LXStamper.validate_pn_stamp(mark | message | stamp, cost)
+`stamp` is a propagation stamp (§8) over the mark and the message
+together, valid at `cost`.
 
 `cost` is what the node's `lxmf.propagation` announce asks, less LXMF's
 flexibility, as for a message a device uploads (§8). The node refuses a
@@ -1081,16 +1104,32 @@ address, its peers, its store, its stamps, limits and expiry are LXMF's,
 and serve any LXMF client. RFed adds no element to LXMF's upload and
 changes no LXMF message.
 
-The node leaves LXMF's cost as it comes, 16, which any LXMF client stamps
-for, and sets LXMF's flexibility to 8 where its operator sets none
-(§10). LXMF then takes a propagation stamp worth 8 or more: from a device
-on the link, from any LXMF client, and from another node in LXMF's own
-sync. A device of this standard stamps at 8, the cost the announce asks
-less its flexibility, as today's apps stamp for today's node; a stamp of
-16 is 256 times that work. The 8 is LXMF's own setting, and not a rule of
-RFed's, because LXMF carries a chat from one node to the next and hands a
-peer only a message whose stamp is worth what that peer takes. Were RFed
-to take a stamp of 8 on the link while LXMF asked 13, 16 less LXMF's own
+A propagation stamp is the last 32 bytes of what is uploaded. For the data
+in front of it (an LXMF message, or for Distro Sync the mark and the
+message together):
+
+    hash  = SHA-256(data)
+    value = the larger of
+              the leading zero bits of SHA-256(workblock | stamp), with
+                the workblock made from hash as in §4.2 but of 1000
+                blocks: the form devices of this standard make, and the
+                only one LXMF 1.1 takes;
+              the leading zero bits of SHA-256(hash | stamp): the form
+                LXMF 1.3 makes. LXMF 1.3 takes both.
+    valid when value >= cost, and the data is longer than 112 bytes
+
+The node asks a propagation stamp cost of 16 where its operator sets none:
+LXMF 1.1's own, which any LXMF client stamps for. LXMF 1.3 asks 22.5 by
+default, and at that cost the stamps today's apps make would not pass. The
+node sets LXMF's flexibility to 8 where its operator sets none (§10). LXMF
+then takes a propagation stamp worth 8 or more: from a device on the link,
+from any LXMF client, and from another node in LXMF's own sync. A device
+of this standard stamps at 8, the cost the announce asks less its
+flexibility, as today's apps stamp for today's node; a stamp of 16 is 256
+times that work. The 8 is LXMF's own setting, and not a rule of RFed's,
+because LXMF carries a chat from one node to the next and hands a peer
+only a message whose stamp is worth what that peer takes. Were RFed to
+take a stamp of 8 on the link while LXMF asked 13, 16 less LXMF's own
 flexibility of 3, LXMF would hand that message to no peer asking 13, and
 the chat would stay at the node it was handed to (Appendix B, item 24).
 
@@ -1105,6 +1144,11 @@ On the link a device has the same two operations without a second link:
   than the limit for one message that the node's `lxmf.propagation` announce
   gives. (At `lxmf.propagation` itself LXMF leaves that limit to the sender,
   and refuses only an upload larger than its limit for a whole sync.)
+
+  A cost or a flexibility in that announce may be a fraction. A device
+  rounds a fractional cost up and a fractional flexibility down, so that a
+  stamp worth the cost less the flexibility always meets the node's own
+  cost less its flexibility.
 - `/propagation/get` is LXMF's `/get`: the same data and the same answers,
   LXMF's error numbers included. LXMF's answer is handed on as it is: a
   list of message ids, a list of messages, or a number. It is the one
@@ -1268,10 +1312,10 @@ between the two, in either direction, begins then.
 
 where `hash` is the channel hash or Distro Address, `id` is the id of a
 post (§4.2) or of a Distro message (§5.3, §5.5), and `value` is what the
-item's stamp is worth: a post's as §4.2 works it out, a Distro message's
-as LXMF works out the worth of a propagation stamp, and 0 for an item
-with no stamp. `distro` is true for a Distro message, a Distro Sync
-message among them, and false for a post.
+item's stamp is worth, a whole number: a post's as §4.2 works it out, a
+Distro message's as §8 does, and 0 for an item with no stamp. `distro` is
+true for a Distro message, a Distro Sync message among them, and false for
+a post.
 The entries are in the order the items arrived at the offering node, the
 oldest first.
 
@@ -1362,9 +1406,8 @@ entry it asked for the item by says what the item is:
         id = first 16 bytes of SHA-256(item)
         the item must begin with hash, or with the mark and then hash
             (a Distro Sync message, §5.5)
-        a stamp of 32 bytes: LXMF's own check,
-            LXStamper.validate_pn_stamp(item | stamp, cost), where cost is
-            what LXMF asks at this node, less LXMF's flexibility
+        a stamp of 32 bytes: a propagation stamp (§8) over the item, valid
+            at the cost LXMF asks at this node, less LXMF's flexibility
         no stamp: passes only where that cost is 0
 
     in both cases the node must have asked for the item on this link:
@@ -1498,8 +1541,9 @@ is always allowed.
 LXMF's own settings stay LXMF's, and no tier touches them. A node reads
 them from a section `[propagation]`, each under the name LXMF's own daemon
 reads it by, and hands them to LXMF unchanged. One that is left out is
-left to LXMF, but for two: the size of LXMF's store, where the node takes
-the daemon's 500 MB, and LXMF's flexibility, where it takes 8 (§8).
+left to LXMF, but for three: the size of LXMF's store, where the node
+takes the daemon's 500 MB, LXMF's propagation stamp cost, where it takes
+16, and LXMF's flexibility, where it takes 8 (§8).
 
 ### Privacy
 
