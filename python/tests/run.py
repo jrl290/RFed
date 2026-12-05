@@ -133,8 +133,8 @@ import RNS
 import harness
 from device import (HAND_OVER, LOST, MARK, QUIET, Alias, Bridge, Device, Distro, Node, OldDevice, Outsider, Peer, RealOldNode, Rig,
                     ScriptedNode, Session, Tap, announces_in, asked_in, channel, is_integers, lxmf_app_data, message_id, old_record,
-                    old_records, post_hash, post_id, pn_stamp, pn_stamp_value, proof_time, proofs_in, record, records, sent_to,
-                    stamp, stamp_value, synced, transient_id, unpack, upload, upload_at_lxmf, wake_id)
+                    old_records, post_hash, post_id, pn_stamp, pn_stamp_value, proof_time, proofs_in, record, records, said, sent_to,
+                    stamp, stamp_value, synced, took_path, transient_id, unpack, upload, upload_at_lxmf, wake_id)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
 
 HOUR = 3600
@@ -287,7 +287,7 @@ def in_turn(node, mark, *texts):
     in the order given."""
     with node.wrote:
         lines = node.lines[mark:]
-    places = [next((at for at, line in enumerate(lines) if text in line), None) for text in texts]
+    places = [next((at for at, line in enumerate(lines) if said(text)(line)), None) for text in texts]
     return None not in places and places == sorted(places)
 
 
@@ -1491,10 +1491,14 @@ def the_distro_announce(node, c, outsider):
     said, plain_said = lxmf_app_data("The club"), lxmf_app_data("A Distro whose announce holds no ratchet")
     announce, ratchet = club.announce(said)
     plain_announce, plain_ratchet = plain.announce(plain_said)
+    # Reticulum 1.6 adds the address's stamp to the end of the app_data it signs: 18 bytes. Reticulum 1.5 adds nothing.
+    stamped = len(announce) - (64 + 10 + 10 + 32 + 64 + len(said))
     c.check("5.2", "(the announces are made and signed by stock RNS with the Distro's identity: public key, name hash, random hash, "
-                   "a ratchet where the address has ratchets as an LXMF address does, signature, app_data)",
-            ratchet is True and announce[:64] == club.key and len(announce) == 64 + 10 + 10 + 32 + 64 + len(said)
-            and plain_ratchet is False and len(plain_announce) == 64 + 10 + 10 + 64 + len(plain_said), [ratchet, len(announce), len(plain_announce)])
+                   "a ratchet where the address has ratchets as an LXMF address does, signature, app_data, which ends with the "
+                   "address's stamp where the device's Reticulum stamps its announces)",
+            ratchet is True and announce[:64] == club.key and stamped in (0, 18)
+            and plain_ratchet is False and len(plain_announce) == 64 + 10 + 10 + 64 + len(plain_said) + stamped,
+            [ratchet, len(announce), len(plain_announce)])
 
     # ---- its form
     forms = [None, announce, [announce], [announce, 1], [announce, None], [announce.hex(), True], [announce, True, None],
@@ -1547,7 +1551,6 @@ def the_distro_announce(node, c, outsider):
     repeats = len(node.log_lines(sent_line, mark))
     c.check("5.2", "the node sends the announce again each time it announces itself (every 3 seconds here), and an instance that holds "
                    "a path to the address takes in none of the repeats", untouched and repeats >= 2, f"{repeats} repeats in 7 s")
-    c.equal("5.2", "(Reticulum holds a path for a week)", RNS.Transport.PATHFINDER_E, 7 * DAY)
     renamed = lxmf_app_data("The club, renamed")
     c.equal("5.2", "a new announce, made by a device, is accepted in place of the one before",
             session.ask("/distro/announce", club.announce(renamed)), [True])
@@ -2804,7 +2807,7 @@ def no_path(node, c, cleanup, late=None):
                    "have delivered a packet sent without a path (tests/stock.py)",
             told == ["asked", "try 1", "proved 1"]
             and in_turn(node, mark, "waits for a path to the wake address: the network was asked",
-                        f"Destination {pretty(nat.alias.address)} is now", f"{wake_of(nat.alias, transient_id(first))} left, "), told)
+                        took_path(nat.alias.address), f"{wake_of(nat.alias, transient_id(first))} left, "), told)
     c.check("6.3", "that packet is the wake's try 1: one packet arrives, it names the message, and Reticulum at the node has its proof",
             same(wakes, [[node.hash, transient_id(first), None]]) and nat.alias.quiet(1), wakes)
     second = message_for(nat, "the next one finds the path")
@@ -2839,7 +2842,7 @@ def no_path(node, c, cleanup, late=None):
                    f"the key together, and then the wake's first packet goes through the bridge and is proved",
             told == ["asked", "try 1", "proved 1"]
             and in_turn(node, mark, f"waits for a path to the bridge {pretty(late.address)} and for its key: the network was asked",
-                        f"Destination {pretty(late.address)} is now", f"{wake_of(lea.alias, transient_id(first))} left, ")
+                        took_path(late.address), f"{wake_of(lea.alias, transient_id(first))} left, ")
             and same(lea.alias.open(push), [node.hash, transient_id(first), None]), told)
     second = message_for(lea, "the next one goes at once")
     told = ended(node, lea.alias, transient_id(second), mark)
@@ -2968,7 +2971,7 @@ def relay_lifetimes(rig, node, c):
                    "device's wake address is announced in answer, and then the wake's first packet goes and is proved: one packet",
             told == ["asked", "try 1", "proved 1"]
             and in_turn(node, mark, "waits for a path to the wake address: the network was asked",
-                        f"Destination {pretty(ren.alias.address)} is now", f"{wake_of(ren.alias, transient_id(after))} left, ")
+                        took_path(ren.alias.address), f"{wake_of(ren.alias, transient_id(after))} left, ")
             and same(wakes[1], [node.hash, transient_id(after), None]) and ren.alias.quiet(2), [told, wakes])
     session, answer = kim.hello(node)
     c.equal("10", "after those 365 days less an hour, a device's hello finds its channel subscription ended (30 days) and its relay kept",
@@ -3426,7 +3429,7 @@ def tries_run(rig, c, cleanup):
                    "when the answer is in and not before, and it is proved. One packet arrived",
             told == ["asked", "try 1", "proved 1"]
             and in_turn(node, mark, f"{wake_of(ada.alias, transient_id(m5a))} waits for a path to the wake address: the network was asked",
-                        f"Destination {pretty(ada.alias.address)} is now", f"{wake_of(ada.alias, transient_id(m5a))} left, ")
+                        took_path(ada.alias.address), f"{wake_of(ada.alias, transient_id(m5a))} left, ")
             and same(wakes[1], [node.hash, transient_id(m5a), None]) and ada.alias.quiet(2), told)
 
     # ---- 8, further: the node that started again sends none of what it had not finished
@@ -5548,7 +5551,7 @@ def forms_run(rig, c, cleanup):
     answering = ScriptedNode(rig, "a node heard only in answer to a path request")
     mark = len(node.lines)
     answering.announce(path_response=True)
-    arrived = logs(node, f"Destination {pretty(answering.address)} is now", mark)
+    arrived = logs(node, took_path(answering.address), mark)
     answer = answering.link(node).ask("/node/offer", [])
     unknown = not node.log_lines(f"Node {pretty(answering.address)} announced itself", mark)
     c.check("9.1", "an announce that answers a path request makes no new peer, as LXMF has it for the peers it finds by itself. A "
@@ -6725,7 +6728,6 @@ def handover_run(rig, c, cleanup):
     it is then all still to offer when the giver starts, and goes in one hand-over.
     """
     sys.path.insert(0, harness.REPO)
-    from LXMF import LXStamper
     from rfed import store as stores
     from rfed.settings import Settings
     M, P, E = channel("handover/m"), channel("handover/p"), channel("handover/e")
@@ -6851,13 +6853,8 @@ def handover_run(rig, c, cleanup):
     def message_for(distro, text):
         """A message for the Distro with a propagation stamp worth 3 or more, as `stock_up` takes it."""
         message = writer.message_to(distro.identity, text)
-        digest = RNS.Identity.full_hash(message)
-        workblock = LXStamper.stamp_workblock(digest, expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
-        its_stamp, worth = None, 0
-        while worth < 3:
-            its_stamp = os.urandom(32)
-            worth = LXStamper.stamp_value(workblock, its_stamp)
-        return stores.MESSAGE, distro.address, message, its_stamp, worth, digest
+        its_stamp = pn_stamp(message, at_least=3)
+        return stores.MESSAGE, distro.address, message, its_stamp, pn_stamp_value(message, its_stamp), RNS.Identity.full_hash(message)
 
     at_rest((giver, taker), 1.0)
     giver.stop()
@@ -7167,7 +7164,7 @@ def old_run(rig, c, cleanup):
             is_old and worked(first) == [0, 0, 0, 0] and same(asked[2], []) and asked[3] is None, [is_old, tails([first]), asked[1:]])
     mark = len(node.lines)
     stray.announce(version=2)
-    took_in = logs(node, f"Destination {pretty(stray.address)} is now", mark)
+    took_in = logs(node, took_path(stray.address), mark)
     c.check("11", "an old-version node that announces itself and is not listed is left alone: the node's Reticulum takes its "
                   "announce in, and the node opens no link to it and asks it nothing",
             took_in and stray.quiet(0, 2.0) and not stray.links, [took_in, len(stray.links)])
@@ -7176,7 +7173,7 @@ def old_run(rig, c, cleanup):
     hosted.set_link_established_callback(linked.append)
     mark = len(node.lines)
     rig.announce(hosted)
-    known = logs(node, f"Destination {pretty(misplaced)} is now", mark)
+    known = logs(node, took_path(misplaced), mark)
 
     # ---- three peers of this standard, each known to the node before it stores anything: a peer
     # is offered what the node stores from then on (section 9.1), and its devices are here for it
@@ -7470,15 +7467,42 @@ def after_a_round_old(node, peer):
 # ==============================================================================
 
 def pieces_run(rig, c, cleanup):
-    """Parts of the node's own code, called directly: how the hour of the hourly limit is counted,
-    the old form of a byte string, how data that ends in the middle of an item is read, what a
-    node wants of a long offer, and the ids the node remembers, at its store alone."""
+    """Parts of the node's own code, called directly: what a stamp is worth, how the hour of the
+    hourly limit is counted, the old form of a byte string, how data that ends in the middle of an
+    item is read, what a node wants of a long offer, and the ids the node remembers, at its store
+    alone."""
     import types
     sys.path.insert(0, harness.REPO)
     from RNS.vendor import umsgpack
-    from rfed import old, peers
+    from rfed import old, peers, stamps
     from rfed import store as stores
     from rfed.settings import Settings, Tier
+
+    # Stamps that LXMF itself made or weighed, for inputs made here as they were made then: posts and
+    # propagation stamps in the form today's devices make, weighed by LXMF 1.1.1, and one propagation
+    # stamp made by LXMF 1.3.2 in its own form. LXMF 1.3.2 gives worth in 256ths of a bit; the node
+    # counts whole bits.
+    def made(label, size):
+        out, n = b"", 0
+        while len(out) < size:
+            out += RNS.Identity.full_hash(f"rfed stamps {label} {n}".encode())
+            n += 1
+        return out[:size]
+    known = ["579b2b82eafba45e41f85956f8aa54d2cf0c040717a6f1b61b436bc8831c91ac",
+             "733915faaac0e3e1861d158291f9d8db348e7cbd7126c42c189e8afbecf114a6",
+             "6f1ec88d745122e77c1be40d5280a95e2d555c9cf7b1f90dc4d94bd34a8ee08a"]
+    worths = [stamps.post_worth(RNS.Identity.full_hash(made(f"channel {n}", 16) + made(f"post {n}", 40)), bytes.fromhex(s))
+              for n, s in enumerate(known)]
+    c.equal("4.2", "what a post's stamp is worth: the node gives three stamps the worth LXMF 1.1.1 gave them (0, 7 and 14), "
+                   "the whole part of what LXMF 1.3.2 gives (0.14, 7.14 and 14.96)", worths + [stamps.post_worth(b"", None)], [0, 7, 14, 0])
+    known = ["5e01d2fec69050fa277f398572bd44c045430bac9c0cf5f6fa06f94412382d28",
+             "9471c090e5eda600b24dae2f1f542db192a88ef7bc7a83dc0fa830e617457007",
+             "96b490823fa9a44499cc5004eb15cf99f33b85749eccaeb2d7b7f3bbf31a1818"]
+    worths = [stamps.propagation_worth(made(f"message {n}", 150), bytes.fromhex(s)) for n, s in enumerate(known)]
+    c.equal("8", "what a propagation stamp is worth, in either form: two that today's devices make, worth 5 and 10 to LXMF "
+                 "1.1.1 (LXMF 1.3.2 asked at a cost of 0 says 0.20 and 0.50, the worth of its own form, which it tries first), "
+                 "and one LXMF 1.3.2 made in its own form, worth 15.28 to it. A message of 112 bytes or less has no worth, "
+                 "as in LXMF", worths + [stamps.propagation_worth(made("short", 112), made("short stamp", 32))], [5, 10, 15, None])
 
     hour = peers.Allowance(1000, 5000.0)        # 1000 bytes an hour, begun at second 5000 of a clock of the check's own
     steps = [hour.left(5000.0)]

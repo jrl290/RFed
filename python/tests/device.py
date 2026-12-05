@@ -42,6 +42,8 @@ the real program, across real restarts, with no test switch in the node.
 """
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -57,7 +59,6 @@ import LXMF
 import RNS
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from LXMF import LXStamper
 from RNS.vendor import umsgpack
 
 import harness
@@ -69,6 +70,25 @@ QUIET = 0.5     # how long a check waits to see that nothing arrives
 # noted its request (Link.request sends first; tests/stock.py shows it), which only something
 # with no distance at all can bring about. Nothing real is that near.
 DISTANCE = 0.05
+
+
+def said(text):
+    """What a wait on a program's lines looks for: a line that holds `text`, or one that `text`
+    says yes to when it is a test of a line, as `took_path` gives."""
+    return text if callable(text) else (lambda line: text in line)
+
+
+def took_path(address):
+    """Reticulum's own line when it takes in a path to `address`, at its log level 7. Reticulum 1.5
+    writes "Destination <address> is now N hops away via ..."; Reticulum 1.6 writes what the
+    announce's stamp is worth after the address, as in "Destination <address> (v:25) is now". So a
+    line is taken when it names the address so and says "is now" after it."""
+    head = f"Destination {RNS.prettyhexrep(address)}"
+
+    def took(line):
+        at = line.find(head)
+        return at >= 0 and " is now " in line[at + len(head):]
+    return took
 
 
 class Rig:
@@ -321,8 +341,8 @@ class Node:
             self.wrote.notify_all()
 
     def wait_log(self, text, bound, mark=0):
-        """The first line the program writes, from line `mark` on, that holds `text`."""
-        return self.wait_line(lambda line: text in line, bound, mark, f"\"{text}\"")
+        """The first line the program writes, from line `mark` on, that holds `text` (see `said`)."""
+        return self.wait_line(said(text), bound, mark, f"\"{text}\"" if type(text) is str else "the line that was waited for")
 
     def wait_line(self, wanted, bound, mark=0, what="the line that was waited for"):
         """The first line the program writes, from line `mark` on, that `wanted` says yes to."""
@@ -336,8 +356,9 @@ class Node:
         return found[0]
 
     def log_lines(self, text, mark=0):
+        wanted = said(text)
         with self.wrote:
-            return [line for line in self.lines[mark:] if text in line]
+            return [line for line in self.lines[mark:] if wanted(line)]
 
     def when(self, text, mark=0):
         """When the program wrote each line that holds `text`, from line `mark` on."""
@@ -355,7 +376,7 @@ class Node:
     def learns_path(self, address, mark=0, bound=NETWORK_BOUND):
         """Wait until the node's Reticulum has taken in a path to `address`, from its line `mark` on.
         Reticulum says so in its own log, at its log level 7 (`loglevel` of this node)."""
-        return self.wait_log(f"Destination {RNS.prettyhexrep(address)} is now", bound, mark)
+        return self.wait_log(took_path(address), bound, mark)
 
     def stop(self):
         """Tell the program to stop (SIGTERM). Returns how it went, in words."""
@@ -768,22 +789,40 @@ def channel(name):
     return RNS.Identity.full_hash(name.encode("utf-8"))[:16]
 
 
+def workblock(hash, rounds):
+    """An LXMF workblock, written from its definition (RFed.md section 4.2) and not from the node's
+    rfed/stamps.py: `rounds` blocks of 256 bytes of HKDF-SHA256 (RFC 5869), block n made from
+    `hash` with the salt SHA-256(hash | msgpack(n)). LXMF 1.1 and today's apps make it so."""
+    blocks = b""
+    for n in range(rounds):
+        salt = hashlib.sha256(hash + umsgpack.packb(n)).digest()
+        key, block = hmac.new(salt, hash, hashlib.sha256).digest(), b""
+        for i in range(1, 9):
+            block = hmac.new(key, block + bytes([i]), hashlib.sha256).digest()
+            blocks += block
+    return blocks
+
+
+def zeros(workblock, stamp):
+    """What a stamp is worth against a workblock: the leading zero bits of SHA-256(workblock | stamp)."""
+    return 256 - int.from_bytes(hashlib.sha256(workblock + stamp).digest(), "big").bit_length()
+
+
 def stamp_value(channel, post, stamp):
     """What a stamp is worth for a post (section 4.2), worked out as a device would."""
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(channel + post), expand_rounds=16)
-    return LXStamper.stamp_value(workblock, stamp)
+    return zeros(workblock(RNS.Identity.full_hash(channel + post), 16), stamp)
 
 
 def stamp(channel, post, exactly=None, at_least=None):
     """An LXMF stamp for a post, worth `exactly` so much, or `at_least` so much.
 
         material  = channel (16 bytes) followed by post
-        workblock = LXStamper.stamp_workblock(SHA-256(material), expand_rounds = 16)
+        workblock = 16 rounds over SHA-256(material)
     """
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(channel + post), expand_rounds=16)
+    block = workblock(RNS.Identity.full_hash(channel + post), 16)
     while True:
         candidate = os.urandom(32)
-        worth = LXStamper.stamp_value(workblock, candidate)
+        worth = zeros(block, candidate)
         if worth == exactly or (at_least is not None and worth >= at_least):
             return candidate
 
@@ -819,23 +858,26 @@ MARK = b"rfed.distro.sync"      # the 16 ASCII bytes in front of a Distro Sync m
 
 
 def pn_stamp(data, exactly=None, at_least=None):
-    """An LXMF propagation stamp for `data`, worth `exactly` so much, or `at_least` so much. `data` is
-    a message without its stamp, or for Distro Sync the mark and the message together.
+    """An LXMF propagation stamp for `data`, worth `exactly` so much, or `at_least` so much, made as
+    today's apps make one. `data` is a message without its stamp, or for Distro Sync the mark and
+    the message together.
 
-        workblock = LXStamper.stamp_workblock(SHA-256(data), expand_rounds = LXMF's 1000 for a propagation stamp)
+        workblock = 1000 rounds over SHA-256(data), LXMF 1.1's form
     """
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(data), expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
+    hash = RNS.Identity.full_hash(data)
+    block = workblock(hash, 1000)
     while True:
         candidate = os.urandom(32)
-        worth = LXStamper.stamp_value(workblock, candidate)
+        worth = max(zeros(block, candidate), zeros(hash, candidate))
         if worth == exactly or (at_least is not None and worth >= at_least):
             return candidate
 
 
 def pn_stamp_value(data, stamp):
-    """What a propagation stamp is worth for `data`, worked out as LXMF does."""
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(data), expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
-    return LXStamper.stamp_value(workblock, stamp)
+    """What a propagation stamp is worth for `data`: the more of its two forms, LXMF 1.1's workblock
+    of 1000 rounds and LXMF 1.3's, which is the hash itself (section 5.5)."""
+    hash = RNS.Identity.full_hash(data)
+    return max(zeros(workblock(hash, 1000), stamp), zeros(hash, stamp))
 
 
 def lxmf_app_data(name):

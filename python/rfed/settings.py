@@ -62,14 +62,15 @@ and the most the node hands over in an hour to all nodes together.
 LXMF's own settings stay LXMF's (section 10). The node hands them to LXMF
 from the section `[propagation]`, under the names LXMF's own daemon (lxmd)
 reads them by; `LXMF_SETTINGS` below lists them. One that is left out is left
-to LXMF, but for two: LXMF's store, where the node takes lxmd's 500 MB, and
-LXMF's flexibility: where `propagation_stamp_cost_flexibility` is left out,
-the node hands LXMF a flexibility of 8 (section 8). LXMF's cost stays as LXMF
-has it, 16, which any LXMF client stamps for, and LXMF takes a stamp worth 8
-or more. A device of this standard stamps at 8, the cost less the
-flexibility. LXMF hands a peer only what that peer takes, so the 8 is what
-lets such a chat go on from one node to the next. An operator's own value
-stands.
+to LXMF, but for three: LXMF's store, where the node takes lxmd's 500 MB, and
+LXMF's cost and flexibility. Where `propagation_stamp_cost_target` is left
+out the node hands LXMF a cost of 16, and where
+`propagation_stamp_cost_flexibility` is left out a flexibility of 8 (section
+8), so LXMF takes a stamp worth 8 or more. A device of this standard stamps
+at 8, the cost less the flexibility. LXMF hands a peer only what that peer
+takes, so the 8 is what lets such a chat go on from one node to the next.
+The 16 is LXMF 1.1's own default; LXMF 1.3 asks 22.5 by default, at which
+the apps' stamps of 8 would not pass. An operator's own value stands.
 """
 
 import configparser
@@ -105,6 +106,7 @@ HOLD_OFF = 180.0                # section 9.3: a peer whose item did not pass is
                                 # off a peer whose messages fail their stamps (its PN_STAMP_THROTTLE)
 
 # ---- Section 8: LXMF propagation -------------------------------------------------
+LXMF_COST = 16                  # the propagation stamp cost LXMF asks, where the operator sets none
 LXMF_FLEXIBILITY = 8            # how far below LXMF's cost LXMF takes a propagation stamp, where the operator sets
                                 # nothing: 16 less 8, the 8 a device of this standard stamps at, from a device and
                                 # from another node alike
@@ -143,9 +145,10 @@ class Settings:
     default: Tier = field(default_factory=Tier)
     vip: Tier = field(default_factory=lambda: Tier(stamp_flexibility=2, deferred_queue_limit=1024))
     subscribers: frozenset = frozenset()      # the Device Addresses of the VIP devices
-    # LXMF's own settings, as the arguments of LXMF.LXMRouter: the operator's, and the node's flexibility
-    # where the operator sets none (section 8).
-    lxmf: dict = field(default_factory=lambda: {"propagation_cost_flexibility": LXMF_FLEXIBILITY})
+    # LXMF's own settings, as the arguments of LXMF.LXMRouter: the operator's, and the node's cost and
+    # flexibility where the operator sets none (section 8).
+    lxmf: dict = field(default_factory=lambda: {"propagation_cost": LXMF_COST,
+                                                "propagation_cost_flexibility": LXMF_FLEXIBILITY})
     lxmf_storage_mb: float = 500                  # LXMF's message store, as lxmd's `message_storage_limit`
 
     def is_vip(self, device):

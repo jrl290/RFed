@@ -58,11 +58,10 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import RNS
-from LXMF import LXStamper
 from RNS.vendor import umsgpack
 
 import harness
-from device import Device, Distro, Node, Rig, ScriptedNode, Tap, channel, record
+from device import Device, Distro, Node, Rig, ScriptedNode, Tap, channel, pn_stamp, pn_stamp_value, record, stamp, stamp_value
 from harness import NETWORK_BOUND, TestFailure
 
 sys.path.insert(0, harness.REPO)
@@ -252,13 +251,11 @@ def posts(count, stamped):
     hashes = [channel(f"measure/{n}") for n in range(CHANNELS)]
     made = []
     for n in range(count):
-        hash, body, stamp, worth = hashes[n % CHANNELS], os.urandom(BODY), None, 0
+        hash, body, its_stamp, worth = hashes[n % CHANNELS], os.urandom(BODY), None, 0
         if stamped:
-            workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(hash + body), expand_rounds=16)
-            while worth < 4:
-                stamp = os.urandom(32)
-                worth = LXStamper.stamp_value(workblock, stamp)
-        made.append((hash, stamp, body, False, worth))
+            its_stamp = stamp(hash, body, at_least=4)
+            worth = stamp_value(hash, body, its_stamp)
+        made.append((hash, its_stamp, body, False, worth))
     return hashes, made
 
 
@@ -268,12 +265,8 @@ def messages(count, sender, distro):
     made = []
     for n in range(count):
         message = sender.message_to(distro.identity, f"message {n} " + "x" * 200)
-        workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(message), expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
-        worth = 0
-        while worth < 3:
-            stamp = os.urandom(32)
-            worth = LXStamper.stamp_value(workblock, stamp)
-        made.append((distro.address, stamp, message, True, worth))
+        its_stamp = pn_stamp(message, at_least=3)
+        made.append((distro.address, its_stamp, message, True, pn_stamp_value(message, its_stamp)))
     return made
 
 

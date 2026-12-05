@@ -37,6 +37,13 @@ CONFIG = """# Written by RFed-python/tests/hub.py. Loopback only: no AutoInterfa
 [logging]
   loglevel = {loglevel}
 
+[stamps]
+  destination_value = 8
+  destination_cost = 8
+  pr_value = 8
+  pr_cost = 8
+  lr_cost = 8
+
 [interfaces]
   [[apps]]
     type = TCPServerInterface

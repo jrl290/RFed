@@ -54,7 +54,7 @@ from RNS.vendor import umsgpack
 import harness
 import run
 from device import (QUIET, Alias, Device, Node, OldDevice, RealOldNode, Rig, RustBridge, Tap, announces_in, channel, proof_time, proofs_in,
-                    sent_to, transient_id)
+                    sent_to, took_path, transient_id)
 from harness import NETWORK_BOUND, TestFailure, same
 
 OLD = "old"         # the section a check of the old forms is filed under: they are in no section of RFed.md
@@ -546,7 +546,7 @@ def introduce(node, c, bridge, mark):
     waits for the answer, goes, and is proved. `mark` is the node's line before the bridge started."""
     rig = node.rig
     time.sleep(QUIET)       # what the node's Reticulum takes in of the announces at the bridge's start, it has by now
-    took = [name for name, address in bridge.addresses.items() if node.log_lines(f"Destination {run.pretty(address)} is now", mark)]
+    took = [name for name, address in bridge.addresses.items() if node.log_lines(took_path(address), mark)]
     scout, sender = Device("scout"), Device("scout's sender")
     scout.alias = Alias(rig, "scout's alias")       # it registers a relay through the bridge, and no token at the bridge
     session, _ = scout.hello(node)
@@ -563,7 +563,7 @@ def introduce(node, c, bridge, mark):
                        f"the bridge goes at once and is proved", told == ["try 1", "proved 1"], told)
         return
     learned = run.in_turn(node, at, f"waits for a path to the bridge {run.pretty(bridge.address)} and for its key: the network was asked",
-                          f"Destination {run.pretty(bridge.address)} is now", f"{run.wake_of(scout.alias, transient_id(first))} left, ")
+                          took_path(bridge.address), f"{run.wake_of(scout.alias, transient_id(first))} left, ")
     c.check("6.3", f"({bridge.label}) the port of Reticulum under the bridge sends the bridge's own announces one at a time, some seconds "
                    f"apart, and rfed.push is the last of its {len(bridge.addresses)}: half a second after the bridge's start the node's "
                    f"Reticulum has taken in {', '.join(took) or 'none'}. A wake that is due through the bridge before the node has heard "

@@ -103,7 +103,7 @@ the license texts of what it installs in `/licenses` (`licenses/README.md`).
 
 ## The image and `deploy/`
 
-- `requirements.txt` pins what the node needs: RNS 1.5.2, LXMF 1.1.1, and
+- `requirements.txt` pins what the node needs: RNS 1.6.2, LXMF 1.3.2, and
   what those two need in turn.
 - `Dockerfile` builds the image on `python:3.13-slim`: those packages from
   PyPI, and `rfed/`, `LICENSE` and this README. Its entrypoint is the node
@@ -232,11 +232,12 @@ hour together `channel_sync_limit_mb` (megabytes of 1,000,000 bytes).
 LXMF's own settings stay LXMF's. They go in a section `[propagation]`, each
 under the name LXMF's own daemon (`lxmd`) reads it by, and one that is left
 out is left to LXMF, but for the store, 500 MB as `lxmd` has it, and the
-flexibility: left out, it is 8, where LXMF's own is 3. So LXMF keeps asking
-its cost of 16, which any LXMF client stamps for, and takes a stamp worth 8
-or more: a device of this standard stamps at 8, and LXMF hands a peer only
-what that peer takes, so the 8 is what lets such a chat go on from one node
-to the next (`RFed.md` section 8):
+stamp cost and its flexibility: left out, they are 16 and 8. LXMF 1.3 asks
+22.5 with a flexibility of 3; 16 is what LXMF 1.1 asked, and what today's
+apps stamp for. So LXMF takes a stamp worth 8 or more: a device of this
+standard stamps at 8, and LXMF hands a peer only what that peer takes, so
+the 8 is what lets such a chat go on from one node to the next (`RFed.md`
+section 8):
 
     [propagation]
     propagation_message_max_accepted_size = 256     # kilobytes
