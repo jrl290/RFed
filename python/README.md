@@ -1,9 +1,25 @@
-# RFed node in Python (new version)
+# RFed node and device client in Python
 
-The node of the RFed standard (`../spec/RFed.md`), written in Python on
-stock Reticulum (`RNS`) and LXMF. It imports both as they are published and
-changes or copies nothing of either. The package also holds a device's client
-for a node: [The device client](#the-device-client).
+The node of the RFed standard
+([spec/RFed.md](https://github.com/jrl290/RFed/blob/main/spec/RFed.md)),
+written in Python on stock Reticulum (`RNS`) and LXMF. It imports both as they
+are published and changes or copies nothing of either. The package also holds
+a device's client for a node: [The device client](#the-device-client).
+
+## Installing
+
+    pip install rfed
+
+installs the node and the client, with RNS and LXMF from PyPI. From a clone
+of the repository, `pip install ./python` does the same. Both need Python 3.9
+or later.
+
+The node is then the program `rfed`, the same as `python -m rfed` ([Running a
+node](#running-a-node)). The client is `rfed.client`, and the rules it keeps
+for channels are in
+[spec/Channel.md](https://github.com/jrl290/RFed/blob/main/spec/Channel.md).
+
+## How it was built
 
 It was built in five stages, and all five are here:
 
@@ -195,7 +211,7 @@ node that stops under a client.
     python -m rfed --config FOLDER [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
                    [--no-stamp-announces] [--no-take-unstamped] [--old-peering-keys]
 
-`--config` is the node's own folder (default `~/.rfed-python`). The node keeps
+Installed with pip, the same program is also `rfed`. `--config` is the node's own folder (default `~/.rfed-python`). The node keeps
 four things in it: its settings (the file `config`), its identity
 (`identity`), its store (`rfed.db`) and LXMF's own folder (`lxmf`), where LXMF
 keeps its messages and its peers. At each start it also writes

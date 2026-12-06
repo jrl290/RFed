@@ -1,0 +1,42 @@
+# The package `rfed`: the node and a device's client for it (rfed/__init__.py
+# lists the modules of each). The image does not use this file. It installs
+# requirements.txt, which pins the versions the checks ran with; here RNS and
+# LXMF are given as the lowest versions the code takes.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rfed"
+dynamic = ["version"]
+description = "An RFed node, which extends an LXMF propagation node with channels, Distros, wakes and backup, and a device's client for it, on Reticulum and LXMF"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "James LaFarge" }]
+requires-python = ">=3.9"
+dependencies = [
+    "rns>=1.6.2",
+    "lxmf>=1.3.2",
+]
+keywords = ["reticulum", "lxmf", "rfed", "propagation"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Communications",
+]
+
+[project.urls]
+Source = "https://github.com/jrl290/RFed"
+Standard = "https://github.com/jrl290/RFed/blob/main/spec/RFed.md"
+Channels = "https://github.com/jrl290/RFed/blob/main/spec/Channel.md"
+
+[project.scripts]
+rfed = "rfed.__main__:main"
+
+[tool.setuptools]
+packages = ["rfed"]
+
+[tool.setuptools.dynamic]
+version = { attr = "rfed.__version__" }

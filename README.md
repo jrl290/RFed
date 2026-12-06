@@ -5,12 +5,12 @@ RFed is an extension of an LXMF propagation node for the
 by a user's devices), wakes and backup to what a propagation node does. It is used by the Retichat
 apps.
 
-This repository holds the standard and both nodes that speak it.
+This repository holds the standard, both nodes that speak it, and a device's client in Python.
 
 | Folder | What it holds |
 |---|---|
 | [`spec/`](spec/) | [`RFed.md`](spec/RFed.md), the standard of the new-version node, and [`Channel.md`](spec/Channel.md), the rules clients keep between them for channels. `Link.md`, `Notify.md`, `LXMFProp.md` and `Group.md` are the record of the old-version node. |
-| [`python/`](python/) | The new-version node, in Python on Reticulum (`RNS`) and LXMF as they are published. It imports both, and changes and copies nothing of either. See [`python/README.md`](python/README.md). |
+| [`python/`](python/) | The new-version node and a device's client for it, in Python on Reticulum (`RNS`) and LXMF as they are published. It imports both, and changes and copies nothing of either. It is packaged as `rfed` for PyPI. See [`python/README.md`](python/README.md). |
 | [`rust/`](rust/) | The old-version node (`rfed`) and the two push bridges (`apns-bridge`, `fcm-bridge`), on the Rust ports of Reticulum and LXMF. See [`rust/README.md`](rust/README.md). |
 
 The Rust code builds against three sibling repositories: `Reticulum-rust`, `LXMF-rust` and
@@ -31,6 +31,13 @@ its part, or by hand:
 
 `release-rfed.yml`, run by hand from a version tag, packages the old-version node (`rfed`) and
 attaches it to that tag's release.
+
+## The PyPI package
+
+`python/` is also the package `rfed` (`python/pyproject.toml`): the node, run as `rfed`, and the
+client, `rfed.client`. `publish-rfed-python.yml`, run by hand from a version tag, builds it, checks
+that the wheel installs and that the node and the client import, and uploads it to PyPI by trusted
+publishing, so no token is kept here. The tag is the package's version: `v1.0.1` is 1.0.1.
 
 ## Licenses
 

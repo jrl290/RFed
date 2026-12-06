@@ -1,0 +1,81 @@
+name: Publish rfed to PyPI
+
+# Run by hand from a version tag ("Use workflow from" the tag). It builds
+# python/ as the package `rfed`, checks that the wheel installs and that the
+# node and the client import, and uploads both files to PyPI. PyPI's project
+# `rfed` must name this repository, this workflow and the environment `pypi`
+# as a trusted publisher: the upload uses the short-lived token PyPI gives
+# that run, and no token is kept in the repository.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and check the package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # A package goes up once and stays: PyPI never takes the same version twice.
+      # So it is built only from the tag that names its version, v1.0.1 for 1.0.1.
+      - name: Check that the run is from the package's tag
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' python/rfed/__init__.py)"
+          echo "run from ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}; python/rfed says ${version}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ] || [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::run this workflow from the tag v${version}"
+            exit 1
+          fi
+
+      - name: Build the sdist and the wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade build twine
+          python -m build python --outdir dist
+          python -m twine check --strict dist/*
+          ls -l dist
+
+      - name: Check the wheel
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/check
+          /tmp/check/bin/pip install dist/*.whl
+          /tmp/check/bin/rfed --version
+          /tmp/check/bin/python -c "import RNS, LXMF, rfed, rfed.node, rfed.client; print('rfed', rfed.__version__, 'rns', RNS.__version__, 'lxmf', LXMF.__version__)"
+
+      - name: Keep the files for the upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Upload to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Fetch the files
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Upload
+        uses: pypa/gh-action-pypi-publish@release/v1

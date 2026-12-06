@@ -24,4 +24,4 @@ The client is four modules of its own, and imports none of the node's:
     blob.py         a raw post under the name rfed 0.2.0 gave it, for code written for 0.2.0
 """
 
-__version__ = "0.7.0"
+__version__ = "1.0.1"
