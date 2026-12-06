@@ -31,16 +31,15 @@ import time
 import traceback
 
 import RNS
-from LXMF import LXStamper
 
 from .link import OK, identity_of, is_hash, refuse
+from .stamps import STAMP_BYTES as STAMP, propagation_worth
 from .store import MESSAGE, SYNC, Full
 
 MARK = b"rfed.distro.sync"      # the 16 bytes in front of a Distro Sync message (section 5.5)
 
 # The parts of a Reticulum announce's data, in bytes (section 5.2).
 KEY, NAME_HASH, RANDOM_HASH, RATCHET, SIGNATURE = 64, 10, 10, 32, 64
-STAMP = 32                      # LXMF's propagation stamp
 
 # The name hash every announce of an `lxmf.delivery` address carries.
 LXMF_DELIVERY = RNS.Identity.full_hash(RNS.Destination.expand_name(None, "lxmf", "delivery").encode("utf-8"))[:NAME_HASH]
@@ -190,9 +189,10 @@ class Distros:
 
     # ---- 5.3 Catching a message, and the Distro Fanout ------------------------
 
-    def catch(self, message, stamp, worth, hash):
-        """LXMF has taken in `message` and checked its propagation stamp, and hands the two over apart,
-        with what LXMF found the stamp to be worth. `hash` is the message's `message_hash`.
+    def catch(self, message, stamp, hash, worth=None):
+        """LXMF has taken in `message` and checked its propagation stamp, and hands the two over apart.
+        `hash` is the message's `message_hash`. `worth` is what the stamp is worth, where the
+        caller has weighed it already, as an upload on the device's link has.
 
         Returns None when the message's destination, its first 16 bytes, is
         not a Distro Address registered here: the message is LXMF's. Otherwise
@@ -202,7 +202,17 @@ class Distros:
         fanned out again: what LXMF's own sync hands over once more, and a
         message the node has let go of since.
         """
-        distro, item, now = message[:16], message_id(message, hash), time.time()
+        distro, item = message[:16], message_id(message, hash)
+        with self.store as store:
+            if not store.is_distro(distro):
+                return None
+        # What the stamp is worth: the more of its two forms (stamps.py), not the
+        # worth LXMF's check reported, which can be the lesser form's. It takes a
+        # workblock of 256,000 bytes, so it is worked out outside the store's
+        # lock, and only for a Distro's message.
+        if worth is None:
+            worth = propagation_worth(message, stamp) or 0
+        now = time.time()
         with self.store as store:
             store.expire(now, self.links.holds_link)
             if not store.is_distro(distro):
@@ -266,15 +276,14 @@ class Distros:
         cost, limit = self.propagation.asks()       # as for a message a device uploads (section 8)
         if len(message) + STAMP > limit:
             return refuse("too_large")
-        # UNDOCUMENTED function `LXStamper.validate_pn_stamp`: LXMF documents no stamper calls. The standard names this one.
-        # Its third answer is what the stamp is worth, and None for a stamp that does not pass.
-        worth = LXStamper.validate_pn_stamp(data, cost)[2]
+        # LXMF's propagation stamp over the mark and the message, as stamps.py weighs it.
+        worth = propagation_worth(data[:-STAMP], stamp)
         now = time.time()
         with self.store as store:
             store.expire(now, self.links.holds_link)
             if not store.is_registered(caller.device, distro):
                 return refuse("not_registered")
-            if worth is None:
+            if worth is None or worth < cost:
                 return refuse("stamp_invalid")
             if store.remembers(item):
                 return OK       # a message whose id the node remembers is answered [true], and is not stored or handed on again

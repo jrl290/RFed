@@ -4,7 +4,7 @@
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices and
-scripted peers on stock RNS (tests/device.py). Twenty-nine runs, each with a
+scripted peers on stock RNS (tests/device.py). Thirty runs, each with a
 node or more of its own:
 
     defaults   no settings file: the defaults of section 10, and LXMF's own.
@@ -31,6 +31,17 @@ node or more of its own:
                settings as the node sets them, 16 less 8: a chat a device
                stamps at 8 goes from one to the other by LXMF's own sync, and
                LXMF hands it to no node whose flexibility is LXMF's own 3
+    three-nodes  the node's three options for Reticulum's network stamps and
+               LXMF's peering keys, between two nodes of this standard, one
+               that stamps its announces and one that does not
+               (--no-stamp-announces, --old-peering-keys), and an old-version
+               node, the program RFed-rust builds (RFED_OLD_NODE). What the
+               apps of Reticulum 1.5 read in the announces, what a stock
+               Reticulum 1.6.2 with its checks on takes in, a message for a
+               Distro and a chat each way between a device at either node of
+               this standard, and a chat each way between the device at the
+               unstamped node and a stock LXMF 1.1 client of the old-version
+               node (RFED_OLD_PYTHON)
     wakes      section 6: relays, the table of 6.1 in every state, the wake
                straight to a device and through a stand-in for a push bridge
                (tests/bridge.py), no path, and a relay's year
@@ -129,12 +140,13 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # the node's own package, `rfed`
 import RNS
+from RNS.vendor import umsgpack
 
 import harness
 from device import (HAND_OVER, LOST, MARK, QUIET, Alias, Bridge, Device, Distro, Node, OldDevice, Outsider, Peer, RealOldNode, Rig,
                     ScriptedNode, Session, Tap, announces_in, asked_in, channel, is_integers, lxmf_app_data, message_id, old_record,
-                    old_records, post_hash, post_id, pn_stamp, pn_stamp_value, proof_time, proofs_in, record, records, sent_to,
-                    stamp, stamp_value, synced, transient_id, unpack, upload, upload_at_lxmf, wake_id)
+                    old_records, post_hash, post_id, pn_stamp, pn_stamp_value, proof_time, proofs_in, record, records, said, sent_to,
+                    stamp, stamp_value, synced, took_path, transient_id, unpack, upload, upload_at_lxmf, wake_id, workblock, zeros)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
 
 HOUR = 3600
@@ -287,7 +299,7 @@ def in_turn(node, mark, *texts):
     in the order given."""
     with node.wrote:
         lines = node.lines[mark:]
-    places = [next((at for at, line in enumerate(lines) if text in line), None) for text in texts]
+    places = [next((at for at, line in enumerate(lines) if said(text)(line)), None) for text in texts]
     return None not in places and places == sorted(places)
 
 
@@ -1491,10 +1503,14 @@ def the_distro_announce(node, c, outsider):
     said, plain_said = lxmf_app_data("The club"), lxmf_app_data("A Distro whose announce holds no ratchet")
     announce, ratchet = club.announce(said)
     plain_announce, plain_ratchet = plain.announce(plain_said)
+    # Reticulum 1.6 adds the address's stamp to the end of the app_data it signs: 18 bytes. Reticulum 1.5 adds nothing.
+    stamped = len(announce) - (64 + 10 + 10 + 32 + 64 + len(said))
     c.check("5.2", "(the announces are made and signed by stock RNS with the Distro's identity: public key, name hash, random hash, "
-                   "a ratchet where the address has ratchets as an LXMF address does, signature, app_data)",
-            ratchet is True and announce[:64] == club.key and len(announce) == 64 + 10 + 10 + 32 + 64 + len(said)
-            and plain_ratchet is False and len(plain_announce) == 64 + 10 + 10 + 64 + len(plain_said), [ratchet, len(announce), len(plain_announce)])
+                   "a ratchet where the address has ratchets as an LXMF address does, signature, app_data, which ends with the "
+                   "address's stamp where the device's Reticulum stamps its announces)",
+            ratchet is True and announce[:64] == club.key and stamped in (0, 18)
+            and plain_ratchet is False and len(plain_announce) == 64 + 10 + 10 + 64 + len(plain_said) + stamped,
+            [ratchet, len(announce), len(plain_announce)])
 
     # ---- its form
     forms = [None, announce, [announce], [announce, 1], [announce, None], [announce.hex(), True], [announce, True, None],
@@ -1547,7 +1563,6 @@ def the_distro_announce(node, c, outsider):
     repeats = len(node.log_lines(sent_line, mark))
     c.check("5.2", "the node sends the announce again each time it announces itself (every 3 seconds here), and an instance that holds "
                    "a path to the address takes in none of the repeats", untouched and repeats >= 2, f"{repeats} repeats in 7 s")
-    c.equal("5.2", "(Reticulum holds a path for a week)", RNS.Transport.PATHFINDER_E, 7 * DAY)
     renamed = lxmf_app_data("The club, renamed")
     c.equal("5.2", "a new announce, made by a device, is accepted in place of the one before",
             session.ask("/distro/announce", club.announce(renamed)), [True])
@@ -2411,6 +2426,387 @@ def chat_run(rig, c, cleanup):
 
 
 # ==============================================================================
+# three-nodes: a node that stamps its announces, one that does not, and an
+# old-version node
+# ==============================================================================
+
+# LXMF's peering cost is 18 at both nodes of this standard, as it is at the old-version node. At
+# LXMF 1.3's own 23.2 a key in the old form took 59 to 303 s of one core of an M1 (REPORT.md point 307).
+# LXMF takes each other propagation node for its peer from its announce, by its own autopeering, and
+# no node is in `static_peers`: LXMF 1.3.2 never syncs with a node listed there whose identity
+# Reticulum did not know when LXMF started (REPORT.md point 307).
+THREE_NODES = """
+[node]
+name = {name}
+announce_interval_minutes = 0.1
+
+[propagation]
+peering_cost = 18
+{peering}"""
+
+# Reticulum's switches for its network stamps (rfed/node.py, set_stamps). With all of them off the
+# rig's Reticulum makes no stamp, checks none and hands an announce's app_data on whole, as the apps
+# of Reticulum 1.5 do. UNDOCUMENTED: class attributes of RNS.Transport.
+NO_STAMPS = ("STAMPS_ENABLED", "STAMPS_ENFORCED", "LR_STAMPS_ENFORCED", "STAMP_DESTINATIONS", "STAMP_PRS", "STAMP_LRS")
+
+# A Python with Reticulum 1.5 and LXMF 1.1: the stock LXMF client of the old-version node runs on it.
+OLD_PYTHON = os.environ.get("RFED_OLD_PYTHON")
+
+# The old-version node's own settings for LXMF, as rust/rfed-nas.config has them: LXMF's propagation
+# on, with autopeer; a peering cost of 18; the node of this standard as its LXMF peer; and its cost
+# of 8 with a flexibility of 3, which LXMF's propagation stamps are asked at too.
+OLD_NODE_LXMF = ("  lxmf_propagation = yes\n  lxmf_propagation_autopeer = yes\n",
+                 "  peering_cost = 18\n  propagation_peers = {peer}\n",
+                 "  stamp_cost = 8\n  stamp_flexibility = 3\n")
+
+
+def one_value(data):
+    """An announce's app_data read as the apps of Reticulum 1.5 read it, as one msgpack value: the
+    value, and how many bytes follow it. Those apps read nothing from an app_data with any."""
+    stream = io.BytesIO(data)
+    value = umsgpack.unpack(stream)
+    return value, len(data) - stream.tell()
+
+
+def pushed(session, item, bound):
+    """Whether the node pushes `item`, [path, data], on the device's link within `bound` seconds."""
+    with session.pushed:
+        return session.pushed.wait_for(lambda: item in session.pushes, bound)
+
+
+def pushed_reading(session, device, text, bound):
+    """Whether the node pushes on the device's link, within `bound` seconds, an LXMF message that the
+    device reads as `text`."""
+    def came():
+        for path, data in list(session.pushes):
+            try:
+                if path == "/lxmf/delivery" and device.read(data) == text:
+                    return True
+            except Exception:       # a message for a Distro, which the device's own key does not open
+                continue
+        return False
+    with session.pushed:
+        return session.pushed.wait_for(came, bound)
+
+
+def lxmf_address(node):
+    """The lxmf.propagation address of a node given its identity before its start (Node.make_identity)."""
+    return RNS.Destination.hash(RNS.Identity.from_file(os.path.join(node.folder, "identity")), "lxmf", "propagation")
+
+
+def three_nodes_run(rig, c, cleanup):
+    """Two nodes of this standard on Reticulum 1.6.2 and an old-version node (section 11), and the
+    node's three options for Reticulum's network stamps and the form of LXMF's peering keys.
+    three-stamped runs with none of them: it stamps its announces, and its LXMF makes its peering
+    keys in LXMF 1.3's form. three-unstamped runs with --no-stamp-announces, as a node for the apps
+    of Reticulum 1.5 does, and with --old-peering-keys, as a node with an old-version node among its
+    LXMF peers does. Both take in what comes without a stamp, the default. The rig's own Reticulum
+    stands for the apps of Reticulum 1.5 here: it makes no stamp and checks none. A stock Reticulum
+    1.6.2 with its checks on and a stock LXMF client (tests/outsider.py) joins both nodes of this
+    standard, three-unstamped through a tap that keeps what passes. The old-version node is the
+    program RFed-rust builds (RealOldNode), with LXMF's settings as rust/rfed-nas.config has them,
+    and a stock LXMF client on Reticulum 1.5 and LXMF 1.1 joins it and sends and fetches through it.
+    So does a stock LXMF client on Reticulum 1.6.2 and LXMF 1.3.2 whose Reticulum takes in announces
+    without a stamp (tests/outsider.py, --takes-unstamped), which stamps in LXMF 1.3's newer form:
+
+             the rig: a device at each node of this standard
+                |                  |                  |
+            three-old ---- three-unstamped ---- three-stamped
+              |     \\              |                  |
+       LXMF 1.1    LXMF 1.3.2      tap                 |
+        client     client             \\               /
+                                   stock Reticulum 1.6.2
+
+    three-unstamped lists both other nodes as its peers. Its LXMF takes each for its peer from its
+    lxmf.propagation announce, by LXMF's own autopeering. The old-version node lists
+    three-unstamped's lxmf.propagation as its LXMF peer. The nodes of this standard and the stock
+    Reticulum make and check their stamps at 8 bits, as every Reticulum of the checks does
+    (tests/harness.py). The stock LXMF client of the stock Reticulum sends through three-stamped,
+    whose LXMF has three-unstamped's alone for its peer, so its messages reach the old-version
+    node through three-unstamped.
+    """
+    # ---- a Reticulum or an LXMF without one of the attributes the node sets
+    lacking = Node(rig, "three-lacking")
+    stopped = []
+    for missing in ("RNS.Transport.LR_STAMPS_ENFORCED", "LXMF.LXStamper.WORKBLOCK_EXPAND_ROUNDS_PEERING_LEGACY"):
+        short = f"import RNS, LXMF, rfed.__main__; del {missing}; rfed.__main__.main()"
+        try:
+            done = subprocess.run([sys.executable, "-u", "-c", short, "--config", lacking.folder, "--rnsconfig", lacking.rnsconfig],
+                                  cwd=harness.REPO, capture_output=True, text=True, timeout=START_BOUND)
+            stopped.append([done.returncode != 0 and f"has no {missing}" in done.stderr and "is up" not in done.stdout,
+                            done.returncode, done.stderr.strip()[-300:]])
+        except subprocess.TimeoutExpired:
+            stopped.append([False, "the program kept running"])
+    c.check("node", "a Reticulum that has no RNS.Transport.LR_STAMPS_ENFORCED, one of the switches the node sets for its options, "
+                    "stops the node at its start, as does an LXMF that has no LXMF.LXStamper.WORKBLOCK_EXPAND_ROUNDS_PEERING_LEGACY, "
+                    "which the node reads for --old-peering-keys. The node says which", all(each[0] for each in stopped), stopped)
+
+    # ---- what the old-version node and its client need on this machine
+    built = RealOldNode.built()
+    c.check("11", f"the old-version node is built on this machine, at {RealOldNode.PROGRAM}, and RFED_OLD_PYTHON names the Python "
+                  f"its client runs on", built is not None and OLD_PYTHON is not None, [built, OLD_PYTHON])
+    if built is None or OLD_PYTHON is None:
+        return
+
+    # ---- the three nodes, with the rig's Reticulum as the apps of Reticulum 1.5
+    saved = {name: getattr(RNS.Transport, name) for name in NO_STAMPS}
+
+    def stamps_as_saved():
+        for name, value in saved.items():
+            setattr(RNS.Transport, name, value)
+    cleanup(stamps_as_saved)
+    for name in NO_STAMPS:
+        setattr(RNS.Transport, name, False)
+    # Log level 6: LXMF says what it hands a peer, and why it hands a peer nothing.
+    stamped = Node(rig, "three-stamped", listens=0, loglevel=6).make_identity()
+    old = RealOldNode(rig, "three-old", listens=3)
+    unstamped = Node(rig, "three-unstamped", listens=1, joins=[stamped, old], loglevel=6,
+                     options=["--no-stamp-announces", "--old-peering-keys"]).make_identity()
+    node_lines, peering_lines, policy_lines = OLD_NODE_LXMF
+    old.settings(node_lines, peering_lines.format(peer=lxmf_address(unstamped).hex()), policy_lines)
+    cleanup(old.stop)
+    old.start("--announce-interval", "0.1")        # it announces every 6 seconds
+    to_old = RNS.Destination.hash(old.identity, "lxmf", "propagation")
+    stamped.write_settings(THREE_NODES.format(name="stamped", peering=listing(unstamped.hash, only=True)))
+    unstamped.write_settings(THREE_NODES.format(name="unstamped", peering=listing(stamped.hash, old.old, only=True)))
+    for node in (stamped, unstamped):
+        cleanup(node.stop)
+        node.start()
+    to = {node: propagation_address(node) for node in (stamped, unstamped)}
+    said = [logs(node, f"Network stamps: the node's announces carry {carry}, and an announce, path request or link request "
+                       f"without one is taken in") for node, carry in ((stamped, "one"), (unstamped, "none"))]
+    said += [logs(node, f"LXMF's peering keys: made over a workblock of {rounds} rounds") for node, rounds in ((stamped, 0), (unstamped, 25))]
+    c.check("node", "each node says at its start what its Reticulum does with network stamps, and how its LXMF makes peering keys: "
+                    "three-stamped's announces carry a stamp and three-unstamped's none, both take in what comes without one, and "
+                    "three-unstamped's LXMF makes its keys in the old form, over a workblock of 25 rounds", all(said), said)
+
+    # ---- a device at each node of this standard, and the client of the old-version node
+    club = Distro(rig, "three/club")
+    ann, bea = Device("ann, at three-unstamped"), Device("bea, at three-stamped")
+    sa, sb = register(ann, unstamped, club, stay=True), register(bea, stamped, club, stay=True)
+    client = Outsider(rig, None, "three-old-client", port=old.listens, python=OLD_PYTHON)
+    cleanup(client.stop)
+    c.check("node", "the client of the old-version node is a stock LXMF client on Reticulum 1.5 and LXMF 1.1",
+            client.versions[0].startswith("1.5.") and client.versions[1].startswith("1.1."), client.versions)
+    client.ask("use_node", address=to_old.hex())
+    for_ann = "a chat from the client of the old-version node, for ann at three-unstamped"
+    number = client.send(ann.address, for_ann, key=ann.identity.get_public_key())
+
+    # ---- their announces, as the apps of Reticulum 1.5 read them
+    for node in (stamped, unstamped):
+        rig.wait_other(to[node], 1, Outsider.STOCK_BOUND, f"{node.name}'s lxmf.propagation announce")
+
+    def as_read(node):
+        """Of each announce of the node's rfed.link and lxmf.propagation the rig took in, in order:
+        [which address, the bytes after its one msgpack value, the first of them]."""
+        found = []
+        for _, address, _, data in rig.heard + rig.heard_else:
+            if address in (node.hash, to[node]):
+                _, left = one_value(data)
+                found.append(["rfed.link" if address == node.hash else "lxmf.propagation", left, data[-left] if left else None])
+        return found
+    plain, stamped_read = as_read(unstamped), as_read(stamped)
+    both = {"rfed.link", "lxmf.propagation"}
+    c.check("2", f"each of the {len(plain)} announces of three-unstamped's rfed.link and lxmf.propagation that the rig took in, "
+                 f"with its app_data whole as the apps of Reticulum 1.5 get it, holds exactly one msgpack value, which takes every byte",
+            {kind for kind, _, _ in plain} == both and all(left == 0 for _, left, _ in plain), plain)
+    c.check("2", f"each of the {len(stamped_read)} of three-stamped's holds 18 bytes after that value, the first 0xC1: the stamp "
+                 f"Reticulum 1.6 adds, which those apps read as part of the app_data",
+            {kind for kind, _, _ in stamped_read} == both and all(left == 18 and first == 0xC1 for _, left, first in stamped_read),
+            stamped_read)
+
+    # ---- a stock Reticulum 1.6.2 with its checks on
+    tap = Tap(rig, unstamped, "three-unstamped-tap", keeps=True)
+    cleanup(tap.stop)
+    stock = Outsider(rig, None, "three-stock", ports=[tap.listens, stamped.listens])
+    cleanup(stock.stop)
+
+    def hears(address):
+        try:
+            stock.heard(address, Outsider.STOCK_BOUND)
+            return True
+        except TestFailure:
+            return False
+    found = [stock.finds(stamped.hash), stock.finds(to[stamped])]
+    heard = [hears(stamped.hash), hears(to[stamped])]
+    c.check("node", "a stock Reticulum 1.6.2 with its checks on, joined to both nodes of this standard, takes three-stamped's "
+                    "announces in: asked for the path to its rfed.link and to its lxmf.propagation, it holds one to each, and it hears "
+                    "both announced", all(found) and all(heard), [found, heard])
+    missed = [stock.finds(unstamped.hash), stock.finds(to[unstamped])]
+    quiet = [stock.hears_none(unstamped.hash, IDLE), stock.hears_none(to[unstamped], 0.1)]
+    passed = [[address == unstamped.hash, response] for address, response, _, _ in announces_in(tap.packets(1))
+              if address in (unstamped.hash, to[unstamped])]
+    counts = [passed.count([link, response]) for link in (True, False) for response in (False, True)]
+    c.check("node", f"and it takes none of three-unstamped's in. Asked for the same two paths, it holds neither, though the tap saw "
+                    f"the node answer for each address ({counts[1]} and {counts[3]} answers). It hears neither address announced, "
+                    f"though {counts[0]} announces of the rfed.link and {counts[2]} of the lxmf.propagation passed the tap toward it. "
+                    f"Reticulum takes an answer to its own path request in however many announces have come before it, so the "
+                    f"missing stamp is what keeps it out",
+            not any(missed) and all(quiet) and min(counts) >= 1, [missed, quiet, counts])
+
+    # ---- a Distro message and a chat each way, between a device at either node of this standard
+    d1 = ann.message_to(club.identity, "a Distro message, made at the node whose announces carry no stamp")
+    d2 = bea.message_to(club.identity, "a Distro message, made at the node whose announces carry one")
+    took_both = [sa.ask("/propagation/upload", upload(d1, pn_stamp(d1, at_least=8))),
+                 sb.ask("/propagation/upload", upload(d2, pn_stamp(d2, at_least=8)))]
+    crossed = [pushed(sb, ["/lxmf/delivery", d1], NEXT_ROUND), pushed(sa, ["/lxmf/delivery", d2], NEXT_ROUND)]
+    c.check("9", "a message for a Distro that a device uploads at either node reaches the device at the other by node peer sync, "
+                 "each way, pushed on its link with /lxmf/delivery", all_are(took_both, [True]) and all(crossed), [took_both, crossed])
+    c1 = ann.message_to(bea.identity, "a chat from ann at three-unstamped, for bea at three-stamped")
+    c2 = bea.message_to(ann.identity, "a chat from bea at three-stamped, for ann at three-unstamped")
+    took_both = [sa.ask("/propagation/upload", upload(c1, pn_stamp(c1, exactly=8))),
+                 sb.ask("/propagation/upload", upload(c2, pn_stamp(c2, exactly=8)))]
+    crossed = [pushed(sb, ["/lxmf/delivery", c1], Peer.LXMF_BOUND), pushed(sa, ["/lxmf/delivery", c2], Peer.LXMF_BOUND)]
+    c.check("8", "a chat stamped at 8 that a device uploads at either node, for the device at the other, reaches it by LXMF's own "
+                 "sync, each way, pushed on its link with /lxmf/delivery. three-unstamped's LXMF makes its peering key in the old "
+                 "form, and three-stamped's LXMF takes it", all_are(took_both, [True]) and all(crossed), [took_both, crossed])
+
+    # ---- 11: three-unstamped and the old-version node
+    rounds = logs(unstamped, f"A round with old-version node {pretty(old.old)} worked", 0, NEXT_ROUND)
+    taken = logs(old, f"[sync] new peer: {unstamped.old.hex()}", 0, NEXT_ROUND)
+    c.check("11", "three-unstamped and the old-version node are peers in section 11: three-unstamped runs its rounds with the "
+                  "rfed.node address it lists, and a round works, and the old-version node takes three-unstamped for a peer from "
+                  "its rfed.node announce", rounds and taken, [rounds, taken])
+
+    # ---- 8: LXMF's own sync each way between three-unstamped and the old-version node
+    key_made = logs(old, f"[lxmf.prop] peering key generated for {lxmf_address(unstamped).hex()}", 0, Peer.LXMF_BOUND)
+    updated = logs(unstamped, f"Peered with {RNS.prettyhexrep(to_old)}", 0, NETWORK_BOUND)
+    refused = unstamped.log_lines("Could not validate propagation node announce data")
+    c.check("8", "each node's LXMF takes the other for its peer from its lxmf.propagation announce. The old-version node reads "
+                 "three-unstamped's, which LXMF 1.3.2 makes with 8 fields, and makes its peering key at 18. LXMF 1.3.2 at "
+                 "three-unstamped takes the old-version node's, whose metadata must name the program and its version, and "
+                 "refuses no announce", key_made and updated and not refused, [key_made, updated, tails(refused[-1:])])
+    sent = client.wait_sent(number)
+    reached = pushed_reading(sa, ann, for_ann, Peer.LXMF_BOUND)
+    c.check("8", "a chat that the client of the old-version node stamps at that node's 8 and hands it, for ann at "
+                 "three-unstamped, reaches her: the old-version node's LXMF hands it on to three-unstamped's, which pushes it on "
+                 "her link with /lxmf/delivery", reached, [sent.hex(), len(sa.pushes)])
+    # LXMF offers a peer only what comes after it became one: it queues a message for the peers it has
+    # when the message comes (LXMRouter.flush_peer_distribution_queue). So ann's chat for the client
+    # goes up once three-unstamped's LXMF has taken the old-version node for its peer.
+    stranger = RNS.Identity(create_keys=False)
+    stranger.load_public_key(client.key)
+    from_ann = "a chat from ann at three-unstamped, for the client of the old-version node"
+    for_client = ann.message_to(stranger, from_ann)
+    at_unstamped, at_old = len(unstamped.lines), len(old.lines)
+    took = sa.ask("/propagation/upload", upload(for_client, pn_stamp(for_client, exactly=8)))
+    handed = logs(unstamped, f"messages to peer {RNS.prettyhexrep(to_old)} completed", at_unstamped, Peer.LXMF_BOUND)
+    # The sync is complete at three-unstamped before the old-version node has weighed the messages'
+    # stamps and stored them, and the client fetches once. The old-version node says when it has:
+    # "[lxmf.prop] processed 2 msgs: 2 stored, 0 streamed, 0 notified, 0 bad-stamp, from peer <address>".
+    stored = logs(old, f"bad-stamp, from peer {lxmf_address(unstamped).hex()}", at_old, NETWORK_BOUND)
+    fetched = came = None
+    try:
+        fetched = client.fetch()
+        client.received(from_ann)
+        came = True
+    except TestFailure as failure:
+        came = str(failure)[:200]
+    c.check("8", "a chat stamped at 8 that ann uploads at three-unstamped for the client of the old-version node reaches it: "
+                 "three-unstamped's LXMF hands it on to the old-version node's, in a sync whose peering key is in the old form, "
+                 "the old-version node stores it, and the client fetches it there",
+            same(took, [True]) and handed and stored and came is True, [took, handed, stored, fetched, came])
+
+    # ---- 8: LXMF 1.3's newer form of the propagation stamp at the old-version node
+    # LXMF 1.3 stamps a message for a propagation node over the message's hash itself, and takes a stamp
+    # in that form or in LXMF 1.1's form of 1000 rounds. The old-version node must take either too: a
+    # peer that hands it a message whose stamp it refuses is held off for 180 seconds, and the message
+    # is dropped, though the peer counts it as handed over.
+    def kept_at_old(transient_id):
+        """Of the message the old-version node stores under this transient id: [its stamp's worth in the
+        newer form, its worth in the older form, the worth its file is named with]. None if none is stored."""
+        store = os.path.join(old.folder, "lxmf_propagation", "messagestore")
+        for name in os.listdir(store):
+            if name.startswith(transient_id.hex() + "_"):
+                with open(os.path.join(store, name), "rb") as file:
+                    whole = file.read()
+                hash, stamp = RNS.Identity.full_hash(whole[:-32]), whole[-32:]
+                return [zeros(hash, stamp), zeros(workblock(hash, 1000), stamp), int(name.rsplit("_", 1)[1])]
+        return None
+
+    def fetched_by(outsider, content):
+        """Whether the stock client fetches a message with this content: [how many came, True or why not]."""
+        fetched = None
+        try:
+            fetched = outsider.fetch()
+            outsider.received(content)
+            return [fetched, True]
+        except TestFailure as failure:
+            return [fetched, str(failure)[:200]]
+
+    # The stock client of Reticulum 1.6.2 sends through three-stamped. Its LXMF stamps the chat in the
+    # newer form, at three-stamped's cost of 16. Three-stamped's LXMF hands it on to three-unstamped's,
+    # three-unstamped's to the old-version node's, and the client of the old-version node fetches it.
+    stock.ask("use_node", address=to[stamped].hex())
+    probe = "a chat from the stock LXMF 1.3.2 client, through three-stamped and three-unstamped, for the client of the old-version node"
+    at_stamped, at_unstamped, at_old = len(stamped.lines), len(unstamped.lines), len(old.lines)
+    probe_id = stock.wait_sent(stock.send(client.address, probe, key=client.key))
+    passed_on = [logs(stamped, f"messages to peer {RNS.prettyhexrep(to[unstamped])} completed", at_stamped, Peer.LXMF_BOUND),
+                 logs(unstamped, f"messages to peer {RNS.prettyhexrep(to_old)} completed", at_unstamped, Peer.LXMF_BOUND)]
+    stored = logs(old, f"0 bad-stamp, from peer {lxmf_address(unstamped).hex()}", at_old, NETWORK_BOUND)
+    kept = kept_at_old(probe_id)
+    came = fetched_by(client, probe)
+    c.check("8", "a chat that a stock LXMF 1.3.2 client sends through three-stamped, its stamp in LXMF 1.3's newer form at "
+                 "three-stamped's 16, reaches the old-version node through three-unstamped, by LXMF's own sync at each step. The "
+                 "old-version node takes its stamp and stores it, under the more of the stamp's worth in its two forms, and the "
+                 "client of the old-version node fetches it there",
+            all(passed_on) and stored and kept is not None and kept[0] >= 16 and kept[2] == max(kept[:2]) and came[1] is True,
+            [probe_id.hex(), passed_on, stored, kept, came])
+
+    # A message the old-version node refused would hold off three-unstamped's next transfer to it: the
+    # old-version node turns away its offers for 180 seconds, and three-unstamped's LXMF 1.3.2 then waits
+    # 300 before it offers again. Both are longer than the bound here.
+    again = "a second chat from ann at three-unstamped, for the client of the old-version node"
+    for_client = ann.message_to(stranger, again)
+    at_unstamped, at_old = len(unstamped.lines), len(old.lines)
+    took = sa.ask("/propagation/upload", upload(for_client, pn_stamp(for_client, exactly=8)))
+    handed = logs(unstamped, f"messages to peer {RNS.prettyhexrep(to_old)} completed", at_unstamped, Peer.LXMF_BOUND)
+    stored = logs(old, f"0 bad-stamp, from peer {lxmf_address(unstamped).hex()}", at_old, NETWORK_BOUND)
+    came = fetched_by(client, again)
+    held_off = [line for node in (old, unstamped, stamped) for line in node.log_lines("throttled")]
+    c.check("8", "and no peer is held off: the old-version node takes three-unstamped's next transfer, a chat ann uploads for "
+                 "its client, at LXMF's next sync, and the client fetches it. No node logs a hold-off in the whole run",
+            same(took, [True]) and handed and stored and came[1] is True and not held_off,
+            [took, handed, stored, came, tails(held_off[-2:])])
+
+    # A stock LXMF 1.3.2 client on Reticulum 1.6.2 can use the old-version node as its propagation node
+    # only if its Reticulum takes in the node's announce, which carries no network stamp
+    # (tests/outsider.py, --takes-unstamped). Its LXMF stamps in the newer form, at the node's 8, and
+    # the old-version node hands the chat to three-unstamped's LXMF, which takes a stamp worth 8 or more.
+    direct = Outsider(rig, None, "three-old-stock", port=old.listens, takes_unstamped=True)
+    cleanup(direct.stop)
+    c.check("node", "the second client of the old-version node is a stock LXMF client on Reticulum 1.6.2 and LXMF 1.3.2, whose "
+                    "Reticulum takes in announces without a network stamp",
+            direct.versions == ["1.6.2", "1.3.2"] and direct.takes_unstamped is True, [direct.versions, direct.takes_unstamped])
+    heard_old = None
+    try:
+        heard_old = direct.heard(to_old, Outsider.STOCK_BOUND)[2]
+    except TestFailure as failure:
+        heard_old = str(failure)[:200]
+    direct.ask("use_node", address=to_old.hex())
+    for_ann = "a chat from the stock LXMF 1.3.2 client of the old-version node, for ann at three-unstamped"
+    at_old = len(old.lines)
+    direct_id = None
+    try:
+        direct_id = direct.wait_sent(direct.send(ann.address, for_ann, key=ann.identity.get_public_key()))
+    except TestFailure as failure:
+        direct_id = str(failure)[:200]
+    logs(old, "bad-stamp, from", at_old, NETWORK_BOUND)
+    taken = [line for line in old.log_lines("bad-stamp, from", at_old) if "1 stored" in line and "0 bad-stamp" in line]
+    kept = kept_at_old(direct_id) if isinstance(direct_id, bytes) else None
+    reached = pushed_reading(sa, ann, for_ann, Peer.LXMF_BOUND)
+    c.check("8", "a stock LXMF 1.3.2 client that uses the old-version node as its propagation node, its stamp in LXMF 1.3's newer "
+                 "form at the node's 8, has its chat taken there: LXMF says it was propagated, and the node stores it under the more "
+                 "of the stamp's worth in its two forms. The node's LXMF hands it on to three-unstamped's, which takes a stamp worth "
+                 "8 or more, and three-unstamped pushes it on ann's link with /lxmf/delivery",
+            isinstance(direct_id, bytes) and len(taken) == 1 and kept is not None and kept[0] >= 8 and kept[2] == max(kept[:2])
+            and reached,
+            [heard_old, direct_id.hex() if isinstance(direct_id, bytes) else direct_id, tails(taken), kept, reached])
+    the_end(unstamped, c, sa)
+    the_end(stamped, c, sb)
+
+
+# ==============================================================================
 # wakes: section 6
 # ==============================================================================
 
@@ -2804,7 +3200,7 @@ def no_path(node, c, cleanup, late=None):
                    "have delivered a packet sent without a path (tests/stock.py)",
             told == ["asked", "try 1", "proved 1"]
             and in_turn(node, mark, "waits for a path to the wake address: the network was asked",
-                        f"Destination {pretty(nat.alias.address)} is now", f"{wake_of(nat.alias, transient_id(first))} left, "), told)
+                        took_path(nat.alias.address), f"{wake_of(nat.alias, transient_id(first))} left, "), told)
     c.check("6.3", "that packet is the wake's try 1: one packet arrives, it names the message, and Reticulum at the node has its proof",
             same(wakes, [[node.hash, transient_id(first), None]]) and nat.alias.quiet(1), wakes)
     second = message_for(nat, "the next one finds the path")
@@ -2839,7 +3235,7 @@ def no_path(node, c, cleanup, late=None):
                    f"the key together, and then the wake's first packet goes through the bridge and is proved",
             told == ["asked", "try 1", "proved 1"]
             and in_turn(node, mark, f"waits for a path to the bridge {pretty(late.address)} and for its key: the network was asked",
-                        f"Destination {pretty(late.address)} is now", f"{wake_of(lea.alias, transient_id(first))} left, ")
+                        took_path(late.address), f"{wake_of(lea.alias, transient_id(first))} left, ")
             and same(lea.alias.open(push), [node.hash, transient_id(first), None]), told)
     second = message_for(lea, "the next one goes at once")
     told = ended(node, lea.alias, transient_id(second), mark)
@@ -2968,7 +3364,7 @@ def relay_lifetimes(rig, node, c):
                    "device's wake address is announced in answer, and then the wake's first packet goes and is proved: one packet",
             told == ["asked", "try 1", "proved 1"]
             and in_turn(node, mark, "waits for a path to the wake address: the network was asked",
-                        f"Destination {pretty(ren.alias.address)} is now", f"{wake_of(ren.alias, transient_id(after))} left, ")
+                        took_path(ren.alias.address), f"{wake_of(ren.alias, transient_id(after))} left, ")
             and same(wakes[1], [node.hash, transient_id(after), None]) and ren.alias.quiet(2), [told, wakes])
     session, answer = kim.hello(node)
     c.equal("10", "after those 365 days less an hour, a device's hello finds its channel subscription ended (30 days) and its relay kept",
@@ -3426,7 +3822,7 @@ def tries_run(rig, c, cleanup):
                    "when the answer is in and not before, and it is proved. One packet arrived",
             told == ["asked", "try 1", "proved 1"]
             and in_turn(node, mark, f"{wake_of(ada.alias, transient_id(m5a))} waits for a path to the wake address: the network was asked",
-                        f"Destination {pretty(ada.alias.address)} is now", f"{wake_of(ada.alias, transient_id(m5a))} left, ")
+                        took_path(ada.alias.address), f"{wake_of(ada.alias, transient_id(m5a))} left, ")
             and same(wakes[1], [node.hash, transient_id(m5a), None]) and ada.alias.quiet(2), told)
 
     # ---- 8, further: the node that started again sends none of what it had not finished
@@ -5548,7 +5944,7 @@ def forms_run(rig, c, cleanup):
     answering = ScriptedNode(rig, "a node heard only in answer to a path request")
     mark = len(node.lines)
     answering.announce(path_response=True)
-    arrived = logs(node, f"Destination {pretty(answering.address)} is now", mark)
+    arrived = logs(node, took_path(answering.address), mark)
     answer = answering.link(node).ask("/node/offer", [])
     unknown = not node.log_lines(f"Node {pretty(answering.address)} announced itself", mark)
     c.check("9.1", "an announce that answers a path request makes no new peer, as LXMF has it for the peers it finds by itself. A "
@@ -6711,6 +7107,10 @@ MANY = 2000             # the posts of the hand-over that breaks: 2.1 MB, which 
 SLOW = 2400             # the Distro messages of the hand-over that is slow to check: under a megabyte
 ANSWER_BOUND = 11.5     # stock Reticulum gives a request up when it has had no answer for 11.3 s (tests/stock.py)
 LINK_BOUND = 60.0       # how long a check gives Reticulum to give up a link whose line is dead
+# How long a check gives the node offered to check the stamps of the slow hand-over: its own work,
+# 2,401 workblocks of 1000 rounds from LXMF's stamper. On the M1, whose Python runs under Rosetta,
+# it took 62.7 and 67.3 s with LXMF 1.3.2 and 76.5 s with LXMF 1.1.1 (REPORT.md point 304).
+CHECK_BOUND = 120.0
 
 
 def handover_run(rig, c, cleanup):
@@ -6725,7 +7125,6 @@ def handover_run(rig, c, cleanup):
     it is then all still to offer when the giver starts, and goes in one hand-over.
     """
     sys.path.insert(0, harness.REPO)
-    from LXMF import LXStamper
     from rfed import store as stores
     from rfed.settings import Settings
     M, P, E = channel("handover/m"), channel("handover/p"), channel("handover/e")
@@ -6851,13 +7250,8 @@ def handover_run(rig, c, cleanup):
     def message_for(distro, text):
         """A message for the Distro with a propagation stamp worth 3 or more, as `stock_up` takes it."""
         message = writer.message_to(distro.identity, text)
-        digest = RNS.Identity.full_hash(message)
-        workblock = LXStamper.stamp_workblock(digest, expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
-        its_stamp, worth = None, 0
-        while worth < 3:
-            its_stamp = os.urandom(32)
-            worth = LXStamper.stamp_value(workblock, its_stamp)
-        return stores.MESSAGE, distro.address, message, its_stamp, worth, digest
+        its_stamp = pn_stamp(message, at_least=3)
+        return stores.MESSAGE, distro.address, message, its_stamp, pn_stamp_value(message, its_stamp), RNS.Identity.full_hash(message)
 
     at_rest((giver, taker), 1.0)
     giver.stop()
@@ -6873,7 +7267,7 @@ def handover_run(rig, c, cleanup):
     sl = leaver.hello(taker)[0]
     left = sl.ask("/distro/unregister", leaving.address)
     sl.close()
-    taken = taker.wait_lines(handed_over, 1, taker_mark, 60.0)      # the node's own work, and no wait for the network
+    taken = taker.wait_lines(handed_over, 1, taker_mark, CHECK_BOUND)      # the node's own work, and no wait for the network
     taken_at = taker.when(handed_over, taker_mark)
     checked_for = taken_at[0] - worked_at[0] if taken_at and worked_at else 0.0
     begun = giver.log_lines(with_taker + "begins", mark)
@@ -7167,7 +7561,7 @@ def old_run(rig, c, cleanup):
             is_old and worked(first) == [0, 0, 0, 0] and same(asked[2], []) and asked[3] is None, [is_old, tails([first]), asked[1:]])
     mark = len(node.lines)
     stray.announce(version=2)
-    took_in = logs(node, f"Destination {pretty(stray.address)} is now", mark)
+    took_in = logs(node, took_path(stray.address), mark)
     c.check("11", "an old-version node that announces itself and is not listed is left alone: the node's Reticulum takes its "
                   "announce in, and the node opens no link to it and asks it nothing",
             took_in and stray.quiet(0, 2.0) and not stray.links, [took_in, len(stray.links)])
@@ -7176,7 +7570,7 @@ def old_run(rig, c, cleanup):
     hosted.set_link_established_callback(linked.append)
     mark = len(node.lines)
     rig.announce(hosted)
-    known = logs(node, f"Destination {pretty(misplaced)} is now", mark)
+    known = logs(node, took_path(misplaced), mark)
 
     # ---- three peers of this standard, each known to the node before it stores anything: a peer
     # is offered what the node stores from then on (section 9.1), and its devices are here for it
@@ -7470,15 +7864,42 @@ def after_a_round_old(node, peer):
 # ==============================================================================
 
 def pieces_run(rig, c, cleanup):
-    """Parts of the node's own code, called directly: how the hour of the hourly limit is counted,
-    the old form of a byte string, how data that ends in the middle of an item is read, what a
-    node wants of a long offer, and the ids the node remembers, at its store alone."""
+    """Parts of the node's own code, called directly: what a stamp is worth, how the hour of the
+    hourly limit is counted, the old form of a byte string, how data that ends in the middle of an
+    item is read, what a node wants of a long offer, and the ids the node remembers, at its store
+    alone."""
     import types
     sys.path.insert(0, harness.REPO)
     from RNS.vendor import umsgpack
-    from rfed import old, peers
+    from rfed import old, peers, stamps
     from rfed import store as stores
     from rfed.settings import Settings, Tier
+
+    # Stamps that LXMF itself made or weighed, for inputs made here as they were made then: posts and
+    # propagation stamps in the form today's devices make, weighed by LXMF 1.1.1, and one propagation
+    # stamp made by LXMF 1.3.2 in its own form. LXMF 1.3.2 gives worth in 256ths of a bit; the node
+    # counts whole bits.
+    def made(label, size):
+        out, n = b"", 0
+        while len(out) < size:
+            out += RNS.Identity.full_hash(f"rfed stamps {label} {n}".encode())
+            n += 1
+        return out[:size]
+    known = ["579b2b82eafba45e41f85956f8aa54d2cf0c040717a6f1b61b436bc8831c91ac",
+             "733915faaac0e3e1861d158291f9d8db348e7cbd7126c42c189e8afbecf114a6",
+             "6f1ec88d745122e77c1be40d5280a95e2d555c9cf7b1f90dc4d94bd34a8ee08a"]
+    worths = [stamps.post_worth(RNS.Identity.full_hash(made(f"channel {n}", 16) + made(f"post {n}", 40)), bytes.fromhex(s))
+              for n, s in enumerate(known)]
+    c.equal("4.2", "what a post's stamp is worth: the node gives three stamps the worth LXMF 1.1.1 gave them (0, 7 and 14), "
+                   "the whole part of what LXMF 1.3.2 gives (0.14, 7.14 and 14.96)", worths + [stamps.post_worth(b"", None)], [0, 7, 14, 0])
+    known = ["5e01d2fec69050fa277f398572bd44c045430bac9c0cf5f6fa06f94412382d28",
+             "9471c090e5eda600b24dae2f1f542db192a88ef7bc7a83dc0fa830e617457007",
+             "96b490823fa9a44499cc5004eb15cf99f33b85749eccaeb2d7b7f3bbf31a1818"]
+    worths = [stamps.propagation_worth(made(f"message {n}", 150), bytes.fromhex(s)) for n, s in enumerate(known)]
+    c.equal("8", "what a propagation stamp is worth, in either form: two that today's devices make, worth 5 and 10 to LXMF "
+                 "1.1.1 (LXMF 1.3.2 asked at a cost of 0 says 0.20 and 0.50, the worth of its own form, which it tries first), "
+                 "and one LXMF 1.3.2 made in its own form, worth 15.28 to it. A message of 112 bytes or less has no worth, "
+                 "as in LXMF", worths + [stamps.propagation_worth(made("short", 112), made("short stamp", 32))], [5, 10, 15, None])
 
     hour = peers.Allowance(1000, 5000.0)        # 1000 bytes an hour, begun at second 5000 of a clock of the check's own
     steps = [hour.left(5000.0)]
@@ -7763,6 +8184,20 @@ def real_run(rig, c, cleanup):
     c.check("11", f"the old-version node is built on this machine, at {RealOldNode.PROGRAM}", built is not None, built)
     if built is None:
         return
+    # The real nodes make no network stamp, as the old-version node in production makes none, and the
+    # node of this standard takes in what has none (--take-unstamped, its default), as production's
+    # nodes do. So in this run the rig's Reticulum checks no stamp either: it would drop every announce
+    # of the real nodes. It still stamps what it sends, and takes a stamp off an announce's app_data.
+    # UNDOCUMENTED: class attributes of RNS.Transport, which Reticulum 1.5 does not have.
+    checks = {name: getattr(RNS.Transport, name) for name in ("STAMPS_ENFORCED", "LR_STAMPS_ENFORCED")
+              if hasattr(RNS.Transport, name)}
+
+    def checks_as_saved():
+        for name, value in checks.items():
+            setattr(RNS.Transport, name, value)
+    cleanup(checks_as_saved)
+    for name in checks:
+        setattr(RNS.Transport, name, False)
     X = channel("real/x")
     real, real2 = RealOldNode(rig, "real-old-1", listens=0), RealOldNode(rig, "real-old-2", listens=1)
     fresh = Node(rig, "real-fresh", joins=[real, real2], loglevel=7).make_identity()
@@ -7770,9 +8205,9 @@ def real_run(rig, c, cleanup):
     for node in (real, real2):
         cleanup(node.stop)
         node.start("--announce-interval", "0.1")        # it announces every 6 seconds
-    # A third Reticulum instance joins real-1 and hears what it announces: to one that has just
-    # joined, a real node sends the announce of each of its addresses again, one a second.
-    listener = Outsider(rig, None, "a listener at real-1", port=real.listens)
+    # A third Reticulum instance joins real-1 and hears what it announces, unstamped as it is: to one
+    # that has just joined, a real node sends the announce of each of its addresses again, one a second.
+    listener = Outsider(rig, None, "a listener at real-1", port=real.listens, takes_unstamped=True)
     cleanup(listener.stop)
     fresh.write_settings(SYNC.format(name="fresh", node="", more=listing(real.old)))
     cleanup(fresh.stop)
@@ -8059,7 +8494,7 @@ def real_run(rig, c, cleanup):
 
 
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
-        "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
+        "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "three-nodes": three_nodes_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
         "two-wakes": two_wakes_run,
         "backup": backup_run, "backup-ask": backup_ask_run, "requests": requests_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "handover": handover_run,
         "backup-sync": backup_sync_run, "old": old_run, "pieces": pieces_run, "real": real_run}

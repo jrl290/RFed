@@ -28,14 +28,11 @@ it was.
 import time
 
 import RNS
-from LXMF import LXStamper
 
 from .link import OK, is_hash, refuse
 from .settings import POST_BYTES
+from .stamps import STAMP_BYTES, post_worth
 from .store import POST, Full
-
-STAMP_BYTES = 32        # an LXMF stamp
-STAMP_ROUNDS = 16       # expand_rounds of a post's workblock
 
 
 def post_hash(channel, post):
@@ -49,17 +46,15 @@ def post_id(hash):
 
 
 def stamp_value(hash, stamp):
-    """What a post's stamp is worth, weighed with LXMF's own stamper; 0 when there is none.
+    """What a post's stamp is worth, a whole number; 0 when there is none.
 
         material  = channel (16 bytes) followed by post
-        workblock = LXStamper.stamp_workblock(SHA-256(material), expand_rounds = 16)
-        value     = LXStamper.stamp_value(workblock, stamp)
+        workblock = 16 rounds over SHA-256(material), as LXMF's stamper makes one
+        value     = the leading zero bits of SHA-256(workblock | stamp)
+
+    stamps.py calls LXMF's stamper for both.
     """
-    if stamp is None:
-        return 0
-    # UNDOCUMENTED, in that LXMF describes no stamper calls at all. The standard names these two.
-    workblock = LXStamper.stamp_workblock(hash, expand_rounds=STAMP_ROUNDS)
-    return LXStamper.stamp_value(workblock, stamp)
+    return post_worth(hash, stamp)
 
 
 def least_worth(tier):

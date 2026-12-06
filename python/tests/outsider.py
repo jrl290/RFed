@@ -1,4 +1,5 @@
-"""A third Reticulum instance, joined to the node under test and to nothing else.
+"""A third Reticulum instance, joined to the node under test and to nothing else, or to each of
+the nodes whose ports it is given.
 
 It runs as a child of tests/run.py (the `Outsider` of tests/device.py) and
 does what any stranger on the network can do: it hears announces, and it runs
@@ -6,16 +7,30 @@ a stock LXMF client, `LXMF.LXMRouter` as LXMF publishes it, that sends through
 the node's `lxmf.propagation` and fetches from it. Nothing of RFed is in this
 program.
 
+It runs on the Reticulum and LXMF of the Python that starts it. Started by a
+Python with Reticulum 1.5 and LXMF 1.1, it makes no network stamp, and it
+stamps its messages for a propagation node in LXMF 1.1's form. On LXMF 1.3 it
+stamps them in LXMF 1.3's newer form.
+
+On Reticulum 1.6.2 it drops every announce that carries no network stamp,
+and so never learns the key of an address announced without one, such as an
+old-version node's. With --takes-unstamped it takes such announces in: its
+Reticulum's RNS.Transport.STAMPS_ENFORCED is off, as the node's own
+--take-unstamped has it. Reticulum's config has no setting for this. It then
+stands for an LXMF 1.3 client whose Reticulum takes in announces without a
+stamp, which can use an old-version node as its propagation node.
+
 It speaks JSON lines (tests/harness.py): one command a line on stdin, one
 event a line on stdout.
 
-    events    ready      its own lxmf.delivery address, and its public key
+    events    ready      its own lxmf.delivery address, its public key, and the
+                         versions of Reticulum and LXMF it runs on
               announce   every announce its Reticulum takes in
               sent       LXMF says a message was propagated: its transient id
               failed     LXMF says a message failed
               received   a message LXMF fetched and delivered to this client
 
-    commands  use_node, send, fetch, has_path, drop_path, known_key
+    commands  use_node, send, fetch, has_path, ask_path, drop_path, known_key
 """
 
 import argparse
@@ -34,13 +49,20 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--name", required=True)
     p.add_argument("--rundir", required=True)
-    p.add_argument("--port", type=int, required=True, help="where the node listens for it, on 127.0.0.1")
+    p.add_argument("--port", type=int, nargs="+", required=True, help="where the node listens for it, on 127.0.0.1; "
+                                                                     "with more than one, where each node does")
+    p.add_argument("--takes-unstamped", action="store_true", help="take in announces that carry no network stamp")
     args = p.parse_args()
 
     events = harness.Events(args.name)
     folder = os.path.join(args.rundir, args.name)
-    harness.write_rns_config(os.path.join(folder, "rns"), clients=[("to_node", args.port)], loglevel=4)
+    clients = [("to_node", args.port[0])] + [(f"to_node_{n}", port) for n, port in enumerate(args.port[1:], 2)]
+    harness.write_rns_config(os.path.join(folder, "rns"), clients=clients, loglevel=4)
     reticulum = RNS.Reticulum(configdir=os.path.join(folder, "rns"))
+    if args.takes_unstamped:
+        # Set once Reticulum has read its config, as the node sets it (rfed/node.py, set_stamps).
+        # UNDOCUMENTED: a class attribute of RNS.Transport, which Reticulum 1.5 does not have.
+        RNS.Transport.STAMPS_ENFORCED = False
 
     class Heard:
         aspect_filter = None        # every announce, whatever its address
@@ -95,6 +117,16 @@ def main():
     def has_path(address):
         return RNS.Transport.has_path(bytes.fromhex(address))
 
+    def ask_path(address, within):
+        """Ask the network for the path to an address, as `rnpath` does, and wait up to `within` seconds
+        for Reticulum to take the answer in. Returns whether it holds a path then."""
+        address = bytes.fromhex(address)
+        RNS.Transport.request_path(address)
+        ends = time.time() + within
+        while not RNS.Transport.has_path(address) and time.time() < ends:
+            time.sleep(0.05)
+        return RNS.Transport.has_path(address)
+
     def drop_path(address, bound=15.0):
         """Forget the path to an address, as `rnpath -d` does. Returns once Reticulum holds none."""
         address = bytes.fromhex(address)
@@ -111,9 +143,10 @@ def main():
         known = RNS.Identity.recall(bytes.fromhex(address))
         return known.get_public_key() if known is not None else None
 
-    events.emit("ready", address=delivery.hash, key=identity.get_public_key())
+    events.emit("ready", address=delivery.hash, key=identity.get_public_key(), versions=[RNS.__version__, LXMF.__version__],
+                takes_unstamped=not getattr(RNS.Transport, "STAMPS_ENFORCED", False))
     harness.serve_commands(events, {"use_node": use_node, "send": send, "fetch": fetch, "has_path": has_path,
-                                    "drop_path": drop_path, "known_key": known_key})
+                                    "ask_path": ask_path, "drop_path": drop_path, "known_key": known_key})
     os._exit(0)
 
 

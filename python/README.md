@@ -103,7 +103,7 @@ the license texts of what it installs in `/licenses` (`licenses/README.md`).
 
 ## The image and `deploy/`
 
-- `requirements.txt` pins what the node needs: RNS 1.5.2, LXMF 1.1.1, and
+- `requirements.txt` pins what the node needs: RNS 1.6.2, LXMF 1.3.2, and
   what those two need in turn.
 - `Dockerfile` builds the image on `python:3.13-slim`: those packages from
   PyPI, and `rfed/`, `LICENSE` and this README. Its entrypoint is the node
@@ -140,6 +140,7 @@ Each part of the standard is in one place, and each rule names its section.
 ## Running a node
 
     python -m rfed --config FOLDER [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
+                   [--no-stamp-announces] [--no-take-unstamped] [--old-peering-keys]
 
 `--config` is the node's own folder (default `~/.rfed-python`). The node keeps
 four things in it: its settings (the file `config`), its identity
@@ -154,6 +155,75 @@ Reticulum would write its default config there, which has an AutoInterface.
 With `--logfile` the node's log and Reticulum's go to that file, as Reticulum
 writes its own log to a file: past 5 MB it is moved to `FILE.1`. The log level
 is the one Reticulum's config sets, moved up by `-v` and down by `-q`.
+
+Reticulum 1.6.2 stamps the announces, path requests and link requests it
+sends, and drops those that come without a stamp. Apps on Reticulum 1.5, which
+has no stamps, or on a port of it, send theirs without one, and read a stamped
+announce's app_data with the stamp in it: 18 bytes after the one msgpack
+value. Two options decide what the node's Reticulum does with them. With
+`--no-stamp-announces` the node's announces carry no stamp, so that those apps
+can read them, and Reticulum 1.6 drops them. With `--no-take-unstamped` the
+node drops what comes without a stamp, as Reticulum 1.6 does; by default it
+takes it in, so that those apps reach it. So a node that those apps use runs
+with `--no-stamp-announces`, and a second node, listed as its peer, stamps its
+announces for devices on Reticulum 1.6. The node's path requests and link
+requests are stamped either way: Reticulum 1.5 reads a path request up to the
+stamp and no further, and a link request's stamp is its key.
+
+The node sets these in Reticulum after Reticulum has read its config, whose
+section `[stamps]` can only switch them on, and says at its start what they
+are. They are class attributes of `RNS.Transport` that Reticulum does not
+document, and the node stops at its start where one is missing. They hold in
+the node's program alone. A shared instance (`rnsd`) checks each announce and
+path request it passes on by its own settings, and `rnsd` on Reticulum 1.6.2,
+whose config can only switch its checks on, drops those without a stamp, the
+node's own announces too. So a node with `--no-stamp-announces`, or one that
+must take in what comes without a stamp, runs a Reticulum instance of its own
+rather than joining `rnsd`. Link requests to the node's addresses are the
+node's to check, on a shared instance too.
+
+LXMF 1.3 makes the peering key it offers another propagation node in a new
+form, over the key material alone, and takes a key in either form. LXMF 1.1
+and the old-version node check only the old form, over the key material
+expanded to a workblock of 25 rounds, and refuse a key in the new one. With
+`--old-peering-keys` the node's LXMF makes its keys in the old form, which all
+three take; without it, the default, LXMF makes them in its own new form. LXMF
+keeps the key it made with a peer and makes no other when the peer refuses
+it, so a node turns this on before it first makes a key for such a peer. The
+node sets it in LXMF (`LXMF.LXStamper`, also undocumented) as it sets
+Reticulum's switches, and stops at its start where LXMF lacks it.
+
+A key in the old form costs more to make. On one core of an M1, eight keys at
+18, the old-version node's peering cost, took 1.3 to 23.3 s, 12.5 s on
+average, and three at 23.2, LXMF 1.3's own, took 59, 88 and 303 s. Reticulum
+1.6.2 makes a stamp on one core on macOS, and on all of them on Linux at a
+cost of 14 or more. LXMF makes its key for a peer at the cost that peer
+announces, as the old-version node does, and checks a key it is offered
+against its own `peering_cost`. So a node whose LXMF peers with the
+old-version node, or with a node that runs with `--old-peering-keys`, sets
+`peering_cost` under `[propagation]` to 18, the old-version node's own; left
+out, it is LXMF's.
+
+LXMF 1.3 also takes another propagation node for its peer only from an
+announce whose metadata names its implementation and its version. LXMF 1.1
+puts neither there, so LXMF 1.3 offers it nothing whatever the key's form.
+The old-version node puts both there in builds that have RFed's commit
+`5448240`: its program's name, `rfed`, and its version. LXMF refuses an
+announce without them ("Could not validate propagation node announce data:
+Invalid announce data: No implementation name in metadata", at log level 6),
+and never syncs with a node whose announce it has not taken, even one listed
+in its `static_peers`. Offers still come the other way: LXMF takes an offer
+from a node that is not its peer unless `from_static_only` is set.
+
+LXMF 1.3.2 also never syncs with a node in its `static_peers` whose identity
+Reticulum did not know when LXMF started, such as a node it had not heard
+before: it makes the peering key, and from then on each sync stops at "Could
+not request sync to peer … since its identity could not be recalled." It
+still takes that node's offers. LXMF's autopeering (`autopeer`, on unless
+set off) takes a node within `autopeer_maxdepth` hops for its peer when its
+announce comes, with its identity, and syncs with it, but offers it only the
+messages that come after: LXMF queues a message for the peers it has when the
+message comes.
 
 Every request a device makes is in the log (`rfed/requestlog.py`), with its
 path, the device, the link, how long after it arrived it was answered, and the
@@ -232,11 +302,12 @@ hour together `channel_sync_limit_mb` (megabytes of 1,000,000 bytes).
 LXMF's own settings stay LXMF's. They go in a section `[propagation]`, each
 under the name LXMF's own daemon (`lxmd`) reads it by, and one that is left
 out is left to LXMF, but for the store, 500 MB as `lxmd` has it, and the
-flexibility: left out, it is 8, where LXMF's own is 3. So LXMF keeps asking
-its cost of 16, which any LXMF client stamps for, and takes a stamp worth 8
-or more: a device of this standard stamps at 8, and LXMF hands a peer only
-what that peer takes, so the 8 is what lets such a chat go on from one node
-to the next (`RFed.md` section 8):
+stamp cost and its flexibility: left out, they are 16 and 8. LXMF 1.3 asks
+22.5 with a flexibility of 3; 16 is what LXMF 1.1 asked, and what today's
+apps stamp for. So LXMF takes a stamp worth 8 or more: a device of this
+standard stamps at 8, and LXMF hands a peer only what that peer takes, so
+the 8 is what lets such a chat go on from one node to the next (`RFed.md`
+section 8):
 
     [propagation]
     propagation_message_max_accepted_size = 256     # kilobytes
@@ -328,6 +399,38 @@ this standard with LXMF's settings as the node sets them, 16 less 8 (section
 other; LXMF carries it there by its own sync, and hands it to no node that
 sets LXMF's flexibility to LXMF's own 3, which then asks 13. It takes about
 two minutes, nearly all of them LXMF's own rounds of 24 seconds.
+
+`python tests/run.py --only three-nodes` is the run of the node's three
+options, with three nodes. One node of this standard runs with none of them:
+it stamps its announces, and its LXMF makes peering keys in LXMF 1.3's form.
+A second runs with `--no-stamp-announces` and `--old-peering-keys`, and lists
+the first and the old-version node as its peers. Both set LXMF's
+`peering_cost` to 18. The old-version node is the program `RFED_OLD_NODE`
+names, with LXMF's settings as this repository's `rust/rfed-nas.config` has
+them, and a stock LXMF client of Reticulum 1.5 and LXMF 1.1 joins it, on the
+Python `RFED_OLD_PYTHON` names; where either is missing, the run's second
+check fails and the rest of it is left out. The rig's own Reticulum stands for the
+apps of Reticulum 1.5: it makes no stamp, checks none, and reads an
+announce's app_data whole. To it each announce of the second node's
+`rfed.link` and `lxmf.propagation` holds exactly one msgpack value, and each
+of the first node's holds the stamp's 18 bytes after it. A stock Reticulum
+1.6.2 with its checks on, joined to both nodes of this standard, gets a path
+to the first node's two addresses and hears them announced, and takes in
+none of the second node's announces or answers, which a tap sees pass on
+their way to it. A message for a Distro and a chat cross each way between a
+device at either node of this standard, and a chat crosses each way between
+a device at the second node and the old-version node's client, by LXMF's
+peering between the two nodes. The stock Reticulum's LXMF client, on LXMF
+1.3.2, sends a chat through the first node with its stamp in LXMF 1.3's
+newer form. It reaches the old-version node through the second node, the
+old-version node takes it, and its client fetches it; no node holds a peer
+off. A second stock client of Reticulum 1.6.2 and LXMF 1.3.2 joins the
+old-version node and uses it as its propagation node. A stock Reticulum
+1.6.2 drops that node's announces, which carry no stamp, so this client runs
+with `--takes-unstamped` (`outsider.py`). Its chat, stamped in the newer
+form, is taken there and reaches a device at the second node. The run also starts the node on a Reticulum
+or an LXMF that lacks one of the attributes the node sets, and the node
+stops. It takes about four and a half minutes on the M1.
 
 `tests/bridges.py` holds the checks of today's two push bridges, the Rust
 programs `apns-bridge` and `fcm-bridge` of RFed-rust, which take section 6.4
@@ -443,3 +546,42 @@ points it, `DEVICE=<serial> LOG=<file> android.sh start` runs it over the
 USB cable, and `back` puts the package, the data and the radios back as
 they were and compares every file. Read the store versions of the two
 builds first, as `phone.sh` says.
+
+### The released apps with the three nodes (`tests/apps/rig.sh`)
+
+A run with real devices: apps that have not been updated, with the nodes on
+Reticulum 1.6.2 and LXMF 1.3.2. `REPORT.md`, point 308, tells what it
+showed. `tests/apps/rig.sh` starts the rig on one Mac as production has it:
+Reticulum-rust's `rnsd` as the gateway, then the old-version node
+(`OLD_NODE`), today's node with `--no-stamp-announces --old-peering-keys`,
+the new node, and `push_stand_in.py` in a push bridge's place. The stand-in
+holds no push keys and pushes nothing; it logs each token and each wake as a
+bridge gets it. `stock_device.py` is a device on stock Reticulum and LXMF,
+driven through a control port on 127.0.0.1. `lan_relay.py` lets a tablet on
+the house network reach the gateway's listener for devices.
+
+```
+tests/apps/rig.sh start                                      # the gateway first; `rig.sh status` gives the nodes' addresses
+tests/apps/phone.sh before; tests/apps/phone.sh point <today's node's identity> 47330
+DEVICE=<serial> LOG=<file> tests/apps/android.sh start
+IPAD=<id> tests/apps/ipad.sh before
+IPAD=<id> tests/apps/ipad.sh point <the old-version node's identity> <this Mac's address> 47332
+IPAD=<id> tests/apps/ipad.sh start
+../.venv/bin/python tests/apps/stock_device.py serve --folder <F> --gateway 47330 --propagation-node <the new node's lxmf.propagation>
+...
+IPAD=<id> tests/apps/ipad.sh stop; IPAD=<id> tests/apps/ipad.sh back; tests/apps/phone.sh back
+tests/apps/rig.sh stop
+```
+
+`IPAD` is devicectl's identifier for the iPad. `ipad.sh` reaches the app's
+two folders only for a build installed by Xcode or devicectl, on an iPad
+with no passcode. It puts files back by copying over what is there, never
+with devicectl's `--remove-existing-content`, which empties the folder
+that holds the destination; a file the app made during the run therefore
+stays, and `back` lists it.
+
+Android freezes an app that is in the background with the screen off. A
+broadcast to the app's debug receiver thaws it, and the released app then
+drops its TCP interface for 5 seconds (point 308). Before a send that
+should go direct, send `--es op status`, wait for "transitioned online" in
+the app's log, and then send.

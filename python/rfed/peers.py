@@ -76,13 +76,13 @@ import time
 import traceback
 
 import RNS
-from LXMF import LXStamper
 from RNS.vendor import umsgpack
 
 from .channels import STAMP_BYTES, least_worth, post_hash, post_id, stamp_value
 from .distros import MARK, message_hash, message_id
 from .link import Held, Moving, is_count, is_hash, refuse
 from .settings import HOLD_OFF, ROUND_WAIT, VERSION
+from .stamps import propagation_worth
 from .store import LOOKED_UP_AT_ONCE, MESSAGE, POST, SYNC, Full
 
 HOUR = 3600.0       # what the limit for all hand-overs together is counted over (section 9.2)
@@ -578,7 +578,7 @@ class Peers:
             a Distro message (distro true):
                 id = first 16 bytes of SHA-256(item)
                 the item must begin with hash, or with the mark and then hash
-                a stamp of 32 bytes: LXStamper.validate_pn_stamp(item | stamp, cost)
+                a stamp of 32 bytes: LXMF's propagation stamp over the item, worth at least cost
                 no stamp: passes only where that cost is 0
 
             in both cases the node must have asked for the item on this link: an entry it
@@ -613,10 +613,8 @@ class Peers:
                 return f"it has no stamp, and LXMF asks {cost} here", False
             worth = 0
         else:
-            # UNDOCUMENTED function `LXStamper.validate_pn_stamp`: LXMF documents no stamper calls. The
-            # standard names this one. Its third answer is what the stamp is worth, None when it does not pass.
-            worth = LXStamper.validate_pn_stamp(item + stamp, cost)[2]
-            if worth is None:
+            worth = propagation_worth(item, stamp)      # as stamps.py weighs LXMF's propagation stamp
+            if worth is None or worth < cost:
                 return f"its stamp is not worth the {cost} LXMF asks here", False
         return None, self.keep(hash, True, SYNC if marked else MESSAGE, id, body, stamp, worth, digest, source=source)
 
@@ -1001,9 +999,11 @@ class Round:
         if receipt is False:
             failed("could not leave")
         elif receipt.packet_receipt is not None:
-            # UNDOCUMENTED attribute `RequestReceipt.packet_receipt`, as in Links._push: RNS 1.5.2
+            # UNDOCUMENTED attribute `RequestReceipt.packet_receipt`, as in Links._push: RNS 1.5
             # never calls `failed_callback` for a request that left in one packet and is not
             # answered. The packet's own receipt times out at the timeout RNS gave the request.
+            # RNS 1.6 reports it from that callback itself; the one set here replaces it, and a
+            # round ends once either way.
             receipt.packet_receipt.set_timeout_callback(
                 lambda packet_receipt: failed("was not answered within Reticulum's request timeout"))
         else:

@@ -42,6 +42,8 @@ the real program, across real restarts, with no test switch in the node.
 """
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -57,7 +59,6 @@ import LXMF
 import RNS
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from LXMF import LXStamper
 from RNS.vendor import umsgpack
 
 import harness
@@ -69,6 +70,25 @@ QUIET = 0.5     # how long a check waits to see that nothing arrives
 # noted its request (Link.request sends first; tests/stock.py shows it), which only something
 # with no distance at all can bring about. Nothing real is that near.
 DISTANCE = 0.05
+
+
+def said(text):
+    """What a wait on a program's lines looks for: a line that holds `text`, or one that `text`
+    says yes to when it is a test of a line, as `took_path` gives."""
+    return text if callable(text) else (lambda line: text in line)
+
+
+def took_path(address):
+    """Reticulum's own line when it takes in a path to `address`, at its log level 7. Reticulum 1.5
+    writes "Destination <address> is now N hops away via ..."; Reticulum 1.6 writes what the
+    announce's stamp is worth after the address, as in "Destination <address> (v:25) is now". So a
+    line is taken when it names the address so and says "is now" after it."""
+    head = f"Destination {RNS.prettyhexrep(address)}"
+
+    def took(line):
+        at = line.find(head)
+        return at >= 0 and " is now " in line[at + len(head):]
+    return took
 
 
 class Rig:
@@ -172,13 +192,16 @@ class Rig:
 class Node:
     """The node under test: the real program, in a folder of its own."""
 
-    def __init__(self, rig, name, settings=None, outside=False, loglevel=None, listens=None, joins=(), shared=False):
+    def __init__(self, rig, name, settings=None, outside=False, loglevel=None, listens=None, joins=(), shared=False,
+                 options=()):
         """`listens` is a number, 0 or more: the node then listens for other nodes, each of which
         joins it by naming it in its own `joins`. Start a node before the ones that join it.
         With `shared` the node has no Reticulum of its own: a stock instance in a process of the
-        rig holds the interfaces (tests/shared.py), and the node joins it as a program does."""
+        rig holds the interfaces (tests/shared.py), and the node joins it as a program does.
+        `options` go to the program after its folders (`--no-stamp-announces`)."""
         self.rig = rig
         self.name = name
+        self.options = list(options)
         # With `shared`: the instance's name and its two ports, and the instance once it runs.
         self.shared = (f"rfed-check-{rig.port}", rig.port + 3, rig.port + 4) if shared else None
         self.instance = None
@@ -231,7 +254,7 @@ class Node:
     source = harness.REPO
 
     def command(self):
-        arguments = ["--config", self.folder, "--rnsconfig", self.rnsconfig]
+        arguments = ["--config", self.folder, "--rnsconfig", self.rnsconfig] + self.options
         if self.hour is None:
             return [sys.executable, "-u", "-m", "rfed"] + arguments
         short = "import sys, rfed.peers, rfed.__main__; rfed.peers.HOUR = float(sys.argv.pop(1)); rfed.__main__.main()"
@@ -321,8 +344,8 @@ class Node:
             self.wrote.notify_all()
 
     def wait_log(self, text, bound, mark=0):
-        """The first line the program writes, from line `mark` on, that holds `text`."""
-        return self.wait_line(lambda line: text in line, bound, mark, f"\"{text}\"")
+        """The first line the program writes, from line `mark` on, that holds `text` (see `said`)."""
+        return self.wait_line(said(text), bound, mark, f"\"{text}\"" if type(text) is str else "the line that was waited for")
 
     def wait_line(self, wanted, bound, mark=0, what="the line that was waited for"):
         """The first line the program writes, from line `mark` on, that `wanted` says yes to."""
@@ -336,8 +359,9 @@ class Node:
         return found[0]
 
     def log_lines(self, text, mark=0):
+        wanted = said(text)
         with self.wrote:
-            return [line for line in self.lines[mark:] if text in line]
+            return [line for line in self.lines[mark:] if wanted(line)]
 
     def when(self, text, mark=0):
         """When the program wrote each line that holds `text`, from line `mark` on."""
@@ -355,7 +379,7 @@ class Node:
     def learns_path(self, address, mark=0, bound=NETWORK_BOUND):
         """Wait until the node's Reticulum has taken in a path to `address`, from its line `mark` on.
         Reticulum says so in its own log, at its log level 7 (`loglevel` of this node)."""
-        return self.wait_log(f"Destination {RNS.prettyhexrep(address)} is now", bound, mark)
+        return self.wait_log(took_path(address), bound, mark)
 
     def stop(self):
         """Tell the program to stop (SIGTERM). Returns how it went, in words."""
@@ -768,22 +792,41 @@ def channel(name):
     return RNS.Identity.full_hash(name.encode("utf-8"))[:16]
 
 
+def workblock(hash, rounds):
+    """An LXMF workblock, written from its definition (RFed.md section 4.2) and not made with LXMF's
+    stamper, which the node calls, so the checks hold the node's weighing to the definition:
+    `rounds` blocks of 256 bytes of HKDF-SHA256 (RFC 5869), block n made from `hash` with the
+    salt SHA-256(hash | msgpack(n)). LXMF 1.1 and today's apps make it so."""
+    blocks = b""
+    for n in range(rounds):
+        salt = hashlib.sha256(hash + umsgpack.packb(n)).digest()
+        key, block = hmac.new(salt, hash, hashlib.sha256).digest(), b""
+        for i in range(1, 9):
+            block = hmac.new(key, block + bytes([i]), hashlib.sha256).digest()
+            blocks += block
+    return blocks
+
+
+def zeros(workblock, stamp):
+    """What a stamp is worth against a workblock: the leading zero bits of SHA-256(workblock | stamp)."""
+    return 256 - int.from_bytes(hashlib.sha256(workblock + stamp).digest(), "big").bit_length()
+
+
 def stamp_value(channel, post, stamp):
     """What a stamp is worth for a post (section 4.2), worked out as a device would."""
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(channel + post), expand_rounds=16)
-    return LXStamper.stamp_value(workblock, stamp)
+    return zeros(workblock(RNS.Identity.full_hash(channel + post), 16), stamp)
 
 
 def stamp(channel, post, exactly=None, at_least=None):
     """An LXMF stamp for a post, worth `exactly` so much, or `at_least` so much.
 
         material  = channel (16 bytes) followed by post
-        workblock = LXStamper.stamp_workblock(SHA-256(material), expand_rounds = 16)
+        workblock = 16 rounds over SHA-256(material)
     """
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(channel + post), expand_rounds=16)
+    block = workblock(RNS.Identity.full_hash(channel + post), 16)
     while True:
         candidate = os.urandom(32)
-        worth = LXStamper.stamp_value(workblock, candidate)
+        worth = zeros(block, candidate)
         if worth == exactly or (at_least is not None and worth >= at_least):
             return candidate
 
@@ -819,23 +862,29 @@ MARK = b"rfed.distro.sync"      # the 16 ASCII bytes in front of a Distro Sync m
 
 
 def pn_stamp(data, exactly=None, at_least=None):
-    """An LXMF propagation stamp for `data`, worth `exactly` so much, or `at_least` so much. `data` is
-    a message without its stamp, or for Distro Sync the mark and the message together.
+    """An LXMF propagation stamp for `data` in the form today's apps make, worth `exactly` so much, or
+    `at_least` so much. `data` is a message without its stamp, or for Distro Sync the mark and the
+    message together.
 
-        workblock = LXStamper.stamp_workblock(SHA-256(data), expand_rounds = LXMF's 1000 for a propagation stamp)
-    """
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(data), expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
+        workblock = 1000 rounds over SHA-256(data), LXMF 1.1's form
+
+    The stamp is worth the more of its two forms, as the node weighs it (pn_stamp_value), and the
+    1000-round form is the one worth that: LXMF 1.1.1 weighs that form alone, and refuses a peer's
+    message whose stamp only the newer form makes worth enough."""
+    hash = RNS.Identity.full_hash(data)
+    block = workblock(hash, 1000)
     while True:
         candidate = os.urandom(32)
-        worth = LXStamper.stamp_value(workblock, candidate)
-        if worth == exactly or (at_least is not None and worth >= at_least):
+        worth = zeros(block, candidate)
+        if worth >= zeros(hash, candidate) and (worth == exactly or (at_least is not None and worth >= at_least)):
             return candidate
 
 
 def pn_stamp_value(data, stamp):
-    """What a propagation stamp is worth for `data`, worked out as LXMF does."""
-    workblock = LXStamper.stamp_workblock(RNS.Identity.full_hash(data), expand_rounds=LXStamper.WORKBLOCK_EXPAND_ROUNDS_PN)
-    return LXStamper.stamp_value(workblock, stamp)
+    """What a propagation stamp is worth for `data`: the more of its two forms, LXMF 1.1's workblock
+    of 1000 rounds and LXMF 1.3's, which is the hash itself (section 5.5)."""
+    hash = RNS.Identity.full_hash(data)
+    return max(zeros(workblock(hash, 1000), stamp), zeros(hash, stamp))
 
 
 def lxmf_app_data(name):
@@ -1454,10 +1503,10 @@ class RealOldNode(Node):
 [peering]
 {peering}
 [policy.default]
-  stamp_cost = 0
-"""
+{policy}"""
+    POLICY = "  stamp_cost = 0\n"       # the program's cost for posts, and for LXMF's propagation stamps
 
-    def __init__(self, rig, name, listens, node="", peering=""):
+    def __init__(self, rig, name, listens, node="", peering="", policy=POLICY):
         self.rig = rig
         self.name = name
         self.outside = None
@@ -1473,12 +1522,13 @@ class RealOldNode(Node):
         self.times = []
         self.wrote = threading.Condition()
         os.makedirs(self.folder)
-        self.settings(node, peering)
+        self.settings(node, peering, policy)
 
-    def settings(self, node="", peering=""):
-        """Write the program's settings: the Reticulum part is always the rig's, and `node` and
-        `peering` are lines for those two sections of the program's own."""
-        self.write_settings(self.SETTINGS.format(listens=self.listens, rig=self.rig.port, name=self.name, node=node, peering=peering))
+    def settings(self, node="", peering="", policy=POLICY):
+        """Write the program's settings: the Reticulum part is always the rig's, and `node`,
+        `peering` and `policy` are lines for those three sections of the program's own."""
+        self.write_settings(self.SETTINGS.format(listens=self.listens, rig=self.rig.port, name=self.name, node=node, peering=peering,
+                                                 policy=policy))
 
     @classmethod
     def built(cls):
@@ -1608,17 +1658,23 @@ class OldDevice:
 class Outsider:
     """A third Reticulum instance, in a process of its own, joined to the node and to nothing else.
     It hears what the node sends into the network, and holds a stock LXMF client (tests/outsider.py).
-    With `port`, it is joined to whatever listens there instead (a `Peer`)."""
+    With `port`, it is joined to whatever listens there instead (a `Peer`); with `ports`, to each of
+    them. With `python`, it runs on that Python's Reticulum and LXMF rather than the rig's. With
+    `takes_unstamped`, its Reticulum takes in announces that carry no network stamp."""
 
     STOCK_BOUND = 90.0      # LXMF's client works in rounds of 4 seconds and makes its stamps itself: not a network wait
 
-    def __init__(self, rig, node, name, port=None):
+    def __init__(self, rig, node, name, port=None, ports=None, python=None, takes_unstamped=False):
         self.name = name
-        self.child = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "outsider.py"), "--name", name,
-                                             "--rundir", rig.log.rundir, "--port", str(port or node.outside)], name)
+        ports = ports or [port or node.outside]
+        self.child = harness.Child(rig.log, [python or sys.executable, "-u", os.path.join(harness.HERE, "outsider.py"), "--name",
+                                             name, "--rundir", rig.log.rundir] + (["--takes-unstamped"] if takes_unstamped else [])
+                                   + ["--port"] + [str(each) for each in ports], name)
         ready = self.child.wait_event("ready", START_BOUND)
         self.address = bytes.fromhex(ready["address"])      # the client's own lxmf.delivery address
         self.key = bytes.fromhex(ready["key"])
+        self.versions = ready["versions"]                   # of the Reticulum and LXMF it runs on
+        self.takes_unstamped = ready.get("takes_unstamped")
         self.sent = 0
 
     def stop(self):
@@ -1634,6 +1690,11 @@ class Outsider:
 
     def hears_none(self, address, within):
         return self.child.no_event("announce", within, address=address.hex())
+
+    def finds(self, address, within=NETWORK_BOUND):
+        """Whether this instance holds a path to `address` once it has asked the network for one and
+        waited up to `within` seconds for the answer."""
+        return self.ask("ask_path", within + NETWORK_BOUND, address=address.hex(), within=within)
 
     def send(self, to, content, key=None):
         """Hand the stock client one message for `to`, to send through the propagation node it uses.

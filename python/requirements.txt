@@ -1,7 +1,7 @@
 # What the node needs, at the versions its checks ran with (REPORT.md). RNS and LXMF are
 # installed from PyPI as they are published; the other four are what they need in turn.
-rns==1.5.2
-lxmf==1.1.1
+rns==1.6.2
+lxmf==1.3.2
 cryptography==49.0.0
 cffi==2.0.0
 pycparser==3.0

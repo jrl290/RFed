@@ -56,7 +56,7 @@ import bridges
 import harness
 from across import ASK, LOOK_BOUND, MEMORY_LIMIT, SETTINGS, access, write_far
 from device import (QUIET, Alias, Device, Distro, Node, Rig, RustBridge, channel, pn_stamp, post_hash, proof_time, stamp, stamp_value,
-                    transient_id, unpack, upload, wake_id)
+                    took_path, transient_id, unpack, upload, wake_id)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
 from run import (HELLO, at_rest, ended, fetch, gave, gave_in_all, hosting, listing, logs, not_given_live, pretty, register, relay,
                  seconds_in, subscribe, tails, the_end, wake_of)
@@ -286,7 +286,7 @@ def fresh_way(c, far, bridge, alias, hash, mark, told, two_hops):
     about = wake_of(alias, hash)
     left, failed = far.log_lines(about + " left, ", mark), far.log_lines(about + " was not proved, ", mark)
     left_at, done_at = far.when(about + " left, ", mark), far.when(about + " was proved, ", mark) + far.when(about + " was not delivered", mark)
-    ways = far.log_lines(f"Destination {pretty(bridge.address)} is now", mark)
+    ways = far.log_lines(took_path(bridge.address), mark)
     T = seconds_in(failed[0], "Reticulum gave") if failed else None
     waited = seconds_in(left[1], "try 2,") if len(left) >= 2 else None
     took = round(done_at[0] - left_at[0], 1) if done_at and left_at else None
@@ -434,7 +434,7 @@ def the_parts(rig, c, cleanup, far, near, kind, source, clock, since, times, ask
         time.sleep(1.0 - time.time() % 1.0)
         bridges.introduce(near, c, bridge, bridge_marks[near])
         time.sleep(QUIET)       # what the near node's Reticulum sent on to the far node has arrived by now
-        ways = far.log_lines(f"Destination {pretty(bridge.address)} is now", bridge_marks[far])
+        ways = far.log_lines(took_path(bridge.address), bridge_marks[far])
         sent_on = near.log_lines("answering waiting discovery path request", bridge_marks[near])
         c.check("6.3", "(the way that fails, on purpose: REPORT.md, point 214) each node learnt the bridge's rfed.push by asking the "
                        "network, the near node in the second after the far node. The near node's Reticulum, with its transport "
@@ -602,7 +602,7 @@ def the_parts(rig, c, cleanup, far, near, kind, source, clock, since, times, ask
                     + (f"; the most `ps` showed of it: {load['most']} MB" if load["most"] is not None else "") + ")"
                     + (f", it used {load['cpu']} of processor time, and the computer's load averages are {load['load']}" if load["cpu"] else "")
                     + f". The run would have stopped it at {load['limit']} MB", held and max(held) < load["limit"], load)
-    ways = {node: node.log_lines(f"Destination {pretty(bridge.address)} is now", bridge_marks[node]) for node in (far, near)}
+    ways = {node: node.log_lines(took_path(bridge.address), bridge_marks[node]) for node in (far, near)}
     onward = [line for node in (far, near) for line in node.log_lines("answering waiting discovery path request")]
     if ask:
         c.check("6.3", f"(the way that fails, on purpose) at the end the far node's way to the bridge's rfed.push is the one hop over "

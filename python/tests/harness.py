@@ -119,6 +119,18 @@ def write_rns_config(configdir, *, servers=(), clients=(), loglevel=5, far=None,
         "[logging]",
         f"  loglevel = {loglevel}",
         "",
+        # Reticulum 1.6 stamps every announce, path request and link request it sends, and
+        # drops or refuses what arrives without a stamp. At its default costs an address's
+        # first announce waits for a stamp worth 25 bits: four of them took 26 to 98 s of one
+        # core of an M1. Here every instance makes and checks its stamps as always, at 8 bits.
+        # Reticulum 1.5 has no such section and ignores it.
+        "[stamps]",
+        "  destination_value = 8",
+        "  destination_cost = 8",
+        "  pr_value = 8",
+        "  pr_cost = 8",
+        "  lr_cost = 8",
+        "",
         "[interfaces]",
     ]
     for name, port in servers:

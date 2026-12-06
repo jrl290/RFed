@@ -24,11 +24,11 @@ import traceback
 
 import LXMF
 import RNS
-from LXMF import LXStamper
 from LXMF.LXMPeer import LXMPeer
 from RNS.vendor import umsgpack
 
 from .link import OK, refuse
+from .stamps import STAMP_BYTES, propagation_worth
 from .store import Full
 
 
@@ -44,8 +44,9 @@ class Router(LXMF.LXMRouter):
 
     rfed = None     # the `Propagation` this router belongs to
 
-    def lxmf_propagation(self, lxmf_data, *args, stamp_value=None, stamp_data=None, refuses=False, **kwargs):
-        """`refuses` is RFed's own argument: the caller can refuse the message to its sender."""
+    def lxmf_propagation(self, lxmf_data, *args, stamp_value=None, stamp_data=None, refuses=False, worth=None, **kwargs):
+        """`refuses` and `worth` are RFed's own arguments: the caller can refuse the message to its
+        sender, and has weighed its stamp already (stamps.py)."""
         def keep():
             return super(Router, self).lxmf_propagation(lxmf_data, *args, stamp_value=stamp_value, stamp_data=stamp_data, **kwargs)
 
@@ -55,7 +56,7 @@ class Router(LXMF.LXMRouter):
             # fetched for itself) come without a stamp. They are LXMF's alone.
             return keep()
         try:
-            return self.rfed.take_in(lxmf_data, stamp_data, stamp_value, keep)
+            return self.rfed.take_in(lxmf_data, stamp_data, keep, worth)
         except Full as full:
             if refuses:
                 raise       # on the device's link the request is answered `failed` (section 10)
@@ -73,7 +74,7 @@ class Propagation:
         self.store = store
         self.intake = threading.Lock()      # held while LXMF's list of stored messages is changed or read from here
         # Section 5.3: distros.py puts its `catch` here. Until then no address is a Distro Address.
-        self.catch = lambda message, stamp, worth, hash: None
+        self.catch = lambda message, stamp, hash, worth: None
         # LXMF keeps everything of its own under `folder`/lxmf. Its settings
         # are those of the node's `[propagation]` section, each under the name
         # lxmd reads it by; one that is left out is left to LXMF, but for the
@@ -97,8 +98,12 @@ class Propagation:
     def announced(self):
         """(cost, flexibility, limit): what the node's `lxmf.propagation` announce says of a
         propagation stamp's cost and its flexibility, and of the largest message, in kilobytes."""
+        # UNDOCUMENTED method `LXMRouter.get_propagation_node_app_data`: LXMF documents no way
+        # to ask what it announces, and a device reads the costs here.
         said = umsgpack.unpackb(self.router.get_propagation_node_app_data())
-        # 5: [stamp cost, its flexibility, the peering cost]. 3: the limit for one message, in kilobytes.
+        # 5: [stamp cost, its flexibility, the peering cost], rounded up to whole numbers by
+        # LXMF 1.3, which are exact here: the node's settings take whole numbers only.
+        # 3: the limit for one message, in kilobytes.
         return said[5][0], said[5][1], said[3]
 
     def asks(self):
@@ -121,9 +126,10 @@ class Propagation:
     def _upload(self, caller, data):
         """[timebase, [message]]: LXMF's upload value with one message, its propagation stamp at its end.
 
-        Handled as LXMF handles a client's upload: LXMF's stamper checks the
-        stamp, and LXMF's router takes the message in. A message LXMF already
-        has is answered [true] as well, as LXMF proves a client's upload.
+        Handled as LXMF handles a client's upload: the stamp is checked, as
+        stamps.py weighs LXMF's propagation stamp, and LXMF's router takes the
+        message in. A message LXMF already has is answered [true] as well, as
+        LXMF proves a client's upload.
         """
         if not (type(data) is list and len(data) == 2 and type(data[0]) is float
                 and type(data[1]) is list and len(data[1]) == 1 and type(data[1][0]) is bytes):
@@ -132,12 +138,12 @@ class Propagation:
         cost, limit = self.asks()
         if len(stamped) > limit:
             return refuse("too_large")
-        # UNDOCUMENTED function `LXStamper.validate_pn_stamp`: LXMF documents no stamper calls. The standard names this one.
-        transient_id, message, value, stamp = LXStamper.validate_pn_stamp(stamped, cost)
-        if transient_id is None:
+        message, stamp = stamped[:-STAMP_BYTES], stamped[-STAMP_BYTES:]
+        value = propagation_worth(message, stamp)
+        if value is None or value < cost:
             return refuse("stamp_invalid")
         try:
-            self.router.lxmf_propagation(message, stamp_value=value, stamp_data=stamp, refuses=True)
+            self.router.lxmf_propagation(message, stamp_value=value, stamp_data=stamp, refuses=True, worth=value)
         except Full as full:
             RNS.log(f"A message for a Distro was refused: {full}", RNS.LOG_WARNING)
             return refuse("failed")
@@ -183,10 +189,10 @@ class Propagation:
 
     # ---- What RFed does when LXMF takes in a message ----------------------------
 
-    def take_in(self, message, stamp, worth, keep):
-        """LXMF has taken in a message, from a device or from a peer, and has checked its stamp:
-        `worth` is what LXMF found the stamp to be worth. `keep()` lets LXMF store the message as
-        usual, and says whether it was new to LXMF.
+    def take_in(self, message, stamp, keep, worth=None):
+        """LXMF has taken in a message, from a device or from a peer, and has checked its stamp.
+        `keep()` lets LXMF store the message as usual, and says whether it was new to LXMF.
+        `worth` is what the stamp is worth, where the caller has weighed it already.
 
             1. The destination is a Distro Address registered here: RFed takes the
                message (section 5.3). LXMF does not keep it.
@@ -203,7 +209,7 @@ class Propagation:
         # takes it once, here. A Distro message's id is made from it (section 5.3),
         # and a wake names the message by it (section 6.3).
         hash = RNS.Identity.full_hash(message)
-        taken = self.catch(message, stamp, worth, hash)     # 1
+        taken = self.catch(message, stamp, hash, worth)     # 1
         if taken is not None:
             return taken
         # One message can come in on two links at once. The lock lets LXMF

@@ -423,13 +423,16 @@ class Links:
             if receipt is False:
                 unconfirmed("the request could not leave")
             elif receipt.packet_receipt is not None:
-                # UNDOCUMENTED attribute `RequestReceipt.packet_receipt`. RNS 1.5.2 never
+                # UNDOCUMENTED attribute `RequestReceipt.packet_receipt`. RNS 1.5 never
                 # calls `failed_callback` for a request that left in one packet and is
                 # not answered (RequestReceipt.request_timed_out acts only on a request
                 # sent as a Resource; tests/stock.py shows it). The packet's own receipt
                 # does time out, at the timeout RNS gave the request, and its timeout
                 # callback is documented. That is the one event that says "no answer
-                # within Reticulum's own request timeout".
+                # within Reticulum's own request timeout". RNS 1.6 reports that failure
+                # itself, from this same callback, which the one set here replaces: the
+                # push is settled once on either. With RNS 1.6 as the least version this
+                # branch can go.
                 receipt.packet_receipt.set_timeout_callback(
                     lambda packet_receipt, unconfirmed=unconfirmed: unconfirmed("no answer within Reticulum's request timeout"))
             else:
