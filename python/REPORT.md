@@ -7587,7 +7587,7 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
      today's node. LXMF 1.1.1 refuses them there; on LXMF 1.3.2 today's
      node takes them and hands them on to the old-version node.
 
-     `d5940a0` on `old-node/announce-implementation` gives the
+     `b6d5ae5` on `old-node/announce-implementation` gives the
      old-version node LXMF 1.3.2's check (`rust/rfed/src/propagation_stamp.rs`):
      a stamp is taken when it is worth the cost in either form, and it is
      worth the more of its two forms, as this branch's node weighs it
@@ -7629,8 +7629,10 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
        takes it, and hands it to three-unstamped, whose LXMF takes a stamp
        worth 8 or more, and ann gets it on her link.
 
-     With the old-version node built from `d5940a0`, the run passed 25 of
-     25 in 4.5 minutes (`rfed-20261206-013757`):
+     The old-version node was built from `b6d5ae5`'s tree; that build's
+     stamp reads `d5940a0`, the same tree before the commit's message was
+     corrected. With it the run passed 25 of 25 in 4.5 minutes
+     (`rfed-20261206-013757`):
      - The chat through three-stamped had a stamp worth 20 in the newer
        form and 3 in the 1000-round form. three-stamped and
        three-unstamped each handed it on ("Syncing 1 messages to peer <…>
