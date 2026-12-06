@@ -1,4 +1,5 @@
-"""A third Reticulum instance, joined to the node under test and to nothing else.
+"""A third Reticulum instance, joined to the node under test and to nothing else, or to each of
+the nodes whose ports it is given.
 
 It runs as a child of tests/run.py (the `Outsider` of tests/device.py) and
 does what any stranger on the network can do: it hears announces, and it runs
@@ -15,7 +16,7 @@ event a line on stdout.
               failed     LXMF says a message failed
               received   a message LXMF fetched and delivered to this client
 
-    commands  use_node, send, fetch, has_path, drop_path, known_key
+    commands  use_node, send, fetch, has_path, ask_path, drop_path, known_key
 """
 
 import argparse
@@ -34,12 +35,14 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--name", required=True)
     p.add_argument("--rundir", required=True)
-    p.add_argument("--port", type=int, required=True, help="where the node listens for it, on 127.0.0.1")
+    p.add_argument("--port", type=int, nargs="+", required=True, help="where the node listens for it, on 127.0.0.1; "
+                                                                     "with more than one, where each node does")
     args = p.parse_args()
 
     events = harness.Events(args.name)
     folder = os.path.join(args.rundir, args.name)
-    harness.write_rns_config(os.path.join(folder, "rns"), clients=[("to_node", args.port)], loglevel=4)
+    clients = [("to_node", args.port[0])] + [(f"to_node_{n}", port) for n, port in enumerate(args.port[1:], 2)]
+    harness.write_rns_config(os.path.join(folder, "rns"), clients=clients, loglevel=4)
     reticulum = RNS.Reticulum(configdir=os.path.join(folder, "rns"))
 
     class Heard:
@@ -95,6 +98,16 @@ def main():
     def has_path(address):
         return RNS.Transport.has_path(bytes.fromhex(address))
 
+    def ask_path(address, within):
+        """Ask the network for the path to an address, as `rnpath` does, and wait up to `within` seconds
+        for Reticulum to take the answer in. Returns whether it holds a path then."""
+        address = bytes.fromhex(address)
+        RNS.Transport.request_path(address)
+        ends = time.time() + within
+        while not RNS.Transport.has_path(address) and time.time() < ends:
+            time.sleep(0.05)
+        return RNS.Transport.has_path(address)
+
     def drop_path(address, bound=15.0):
         """Forget the path to an address, as `rnpath -d` does. Returns once Reticulum holds none."""
         address = bytes.fromhex(address)
@@ -113,7 +126,7 @@ def main():
 
     events.emit("ready", address=delivery.hash, key=identity.get_public_key())
     harness.serve_commands(events, {"use_node": use_node, "send": send, "fetch": fetch, "has_path": has_path,
-                                    "drop_path": drop_path, "known_key": known_key})
+                                    "ask_path": ask_path, "drop_path": drop_path, "known_key": known_key})
     os._exit(0)
 
 

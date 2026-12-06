@@ -4,7 +4,7 @@
 
 Each check names the section of the standard it proves. The checks drive the
 real program (`python -m rfed`) over Reticulum links, as scripted devices and
-scripted peers on stock RNS (tests/device.py). Twenty-nine runs, each with a
+scripted peers on stock RNS (tests/device.py). Thirty runs, each with a
 node or more of its own:
 
     defaults   no settings file: the defaults of section 10, and LXMF's own.
@@ -31,6 +31,12 @@ node or more of its own:
                settings as the node sets them, 16 less 8: a chat a device
                stamps at 8 goes from one to the other by LXMF's own sync, and
                LXMF hands it to no node whose flexibility is LXMF's own 3
+    two-nodes  the node's two options for Reticulum's network stamps, between
+               two nodes, each the other's peer: one stamps its announces and
+               one does not (--no-stamp-announces). What the apps of
+               Reticulum 1.5 read in their announces, what a stock Reticulum
+               1.6.2 with its checks on takes in, and a message for a Distro
+               and a chat each way between a device at either node
     wakes      section 6: relays, the table of 6.1 in every state, the wake
                straight to a device and through a stand-in for a push bridge
                (tests/bridge.py), no path, and a relay's year
@@ -129,6 +135,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # the node's own package, `rfed`
 import RNS
+from RNS.vendor import umsgpack
 
 import harness
 from device import (HAND_OVER, LOST, MARK, QUIET, Alias, Bridge, Device, Distro, Node, OldDevice, Outsider, Peer, RealOldNode, Rig,
@@ -2411,6 +2418,166 @@ def chat_run(rig, c, cleanup):
                  "chat, which it counts among those chat-b has; it offered chat-c none, handed it none, and holds nothing more for "
                  "it. LXMF's store at chat-b holds the chat, and chat-c's does not",
             counts == [[1, 1, True, False], [0, 0, False, False]] and kept == [True, False], [counts, kept])
+
+
+# ==============================================================================
+# two-nodes: a node that stamps its announces and one that does not, peers
+# ==============================================================================
+
+TWO_NODES = """
+[node]
+name = {name}
+announce_interval_minutes = 0.1
+{peering}"""
+
+# Reticulum's switches for its network stamps (rfed/node.py, set_stamps). With all of them off the
+# rig's Reticulum makes no stamp, checks none and hands an announce's app_data on whole, as the apps
+# of Reticulum 1.5 do. UNDOCUMENTED: class attributes of RNS.Transport.
+NO_STAMPS = ("STAMPS_ENABLED", "STAMPS_ENFORCED", "LR_STAMPS_ENFORCED", "STAMP_DESTINATIONS", "STAMP_PRS", "STAMP_LRS")
+
+
+def one_value(data):
+    """An announce's app_data read as the apps of Reticulum 1.5 read it, as one msgpack value: the
+    value, and how many bytes follow it. Those apps read nothing from an app_data with any."""
+    stream = io.BytesIO(data)
+    value = umsgpack.unpack(stream)
+    return value, len(data) - stream.tell()
+
+
+def pushed(session, item, bound):
+    """Whether the node pushes `item`, [path, data], on the device's link within `bound` seconds."""
+    with session.pushed:
+        return session.pushed.wait_for(lambda: item in session.pushes, bound)
+
+
+def two_nodes_run(rig, c, cleanup):
+    """Two nodes of this standard on Reticulum 1.6.2, each the other's listed peer, and the node's two
+    options for Reticulum's network stamps. two-stamped runs with neither: it stamps its announces.
+    two-unstamped runs with --no-stamp-announces, as a node for the apps of Reticulum 1.5 does. Both
+    take in what comes without a stamp, the default. The rig's own Reticulum stands for those apps
+    here: it makes no stamp and checks none. A stock Reticulum 1.6.2 with its checks on and a stock
+    LXMF client (tests/outsider.py) joins both nodes, two-unstamped through a tap that keeps what
+    passes:
+
+          the rig: a device at each node
+             |                  |
+        two-unstamped ---- two-stamped
+             |                  |
+            tap                 |
+               \\               /
+            stock Reticulum 1.6.2
+
+    The nodes and the stock Reticulum make and check their stamps at 8 bits, as every Reticulum of
+    the checks does (tests/harness.py).
+    """
+    # ---- a Reticulum without one of the switches the node sets
+    lacking = Node(rig, "two-lacking")
+    short = "import RNS, rfed.__main__; del RNS.Transport.LR_STAMPS_ENFORCED; rfed.__main__.main()"
+    what = ("a Reticulum that has no RNS.Transport.LR_STAMPS_ENFORCED, one of the switches the node sets for its two options, "
+            "stops the node at its start, and the node says which")
+    try:
+        done = subprocess.run([sys.executable, "-u", "-c", short, "--config", lacking.folder, "--rnsconfig", lacking.rnsconfig],
+                              cwd=harness.REPO, capture_output=True, text=True, timeout=START_BOUND)
+        c.check("node", what, done.returncode != 0 and "has no RNS.Transport.LR_STAMPS_ENFORCED" in done.stderr
+                and "is up" not in done.stdout, [done.returncode, done.stderr.strip()[-300:]])
+    except subprocess.TimeoutExpired:
+        c.check("node", what, False, "the program kept running")
+
+    # ---- the two nodes, with the rig's Reticulum as the apps of Reticulum 1.5
+    saved = {name: getattr(RNS.Transport, name) for name in NO_STAMPS}
+
+    def stamps_as_saved():
+        for name, value in saved.items():
+            setattr(RNS.Transport, name, value)
+    cleanup(stamps_as_saved)
+    for name in NO_STAMPS:
+        setattr(RNS.Transport, name, False)
+    # Log level 6: LXMF says what it hands a peer.
+    stamped = Node(rig, "two-stamped", listens=0, loglevel=6).make_identity()
+    unstamped = Node(rig, "two-unstamped", listens=1, joins=[stamped], loglevel=6, options=["--no-stamp-announces"]).make_identity()
+    stamped.write_settings(TWO_NODES.format(name="stamped", peering=listing(unstamped.hash, only=True)))
+    unstamped.write_settings(TWO_NODES.format(name="unstamped", peering=listing(stamped.hash, only=True)))
+    for node in (stamped, unstamped):
+        cleanup(node.stop)
+        node.start()
+    to = {node: propagation_address(node) for node in (stamped, unstamped)}
+    said = [logs(node, f"Network stamps: the node's announces carry {carry}, and an announce, path request or link request "
+                       f"without one is taken in") for node, carry in ((stamped, "one"), (unstamped, "none"))]
+    c.check("node", "each node says at its start what its Reticulum does with network stamps: two-stamped's announces carry one, "
+                    "two-unstamped's none, and both take in what comes without one", all(said), said)
+
+    # ---- their announces, as the apps of Reticulum 1.5 read them
+    for node in (stamped, unstamped):
+        rig.wait_other(to[node], 1, Outsider.STOCK_BOUND, f"{node.name}'s lxmf.propagation announce")
+
+    def as_read(node):
+        """Of each announce of the node's rfed.link and lxmf.propagation the rig took in, in order:
+        [which address, the bytes after its one msgpack value, the first of them]."""
+        found = []
+        for _, address, _, data in rig.heard + rig.heard_else:
+            if address in (node.hash, to[node]):
+                _, left = one_value(data)
+                found.append(["rfed.link" if address == node.hash else "lxmf.propagation", left, data[-left] if left else None])
+        return found
+    plain, stamped_read = as_read(unstamped), as_read(stamped)
+    both = {"rfed.link", "lxmf.propagation"}
+    c.check("2", f"each of the {len(plain)} announces of two-unstamped's rfed.link and lxmf.propagation that the rig took in, with "
+                 f"its app_data whole as the apps of Reticulum 1.5 get it, holds exactly one msgpack value, which takes every byte",
+            {kind for kind, _, _ in plain} == both and all(left == 0 for _, left, _ in plain), plain)
+    c.check("2", f"each of the {len(stamped_read)} of two-stamped's holds 18 bytes after that value, the first 0xC1: the stamp "
+                 f"Reticulum 1.6 adds, which those apps read as part of the app_data",
+            {kind for kind, _, _ in stamped_read} == both and all(left == 18 and first == 0xC1 for _, left, first in stamped_read),
+            stamped_read)
+
+    # ---- a stock Reticulum 1.6.2 with its checks on
+    tap = Tap(rig, unstamped, "two-unstamped-tap", keeps=True)
+    cleanup(tap.stop)
+    stock = Outsider(rig, None, "two-stock", ports=[tap.listens, stamped.listens])
+    cleanup(stock.stop)
+
+    def hears(address):
+        try:
+            stock.heard(address, Outsider.STOCK_BOUND)
+            return True
+        except TestFailure:
+            return False
+    found = [stock.finds(stamped.hash), stock.finds(to[stamped])]
+    heard = [hears(stamped.hash), hears(to[stamped])]
+    c.check("node", "a stock Reticulum 1.6.2 with its checks on, joined to both nodes, takes two-stamped's announces in: asked for "
+                    "the path to its rfed.link and to its lxmf.propagation, it holds one to each, and it hears both announced",
+            all(found) and all(heard), [found, heard])
+    missed = [stock.finds(unstamped.hash), stock.finds(to[unstamped])]
+    quiet = [stock.hears_none(unstamped.hash, IDLE), stock.hears_none(to[unstamped], 0.1)]
+    passed = [[address == unstamped.hash, response] for address, response, _, _ in announces_in(tap.packets(1))
+              if address in (unstamped.hash, to[unstamped])]
+    counts = [passed.count([link, response]) for link in (True, False) for response in (False, True)]
+    c.check("node", f"and it takes none of two-unstamped's in. Asked for the same two paths, it holds neither, though the tap saw "
+                    f"the node answer for each address ({counts[1]} and {counts[3]} answers). It hears neither address announced, "
+                    f"though {counts[0]} announces of the rfed.link and {counts[2]} of the lxmf.propagation passed the tap toward it. "
+                    f"Reticulum takes an answer to its own path request in however many announces have come before it, so the "
+                    f"missing stamp is what keeps it out",
+            not any(missed) and all(quiet) and min(counts) >= 1, [missed, quiet, counts])
+
+    # ---- a Distro message and a chat each way, between a device at either node
+    club = Distro(rig, "two/club")
+    ann, bea = Device("ann, at two-unstamped"), Device("bea, at two-stamped")
+    sa, sb = register(ann, unstamped, club, stay=True), register(bea, stamped, club, stay=True)
+    d1 = ann.message_to(club.identity, "a Distro message, made at the node whose announces carry no stamp")
+    d2 = bea.message_to(club.identity, "a Distro message, made at the node whose announces carry one")
+    took = [sa.ask("/propagation/upload", upload(d1, pn_stamp(d1, at_least=8))),
+            sb.ask("/propagation/upload", upload(d2, pn_stamp(d2, at_least=8)))]
+    crossed = [pushed(sb, ["/lxmf/delivery", d1], NEXT_ROUND), pushed(sa, ["/lxmf/delivery", d2], NEXT_ROUND)]
+    c.check("9", "a message for a Distro that a device uploads at either node reaches the device at the other by node peer sync, "
+                 "each way, pushed on its link with /lxmf/delivery", all_are(took, [True]) and all(crossed), [took, crossed])
+    c1 = ann.message_to(bea.identity, "a chat from ann at two-unstamped, for bea at two-stamped")
+    c2 = bea.message_to(ann.identity, "a chat from bea at two-stamped, for ann at two-unstamped")
+    took = [sa.ask("/propagation/upload", upload(c1, pn_stamp(c1, exactly=8))),
+            sb.ask("/propagation/upload", upload(c2, pn_stamp(c2, exactly=8)))]
+    crossed = [pushed(sb, ["/lxmf/delivery", c1], Peer.LXMF_BOUND), pushed(sa, ["/lxmf/delivery", c2], Peer.LXMF_BOUND)]
+    c.check("8", "a chat stamped at 8 that a device uploads at either node, for the device at the other, reaches it by LXMF's own "
+                 "sync, each way, pushed on its link with /lxmf/delivery", all_are(took, [True]) and all(crossed), [took, crossed])
+    the_end(unstamped, c, sa)
+    the_end(stamped, c, sb)
 
 
 # ==============================================================================
@@ -8087,7 +8254,7 @@ def real_run(rig, c, cleanup):
 
 
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
-        "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
+        "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "two-nodes": two_nodes_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
         "two-wakes": two_wakes_run,
         "backup": backup_run, "backup-ask": backup_ask_run, "requests": requests_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "handover": handover_run,
         "backup-sync": backup_sync_run, "old": old_run, "pieces": pieces_run, "real": real_run}

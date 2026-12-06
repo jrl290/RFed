@@ -65,14 +65,53 @@ def interface_of(interface):
     return {"name": getattr(interface, "name", str(interface)), "type": type(interface).__name__, "target": target}
 
 
+# Reticulum's switches for its network stamps that `set_stamps` sets. UNDOCUMENTED: they are class
+# attributes of `RNS.Transport`, which Reticulum's manual does not describe.
+STAMP_SWITCHES = ("STAMPS_ENABLED", "STAMPS_ENFORCED", "LR_STAMPS_ENFORCED", "STAMP_DESTINATIONS")
+
+
+def set_stamps(stamp_announces, take_unstamped):
+    """Decide what Reticulum does with network stamps in this program: whether the node's announces
+    carry one (--stamp-announces), and whether an announce, a path request or a link request that
+    comes without one is taken in (--take-unstamped).
+
+    Called after Reticulum has read its config and before the node makes any address. Reticulum's
+    config, and the arguments it is started with, can only switch these on, so what is set here
+    holds. Raises SettingsError where this Reticulum has one of the switches missing."""
+    missing = [f"RNS.Transport.{name}" for name in STAMP_SWITCHES if not hasattr(RNS.Transport, name)]
+    if missing:
+        raise SettingsError(f"Reticulum {RNS.__version__} has no {', '.join(missing)}, which the node sets for "
+                            f"--stamp-announces and --take-unstamped. It needs Reticulum 1.6.2 or later")
+    # Look for a stamp on every announce and path request, and take a valid one off the end of an
+    # announce's app_data before the node or LXMF reads it. Off, a stamped announce would reach
+    # them with 18 bytes more in its app_data.
+    RNS.Transport.STAMPS_ENABLED = True
+    # Drop an announce or a path request without a valid stamp. Apps on Reticulum 1.5, which has no
+    # stamps, and on the ports of it send all of theirs without one.
+    RNS.Transport.STAMPS_ENFORCED = not take_unstamped
+    # Refuse a link request whose key is not a stamp worth the address's link cost. The same apps
+    # make their keys at random.
+    RNS.Transport.LR_STAMPS_ENFORCED = not take_unstamped
+    # Stamp the node's own announces: rfed.link, lxmf.propagation and rfed.node. Reticulum 1.5 takes
+    # the stamp for part of the app_data, so an app that reads an announce's app_data as one msgpack
+    # value that takes every byte reads nothing from a stamped one.
+    RNS.Transport.STAMP_DESTINATIONS = stamp_announces
+    # The node's path requests and link requests are stamped as Reticulum has them. Reticulum 1.5
+    # reads a path request's address, instance and tag and nothing after them, where the stamp is,
+    # and a link request's stamp is its key.
+    RNS.log(f"Network stamps: the node's announces carry {'one' if stamp_announces else 'none'}, and an announce, "
+            f"path request or link request without one is {'taken in' if take_unstamped else 'dropped'}", RNS.LOG_NOTICE)
+
+
 class Node:
-    def __init__(self, folder, rnsconfig=None, verbosity=0, logfile=None):
+    def __init__(self, folder, rnsconfig=None, verbosity=0, logfile=None, stamp_announces=True, take_unstamped=True):
         # In the order each part needs the one before it, each made only once the
-        # one it needs is ready: settings, Reticulum and its interfaces, the identity,
-        # what the node kept, the parts of the standard, LXMF's propagation
-        # node, and last the address devices link to. The first announce
-        # comes after all of it, in `run`. LXMF sets signal handlers when its
-        # router is made, so a node is made in the program's main thread.
+        # one it needs is ready: settings, Reticulum and its interfaces, what
+        # Reticulum does with stamps, the identity, what the node kept, the parts
+        # of the standard, LXMF's propagation node, and last the address devices
+        # link to. The first announce comes after all of it, in `run`. LXMF sets
+        # signal handlers when its router is made, so a node is made in the
+        # program's main thread.
         os.makedirs(folder, exist_ok=True)
         self.folder = folder
         self.settings = Settings.load(os.path.join(folder, "config"))
@@ -92,6 +131,7 @@ class Node:
             self.reticulum = RNS.Reticulum(configdir=rnsconfig)
         # The log level is the one Reticulum's own config sets, moved by -v and -q.
         RNS.loglevel = max(RNS.LOG_CRITICAL, min(RNS.LOG_EXTREME, RNS.loglevel + verbosity))
+        set_stamps(stamp_announces, take_unstamped)
         self.identity = self._identity(os.path.join(folder, "identity"))
         self.store = Store(os.path.join(folder, "rfed.db"), self.settings)
         self.links = Links(self.store, self.settings)

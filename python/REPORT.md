@@ -7125,3 +7125,105 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
      alone, and its LXMF then hands that message to LXMF 1.1.1 peers,
      which refuse it in the same way. On 1.6.2 and 1.3.2 no LXMF 1.1.1
      takes the node's sync (point 300).
+306. **Two nodes, and the node's two options for network stamps.** The
+     apps released today read a node's `rfed.link` and `lxmf.propagation`
+     announces as one msgpack value that takes every byte (point 299),
+     and a device on stock Reticulum 1.6.2 drops an announce that carries
+     no stamp (point 293). So that each kind of device has a node, the
+     node today's apps use keeps its identity and sends its announces
+     without a stamp, and a second node, with an identity of its own,
+     stamps its announces. Each lists the other as a peer, so a message
+     reaches a device at either. Two options of the program decide what
+     its Reticulum does with stamps (README.md):
+     - `--stamp-announces`, on by default. `--no-stamp-announces` sets
+       `RNS.Transport.STAMP_DESTINATIONS` off, and the node's
+       `rfed.link`, `lxmf.propagation` and `rfed.node` announces carry no
+       stamp.
+     - `--take-unstamped`, on by default, sets `STAMPS_ENFORCED` and
+       `LR_STAMPS_ENFORCED` off, so an announce, a path request or a link
+       request that comes without a stamp is taken in.
+       `--no-take-unstamped` leaves both on, as Reticulum 1.6.2 has them.
+
+     `STAMPS_ENABLED` stays on either way, so a valid stamp is taken off
+     an announce's app_data before the node or LXMF reads it. The node's
+     own path requests and link requests are stamped either way
+     (`STAMP_PRS` and `STAMP_LRS` are not touched): Reticulum 1.5 reads a
+     path request up to the stamp and no further, and a link request's
+     stamp is its key. The two are options of the program, beside
+     `--rnsconfig`, and not settings in the node's folder, which hold the
+     standard's own (section 10): what they decide is Reticulum's.
+     `set_stamps` in `rfed/node.py` sets them once Reticulum has read its
+     config, whose `[stamps]` section can only switch them on, and before
+     the node makes any address, and the node logs them at its start.
+     They are class attributes that Reticulum does not document, so
+     `set_stamps` first checks that all four are there; where one is
+     missing the node stops at its start, names it, and says it needs
+     Reticulum 1.6.2 or later. Reticulum 1.5.2 has none of the four, so
+     the node no longer runs on it; `requirements.txt` pins 1.6.2.
+
+     The run `two-nodes` (`tests/run.py`) has two nodes that list each
+     other: two-stamped runs with neither option, two-unstamped with
+     `--no-stamp-announces`. The rig's own Reticulum stands for the apps
+     of Reticulum 1.5, with six of the switches off: it stamps nothing,
+     checks nothing, and reads an announce's app_data whole. A stock
+     Reticulum 1.6.2 with its checks on, with a stock LXMF client
+     (`tests/outsider.py`), joins both nodes, two-unstamped through a tap
+     that keeps what passes. It passed 15 of 15 in 95 s on the M1
+     (`rfed-20261205-203733`):
+     - Each of the 5 announces of two-unstamped's `rfed.link` and
+       `lxmf.propagation` that the rig took in holds exactly one msgpack
+       value that takes every byte, as the apps of point 299 read it.
+       Each of the 5 of two-stamped's holds 18 bytes after that value,
+       the first 0xC1: the stamp.
+     - The stock Reticulum, asked for a path to two-stamped's two
+       addresses, held one to each and heard both announced. Asked for
+       the same two of two-unstamped's, it held neither, though the tap
+       saw the node answer each request once, and it heard neither
+       announced, though 4 announces of each passed the tap toward it.
+       Reticulum takes in the answer to its own path request past its
+       ingress limit, and checks the stamp before that limit, so the
+       missing stamp is what kept them out.
+     - A Distro message uploaded at either node reached a device at the
+       other by node peer sync, and a chat stamped at 8 by LXMF's own
+       sync, each way, and each was pushed on the device's link. For that
+       each node took in the other's announces: two-stamped those of
+       two-unstamped, which carry no stamp, and two-unstamped those of
+       two-stamped, with the stamp taken off. Both nodes took in the
+       devices' link requests, which carry none.
+     - Each node said at its start what its Reticulum does with stamps,
+       and a node whose Reticulum lacked `LR_STAMPS_ENFORCED` stopped at
+       its start and named it. Both nodes stopped with exit code 0 and
+       wrote no error.
+
+     A node joined to a shared instance was not run with either option.
+     Read from Reticulum 1.6.2's code (`Transport.inbound`,
+     `Identity.validate_announce`): `rnsd` checks each announce and path
+     request it passes on by its own settings, its local clients' too,
+     and drops those without a stamp, and its config can only switch the
+     checks on. A node with `--no-stamp-announces` joined to `rnsd` would
+     be heard by nothing beyond it, and one that takes in what comes
+     without a stamp would get no such announce or path request. README.md
+     says such a node runs a Reticulum instance of its own. Link requests
+     to the node's addresses are the node's alone to check
+     (`Link.validate_request`).
+
+     The whole suite on 1.6.2 and 1.3.2, `two-nodes` with it: 914 of 917
+     in 44.3 minutes (`rfed-20261205-204007`); `two-nodes` passed there
+     too. One failure is `real`, which stops at its first wait, as in
+     point 302. The other two are in `peers`: three minutes after the
+     node's LXMF began its peering key for the stock LXMF node, it had
+     not finished, so the message a device handed in for the stock client
+     never went to that node, and the run stopped there. The key's cost
+     is 23.2, and Reticulum 1.6.2 makes a stamp of that cost on one core
+     on macOS and Windows and on every core on Linux (`RNS/Stamps.py`).
+     In the other runs on 1.6.2 of this section the node's peering keys
+     took 4 to 61 s; in this suite all five were slow, 25 to 101 s and
+     the one unfinished, and the suite took 44.3 minutes against 32.7 in
+     point 304. `peers` alone then passed 20 of 20, its key made in 37 s
+     (`rfed-20261205-212452`).
+
+     Not shown here: the released apps themselves with the two nodes,
+     which is a run with the M5's devices, and LoRa. A node that today's
+     apps use needs `--no-stamp-announces` in its start command, which
+     `deploy/NAS.md` does not have yet. Every program ran on the M1, on
+     127.0.0.1, with folders of its own.

@@ -140,6 +140,7 @@ Each part of the standard is in one place, and each rule names its section.
 ## Running a node
 
     python -m rfed --config FOLDER [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
+                   [--no-stamp-announces] [--no-take-unstamped]
 
 `--config` is the node's own folder (default `~/.rfed-python`). The node keeps
 four things in it: its settings (the file `config`), its identity
@@ -154,6 +155,32 @@ Reticulum would write its default config there, which has an AutoInterface.
 With `--logfile` the node's log and Reticulum's go to that file, as Reticulum
 writes its own log to a file: past 5 MB it is moved to `FILE.1`. The log level
 is the one Reticulum's config sets, moved up by `-v` and down by `-q`.
+
+Reticulum 1.6.2 stamps the announces, path requests and link requests it
+sends, and drops those that come without a stamp. Apps on Reticulum 1.5, which
+has no stamps, or on a port of it, send theirs without one, and read a stamped
+announce's app_data with the stamp in it: 18 bytes after the one msgpack
+value. Two options decide what the node's Reticulum does with them. With
+`--no-stamp-announces` the node's announces carry no stamp, so that those apps
+can read them, and Reticulum 1.6 drops them. With `--no-take-unstamped` the
+node drops what comes without a stamp, as Reticulum 1.6 does; by default it
+takes it in, so that those apps reach it. So a node that those apps use runs
+with `--no-stamp-announces`, and a second node, listed as its peer, stamps its
+announces for devices on Reticulum 1.6. The node's path requests and link
+requests are stamped either way: Reticulum 1.5 reads a path request up to the
+stamp and no further, and a link request's stamp is its key.
+
+The node sets these in Reticulum after Reticulum has read its config, whose
+section `[stamps]` can only switch them on, and says at its start what they
+are. They are class attributes of `RNS.Transport` that Reticulum does not
+document, and the node stops at its start where one is missing. They hold in
+the node's program alone. A shared instance (`rnsd`) checks each announce and
+path request it passes on by its own settings, and `rnsd` on Reticulum 1.6.2,
+whose config can only switch its checks on, drops those without a stamp, the
+node's own announces too. So a node with `--no-stamp-announces`, or one that
+must take in what comes without a stamp, runs a Reticulum instance of its own
+rather than joining `rnsd`. Link requests to the node's addresses are the
+node's to check, on a shared instance too.
 
 Every request a device makes is in the log (`rfed/requestlog.py`), with its
 path, the device, the link, how long after it arrived it was answered, and the
@@ -329,6 +356,20 @@ this standard with LXMF's settings as the node sets them, 16 less 8 (section
 other; LXMF carries it there by its own sync, and hands it to no node that
 sets LXMF's flexibility to LXMF's own 3, which then asks 13. It takes about
 two minutes, nearly all of them LXMF's own rounds of 24 seconds.
+
+`python tests/run.py --only two-nodes` is the run of the node's two options
+for Reticulum's network stamps, with two nodes that list each other as peers:
+one stamps its announces, and one runs with `--no-stamp-announces`. The rig's
+own Reticulum stands for the apps of Reticulum 1.5 there: it makes no stamp,
+checks none, and reads an announce's app_data whole. To it each announce of
+the second node's `rfed.link` and `lxmf.propagation` holds exactly one msgpack
+value, and each of the first node's holds the stamp's 18 bytes after it. A
+stock Reticulum 1.6.2 with its checks on, joined to both nodes, gets a path to
+the first node's two addresses and hears them announced, and takes in none of
+the second node's announces or answers, which a tap sees pass on their way to
+it. A message for a Distro and a chat then cross each way between a device at
+either node. The run also starts the node on a Reticulum that lacks one of the
+switches, and the node stops. It takes 95 seconds on the M1.
 
 `tests/bridges.py` holds the checks of today's two push bridges, the Rust
 programs `apns-bridge` and `fcm-bridge` of RFed-rust, which take section 6.4

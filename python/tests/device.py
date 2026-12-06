@@ -192,13 +192,16 @@ class Rig:
 class Node:
     """The node under test: the real program, in a folder of its own."""
 
-    def __init__(self, rig, name, settings=None, outside=False, loglevel=None, listens=None, joins=(), shared=False):
+    def __init__(self, rig, name, settings=None, outside=False, loglevel=None, listens=None, joins=(), shared=False,
+                 options=()):
         """`listens` is a number, 0 or more: the node then listens for other nodes, each of which
         joins it by naming it in its own `joins`. Start a node before the ones that join it.
         With `shared` the node has no Reticulum of its own: a stock instance in a process of the
-        rig holds the interfaces (tests/shared.py), and the node joins it as a program does."""
+        rig holds the interfaces (tests/shared.py), and the node joins it as a program does.
+        `options` go to the program after its folders (`--no-stamp-announces`)."""
         self.rig = rig
         self.name = name
+        self.options = list(options)
         # With `shared`: the instance's name and its two ports, and the instance once it runs.
         self.shared = (f"rfed-check-{rig.port}", rig.port + 3, rig.port + 4) if shared else None
         self.instance = None
@@ -251,7 +254,7 @@ class Node:
     source = harness.REPO
 
     def command(self):
-        arguments = ["--config", self.folder, "--rnsconfig", self.rnsconfig]
+        arguments = ["--config", self.folder, "--rnsconfig", self.rnsconfig] + self.options
         if self.hour is None:
             return [sys.executable, "-u", "-m", "rfed"] + arguments
         short = "import sys, rfed.peers, rfed.__main__; rfed.peers.HOUR = float(sys.argv.pop(1)); rfed.__main__.main()"
@@ -1654,14 +1657,16 @@ class OldDevice:
 class Outsider:
     """A third Reticulum instance, in a process of its own, joined to the node and to nothing else.
     It hears what the node sends into the network, and holds a stock LXMF client (tests/outsider.py).
-    With `port`, it is joined to whatever listens there instead (a `Peer`)."""
+    With `port`, it is joined to whatever listens there instead (a `Peer`); with `ports`, to each of
+    them."""
 
     STOCK_BOUND = 90.0      # LXMF's client works in rounds of 4 seconds and makes its stamps itself: not a network wait
 
-    def __init__(self, rig, node, name, port=None):
+    def __init__(self, rig, node, name, port=None, ports=None):
         self.name = name
+        ports = ports or [port or node.outside]
         self.child = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "outsider.py"), "--name", name,
-                                             "--rundir", rig.log.rundir, "--port", str(port or node.outside)], name)
+                                             "--rundir", rig.log.rundir, "--port"] + [str(each) for each in ports], name)
         ready = self.child.wait_event("ready", START_BOUND)
         self.address = bytes.fromhex(ready["address"])      # the client's own lxmf.delivery address
         self.key = bytes.fromhex(ready["key"])
@@ -1680,6 +1685,11 @@ class Outsider:
 
     def hears_none(self, address, within):
         return self.child.no_event("announce", within, address=address.hex())
+
+    def finds(self, address, within=NETWORK_BOUND):
+        """Whether this instance holds a path to `address` once it has asked the network for one and
+        waited up to `within` seconds for the answer."""
+        return self.ask("ask_path", within + NETWORK_BOUND, address=address.hex(), within=within)
 
     def send(self, to, content, key=None):
         """Hand the stock client one message for `to`, to send through the propagation node it uses.
