@@ -7,10 +7,15 @@ a stock LXMF client, `LXMF.LXMRouter` as LXMF publishes it, that sends through
 the node's `lxmf.propagation` and fetches from it. Nothing of RFed is in this
 program.
 
+It runs on the Reticulum and LXMF of the Python that starts it. Started by a
+Python with Reticulum 1.5 and LXMF 1.1, it makes no network stamp, and it
+stamps its messages for a propagation node in LXMF 1.1's form.
+
 It speaks JSON lines (tests/harness.py): one command a line on stdin, one
 event a line on stdout.
 
-    events    ready      its own lxmf.delivery address, and its public key
+    events    ready      its own lxmf.delivery address, its public key, and the
+                         versions of Reticulum and LXMF it runs on
               announce   every announce its Reticulum takes in
               sent       LXMF says a message was propagated: its transient id
               failed     LXMF says a message failed
@@ -124,7 +129,7 @@ def main():
         known = RNS.Identity.recall(bytes.fromhex(address))
         return known.get_public_key() if known is not None else None
 
-    events.emit("ready", address=delivery.hash, key=identity.get_public_key())
+    events.emit("ready", address=delivery.hash, key=identity.get_public_key(), versions=[RNS.__version__, LXMF.__version__])
     harness.serve_commands(events, {"use_node": use_node, "send": send, "fetch": fetch, "has_path": has_path,
                                     "ask_path": ask_path, "drop_path": drop_path, "known_key": known_key})
     os._exit(0)

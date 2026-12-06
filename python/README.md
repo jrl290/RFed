@@ -140,7 +140,7 @@ Each part of the standard is in one place, and each rule names its section.
 ## Running a node
 
     python -m rfed --config FOLDER [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
-                   [--no-stamp-announces] [--no-take-unstamped]
+                   [--no-stamp-announces] [--no-take-unstamped] [--old-peering-keys]
 
 `--config` is the node's own folder (default `~/.rfed-python`). The node keeps
 four things in it: its settings (the file `config`), its identity
@@ -181,6 +181,49 @@ node's own announces too. So a node with `--no-stamp-announces`, or one that
 must take in what comes without a stamp, runs a Reticulum instance of its own
 rather than joining `rnsd`. Link requests to the node's addresses are the
 node's to check, on a shared instance too.
+
+LXMF 1.3 makes the peering key it offers another propagation node in a new
+form, over the key material alone, and takes a key in either form. LXMF 1.1
+and the old-version node check only the old form, over the key material
+expanded to a workblock of 25 rounds, and refuse a key in the new one. With
+`--old-peering-keys` the node's LXMF makes its keys in the old form, which all
+three take; without it, the default, LXMF makes them in its own new form. LXMF
+keeps the key it made with a peer and makes no other when the peer refuses
+it, so a node turns this on before it first makes a key for such a peer. The
+node sets it in LXMF (`LXMF.LXStamper`, also undocumented) as it sets
+Reticulum's switches, and stops at its start where LXMF lacks it.
+
+A key in the old form costs more to make. On one core of an M1, eight keys at
+18, the old-version node's peering cost, took 1.3 to 23.3 s, 12.5 s on
+average, and three at 23.2, LXMF 1.3's own, took 59, 88 and 303 s. Reticulum
+1.6.2 makes a stamp on one core on macOS, and on all of them on Linux at a
+cost of 14 or more. LXMF makes its key for a peer at the cost that peer
+announces, as the old-version node does, and checks a key it is offered
+against its own `peering_cost`. So a node whose LXMF peers with the
+old-version node, or with a node that runs with `--old-peering-keys`, sets
+`peering_cost` under `[propagation]` to 18, the old-version node's own; left
+out, it is LXMF's.
+
+LXMF 1.3 also takes another propagation node for its peer only from an
+announce whose metadata names its implementation and its version. LXMF 1.1
+puts neither there, so LXMF 1.3 offers it nothing whatever the key's form.
+The old-version node puts both there in builds that have RFed's commit
+`5448240`: its program's name, `rfed`, and its version. LXMF refuses an
+announce without them ("Could not validate propagation node announce data:
+Invalid announce data: No implementation name in metadata", at log level 6),
+and never syncs with a node whose announce it has not taken, even one listed
+in its `static_peers`. Offers still come the other way: LXMF takes an offer
+from a node that is not its peer unless `from_static_only` is set.
+
+LXMF 1.3.2 also never syncs with a node in its `static_peers` whose identity
+Reticulum did not know when LXMF started, such as a node it had not heard
+before: it makes the peering key, and from then on each sync stops at "Could
+not request sync to peer … since its identity could not be recalled." It
+still takes that node's offers. LXMF's autopeering (`autopeer`, on unless
+set off) takes a node within `autopeer_maxdepth` hops for its peer when its
+announce comes, with its identity, and syncs with it, but offers it only the
+messages that come after: LXMF queues a message for the peers it has when the
+message comes.
 
 Every request a device makes is in the log (`rfed/requestlog.py`), with its
 path, the device, the link, how long after it arrived it was answered, and the
@@ -357,19 +400,29 @@ other; LXMF carries it there by its own sync, and hands it to no node that
 sets LXMF's flexibility to LXMF's own 3, which then asks 13. It takes about
 two minutes, nearly all of them LXMF's own rounds of 24 seconds.
 
-`python tests/run.py --only two-nodes` is the run of the node's two options
-for Reticulum's network stamps, with two nodes that list each other as peers:
-one stamps its announces, and one runs with `--no-stamp-announces`. The rig's
-own Reticulum stands for the apps of Reticulum 1.5 there: it makes no stamp,
-checks none, and reads an announce's app_data whole. To it each announce of
-the second node's `rfed.link` and `lxmf.propagation` holds exactly one msgpack
-value, and each of the first node's holds the stamp's 18 bytes after it. A
-stock Reticulum 1.6.2 with its checks on, joined to both nodes, gets a path to
-the first node's two addresses and hears them announced, and takes in none of
-the second node's announces or answers, which a tap sees pass on their way to
-it. A message for a Distro and a chat then cross each way between a device at
-either node. The run also starts the node on a Reticulum that lacks one of the
-switches, and the node stops. It takes 95 seconds on the M1.
+`python tests/run.py --only three-nodes` is the run of the node's three
+options, with three nodes. One node of this standard runs with none of them:
+it stamps its announces, and its LXMF makes peering keys in LXMF 1.3's form.
+A second runs with `--no-stamp-announces` and `--old-peering-keys`, and lists
+the first and the old-version node as its peers. Both set LXMF's
+`peering_cost` to 18. The old-version node is the program `RFED_OLD_NODE`
+names, with LXMF's settings as this repository's `rust/rfed-nas.config` has
+them, and a stock LXMF client of Reticulum 1.5 and LXMF 1.1 joins it, on the
+Python `RFED_OLD_PYTHON` names; where either is missing, the run's second
+check fails and the rest of it is left out. The rig's own Reticulum stands for the
+apps of Reticulum 1.5: it makes no stamp, checks none, and reads an
+announce's app_data whole. To it each announce of the second node's
+`rfed.link` and `lxmf.propagation` holds exactly one msgpack value, and each
+of the first node's holds the stamp's 18 bytes after it. A stock Reticulum
+1.6.2 with its checks on, joined to both nodes of this standard, gets a path
+to the first node's two addresses and hears them announced, and takes in
+none of the second node's announces or answers, which a tap sees pass on
+their way to it. A message for a Distro and a chat cross each way between a
+device at either node of this standard, and a chat crosses each way between
+a device at the second node and the old-version node's client, by LXMF's
+peering between the two nodes. The run also starts the node on a Reticulum
+or an LXMF that lacks one of the attributes the node sets, and the node
+stops. It takes about three minutes on the M1.
 
 `tests/bridges.py` holds the checks of today's two push bridges, the Rust
 programs `apns-bridge` and `fcm-bridge` of RFed-rust, which take section 6.4

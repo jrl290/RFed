@@ -1503,10 +1503,10 @@ class RealOldNode(Node):
 [peering]
 {peering}
 [policy.default]
-  stamp_cost = 0
-"""
+{policy}"""
+    POLICY = "  stamp_cost = 0\n"       # the program's cost for posts, and for LXMF's propagation stamps
 
-    def __init__(self, rig, name, listens, node="", peering=""):
+    def __init__(self, rig, name, listens, node="", peering="", policy=POLICY):
         self.rig = rig
         self.name = name
         self.outside = None
@@ -1522,12 +1522,13 @@ class RealOldNode(Node):
         self.times = []
         self.wrote = threading.Condition()
         os.makedirs(self.folder)
-        self.settings(node, peering)
+        self.settings(node, peering, policy)
 
-    def settings(self, node="", peering=""):
-        """Write the program's settings: the Reticulum part is always the rig's, and `node` and
-        `peering` are lines for those two sections of the program's own."""
-        self.write_settings(self.SETTINGS.format(listens=self.listens, rig=self.rig.port, name=self.name, node=node, peering=peering))
+    def settings(self, node="", peering="", policy=POLICY):
+        """Write the program's settings: the Reticulum part is always the rig's, and `node`,
+        `peering` and `policy` are lines for those three sections of the program's own."""
+        self.write_settings(self.SETTINGS.format(listens=self.listens, rig=self.rig.port, name=self.name, node=node, peering=peering,
+                                                 policy=policy))
 
     @classmethod
     def built(cls):
@@ -1658,18 +1659,19 @@ class Outsider:
     """A third Reticulum instance, in a process of its own, joined to the node and to nothing else.
     It hears what the node sends into the network, and holds a stock LXMF client (tests/outsider.py).
     With `port`, it is joined to whatever listens there instead (a `Peer`); with `ports`, to each of
-    them."""
+    them. With `python`, it runs on that Python's Reticulum and LXMF rather than the rig's."""
 
     STOCK_BOUND = 90.0      # LXMF's client works in rounds of 4 seconds and makes its stamps itself: not a network wait
 
-    def __init__(self, rig, node, name, port=None, ports=None):
+    def __init__(self, rig, node, name, port=None, ports=None, python=None):
         self.name = name
         ports = ports or [port or node.outside]
-        self.child = harness.Child(rig.log, [sys.executable, "-u", os.path.join(harness.HERE, "outsider.py"), "--name", name,
-                                             "--rundir", rig.log.rundir, "--port"] + [str(each) for each in ports], name)
+        self.child = harness.Child(rig.log, [python or sys.executable, "-u", os.path.join(harness.HERE, "outsider.py"), "--name",
+                                             name, "--rundir", rig.log.rundir, "--port"] + [str(each) for each in ports], name)
         ready = self.child.wait_event("ready", START_BOUND)
         self.address = bytes.fromhex(ready["address"])      # the client's own lxmf.delivery address
         self.key = bytes.fromhex(ready["key"])
+        self.versions = ready["versions"]                   # of the Reticulum and LXMF it runs on
         self.sent = 0
 
     def stop(self):

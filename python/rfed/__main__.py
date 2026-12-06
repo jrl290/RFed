@@ -1,5 +1,5 @@
 """Run a node:  python -m rfed [--config FOLDER] [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
-                              [--no-stamp-announces] [--no-take-unstamped]"""
+                              [--no-stamp-announces] [--no-take-unstamped] [--old-peering-keys]"""
 
 import argparse
 import os
@@ -22,13 +22,16 @@ def main():
     parser.add_argument("--logfile", default=None, metavar="FILE",
                         help="write the log to FILE, as Reticulum writes its own: moved to FILE.1 past 5 MB "
                              "(default: the standard output)")
-    # Reticulum's network stamps: node.py, set_stamps.
+    # Reticulum's network stamps, and the form of LXMF's peering keys: node.py, set_stamps.
     parser.add_argument("--stamp-announces", action=argparse.BooleanOptionalAction, default=True,
                         help="stamp the node's announces, as Reticulum 1.6 does; apps on Reticulum 1.5 read a "
                              "stamped announce's app_data with the stamp in it (default: yes)")
     parser.add_argument("--take-unstamped", action=argparse.BooleanOptionalAction, default=True,
                         help="take in an announce, a path request or a link request that comes without a stamp, as "
                              "apps on Reticulum 1.5 send them; Reticulum 1.6 drops them (default: yes)")
+    parser.add_argument("--old-peering-keys", action=argparse.BooleanOptionalAction, default=False,
+                        help="make LXMF's peering keys in the old form, of 25 rounds, which LXMF 1.1 and the old-version "
+                             "node check; LXMF 1.3 makes them in a form only it takes (default: no)")
     parser.add_argument("-v", "--verbose", action="count", default=0, help="log more")
     parser.add_argument("-q", "--quiet", action="count", default=0, help="log less")
     parser.add_argument("--version", action="version", version=f"rfed {__version__}")
@@ -36,7 +39,8 @@ def main():
 
     try:
         node = Node(os.path.expanduser(args.config), args.rnsconfig, verbosity=args.verbose - args.quiet, logfile=args.logfile,
-                    stamp_announces=args.stamp_announces, take_unstamped=args.take_unstamped)
+                    stamp_announces=args.stamp_announces, take_unstamped=args.take_unstamped,
+                    old_peering_keys=args.old_peering_keys)
     except (SettingsError, StoreError) as error:
         if args.logfile is not None:
             # The reason goes to the log file too, where the node's lines are looked for.

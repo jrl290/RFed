@@ -68,20 +68,31 @@ def interface_of(interface):
 # Reticulum's switches for its network stamps that `set_stamps` sets. UNDOCUMENTED: they are class
 # attributes of `RNS.Transport`, which Reticulum's manual does not describe.
 STAMP_SWITCHES = ("STAMPS_ENABLED", "STAMPS_ENFORCED", "LR_STAMPS_ENFORCED", "STAMP_DESTINATIONS")
+# LXMF's rounds for the workblock of a peering key, now and in the old form, that `set_stamps` reads.
+# UNDOCUMENTED: constants of `LXMF.LXStamper`, which LXMF reads each time it makes a key.
+PEERING_ROUNDS = ("WORKBLOCK_EXPAND_ROUNDS_PEERING", "WORKBLOCK_EXPAND_ROUNDS_PEERING_LEGACY")
 
 
-def set_stamps(stamp_announces, take_unstamped):
+def set_stamps(stamp_announces, take_unstamped, old_peering_keys):
     """Decide what Reticulum does with network stamps in this program: whether the node's announces
     carry one (--stamp-announces), and whether an announce, a path request or a link request that
-    comes without one is taken in (--take-unstamped).
+    comes without one is taken in (--take-unstamped). And the form of the peering keys LXMF makes
+    for the propagation nodes it offers messages to (--old-peering-keys).
 
-    Called after Reticulum has read its config and before the node makes any address. Reticulum's
-    config, and the arguments it is started with, can only switch these on, so what is set here
-    holds. Raises SettingsError where this Reticulum has one of the switches missing."""
-    missing = [f"RNS.Transport.{name}" for name in STAMP_SWITCHES if not hasattr(RNS.Transport, name)]
+    Called after Reticulum has read its config and before the node makes any address or LXMF's
+    router. Reticulum's config, and the arguments it is started with, can only switch Reticulum's
+    on, so what is set here holds. Raises SettingsError where this Reticulum or LXMF has one of
+    them missing."""
+    missing = []
+    lacking = [f"RNS.Transport.{name}" for name in STAMP_SWITCHES if not hasattr(RNS.Transport, name)]
+    if lacking:
+        missing.append(f"Reticulum {RNS.__version__} has no {', '.join(lacking)}")
+    lacking = [f"LXMF.LXStamper.{name}" for name in PEERING_ROUNDS if not hasattr(LXMF.LXStamper, name)]
+    if lacking:
+        missing.append(f"LXMF {LXMF.__version__} has no {', '.join(lacking)}")
     if missing:
-        raise SettingsError(f"Reticulum {RNS.__version__} has no {', '.join(missing)}, which the node sets for "
-                            f"--stamp-announces and --take-unstamped. It needs Reticulum 1.6.2 or later")
+        raise SettingsError(f"{' and '.join(missing)}, which the node sets for --stamp-announces, --take-unstamped and "
+                            f"--old-peering-keys. It needs Reticulum 1.6.2 and LXMF 1.3.2 or later")
     # Look for a stamp on every announce and path request, and take a valid one off the end of an
     # announce's app_data before the node or LXMF reads it. Off, a stamped announce would reach
     # them with 18 bytes more in its app_data.
@@ -101,10 +112,21 @@ def set_stamps(stamp_announces, take_unstamped):
     # and a link request's stamp is its key.
     RNS.log(f"Network stamps: the node's announces carry {'one' if stamp_announces else 'none'}, and an announce, "
             f"path request or link request without one is {'taken in' if take_unstamped else 'dropped'}", RNS.LOG_NOTICE)
+    # LXMF 1.3 makes a peering key over the bare key material, and takes a key in either form. LXMF 1.1
+    # and the old-version node (section 11) check only the old form, over a workblock of 25 rounds, and
+    # refuse a key in the new one. LXMF keeps the key it made with its peer and makes no other when the
+    # peer refuses it (LXMPeer.offer_response has no case for the refusal), so a node turns this on
+    # before it first makes a key for such a peer.
+    if old_peering_keys:
+        LXMF.LXStamper.WORKBLOCK_EXPAND_ROUNDS_PEERING = LXMF.LXStamper.WORKBLOCK_EXPAND_ROUNDS_PEERING_LEGACY
+    RNS.log(f"LXMF's peering keys: made over a workblock of {LXMF.LXStamper.WORKBLOCK_EXPAND_ROUNDS_PEERING} rounds, "
+            f"{'the old form, which LXMF 1.1 and the old-version node check' if old_peering_keys else 'which only LXMF 1.3 takes'}",
+            RNS.LOG_NOTICE)
 
 
 class Node:
-    def __init__(self, folder, rnsconfig=None, verbosity=0, logfile=None, stamp_announces=True, take_unstamped=True):
+    def __init__(self, folder, rnsconfig=None, verbosity=0, logfile=None, stamp_announces=True, take_unstamped=True,
+                 old_peering_keys=False):
         # In the order each part needs the one before it, each made only once the
         # one it needs is ready: settings, Reticulum and its interfaces, what
         # Reticulum does with stamps, the identity, what the node kept, the parts
@@ -131,7 +153,7 @@ class Node:
             self.reticulum = RNS.Reticulum(configdir=rnsconfig)
         # The log level is the one Reticulum's own config sets, moved by -v and -q.
         RNS.loglevel = max(RNS.LOG_CRITICAL, min(RNS.LOG_EXTREME, RNS.loglevel + verbosity))
-        set_stamps(stamp_announces, take_unstamped)
+        set_stamps(stamp_announces, take_unstamped, old_peering_keys)
         self.identity = self._identity(os.path.join(folder, "identity"))
         self.store = Store(os.path.join(folder, "rfed.db"), self.settings)
         self.links = Links(self.store, self.settings)
