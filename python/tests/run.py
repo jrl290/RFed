@@ -146,7 +146,7 @@ import harness
 from device import (HAND_OVER, LOST, MARK, QUIET, Alias, Bridge, Device, Distro, Node, OldDevice, Outsider, Peer, RealOldNode, Rig,
                     ScriptedNode, Session, Tap, announces_in, asked_in, channel, is_integers, lxmf_app_data, message_id, old_record,
                     old_records, post_hash, post_id, pn_stamp, pn_stamp_value, proof_time, proofs_in, record, records, said, sent_to,
-                    stamp, stamp_value, synced, took_path, transient_id, unpack, upload, upload_at_lxmf, wake_id)
+                    stamp, stamp_value, synced, took_path, transient_id, unpack, upload, upload_at_lxmf, wake_id, workblock, zeros)
 from harness import NETWORK_BOUND, START_BOUND, TestFailure, same
 
 HOUR = 3600
@@ -2505,21 +2505,25 @@ def three_nodes_run(rig, c, cleanup):
     1.6.2 with its checks on and a stock LXMF client (tests/outsider.py) joins both nodes of this
     standard, three-unstamped through a tap that keeps what passes. The old-version node is the
     program RFed-rust builds (RealOldNode), with LXMF's settings as rust/rfed-nas.config has them,
-    and a stock LXMF client on Reticulum 1.5 and LXMF 1.1 joins it and sends and fetches through it:
+    and a stock LXMF client on Reticulum 1.5 and LXMF 1.1 joins it and sends and fetches through it.
+    So does a stock LXMF client on Reticulum 1.6.2 and LXMF 1.3.2 whose Reticulum takes in announces
+    without a stamp (tests/outsider.py, --takes-unstamped), which stamps in LXMF 1.3's newer form:
 
              the rig: a device at each node of this standard
                 |                  |                  |
             three-old ---- three-unstamped ---- three-stamped
-                |                  |                  |
-         LXMF 1.1 client          tap                 |
-                                     \\               /
+              |     \\              |                  |
+       LXMF 1.1    LXMF 1.3.2      tap                 |
+        client     client             \\               /
                                    stock Reticulum 1.6.2
 
     three-unstamped lists both other nodes as its peers. Its LXMF takes each for its peer from its
     lxmf.propagation announce, by LXMF's own autopeering. The old-version node lists
     three-unstamped's lxmf.propagation as its LXMF peer. The nodes of this standard and the stock
     Reticulum make and check their stamps at 8 bits, as every Reticulum of the checks does
-    (tests/harness.py).
+    (tests/harness.py). The stock LXMF client of the stock Reticulum sends through three-stamped,
+    whose LXMF has three-unstamped's alone for its peer, so its messages reach the old-version
+    node through three-unstamped.
     """
     # ---- a Reticulum or an LXMF without one of the attributes the node sets
     lacking = Node(rig, "three-lacking")
@@ -2702,6 +2706,102 @@ def three_nodes_run(rig, c, cleanup):
                  "three-unstamped's LXMF hands it on to the old-version node's, in a sync whose peering key is in the old form, "
                  "the old-version node stores it, and the client fetches it there",
             same(took, [True]) and handed and stored and came is True, [took, handed, stored, fetched, came])
+
+    # ---- 8: LXMF 1.3's newer form of the propagation stamp at the old-version node
+    # LXMF 1.3 stamps a message for a propagation node over the message's hash itself, and takes a stamp
+    # in that form or in LXMF 1.1's form of 1000 rounds. The old-version node must take either too: a
+    # peer that hands it a message whose stamp it refuses is held off for 180 seconds, and the message
+    # is dropped, though the peer counts it as handed over.
+    def kept_at_old(transient_id):
+        """Of the message the old-version node stores under this transient id: [its stamp's worth in the
+        newer form, its worth in the older form, the worth its file is named with]. None if none is stored."""
+        store = os.path.join(old.folder, "lxmf_propagation", "messagestore")
+        for name in os.listdir(store):
+            if name.startswith(transient_id.hex() + "_"):
+                with open(os.path.join(store, name), "rb") as file:
+                    whole = file.read()
+                hash, stamp = RNS.Identity.full_hash(whole[:-32]), whole[-32:]
+                return [zeros(hash, stamp), zeros(workblock(hash, 1000), stamp), int(name.rsplit("_", 1)[1])]
+        return None
+
+    def fetched_by(outsider, content):
+        """Whether the stock client fetches a message with this content: [how many came, True or why not]."""
+        fetched = None
+        try:
+            fetched = outsider.fetch()
+            outsider.received(content)
+            return [fetched, True]
+        except TestFailure as failure:
+            return [fetched, str(failure)[:200]]
+
+    # The stock client of Reticulum 1.6.2 sends through three-stamped. Its LXMF stamps the chat in the
+    # newer form, at three-stamped's cost of 16. Three-stamped's LXMF hands it on to three-unstamped's,
+    # three-unstamped's to the old-version node's, and the client of the old-version node fetches it.
+    stock.ask("use_node", address=to[stamped].hex())
+    probe = "a chat from the stock LXMF 1.3.2 client, through three-stamped and three-unstamped, for the client of the old-version node"
+    at_stamped, at_unstamped, at_old = len(stamped.lines), len(unstamped.lines), len(old.lines)
+    probe_id = stock.wait_sent(stock.send(client.address, probe, key=client.key))
+    passed_on = [logs(stamped, f"messages to peer {RNS.prettyhexrep(to[unstamped])} completed", at_stamped, Peer.LXMF_BOUND),
+                 logs(unstamped, f"messages to peer {RNS.prettyhexrep(to_old)} completed", at_unstamped, Peer.LXMF_BOUND)]
+    stored = logs(old, f"0 bad-stamp, from peer {lxmf_address(unstamped).hex()}", at_old, NETWORK_BOUND)
+    kept = kept_at_old(probe_id)
+    came = fetched_by(client, probe)
+    c.check("8", "a chat that a stock LXMF 1.3.2 client sends through three-stamped, its stamp in LXMF 1.3's newer form at "
+                 "three-stamped's 16, reaches the old-version node through three-unstamped, by LXMF's own sync at each step. The "
+                 "old-version node takes its stamp and stores it, under the more of the stamp's worth in its two forms, and the "
+                 "client of the old-version node fetches it there",
+            all(passed_on) and stored and kept is not None and kept[0] >= 16 and kept[2] == max(kept[:2]) and came[1] is True,
+            [probe_id.hex(), passed_on, stored, kept, came])
+
+    # A message the old-version node refused would hold off three-unstamped's next transfer to it: the
+    # old-version node turns away its offers for 180 seconds, and three-unstamped's LXMF 1.3.2 then waits
+    # 300 before it offers again. Both are longer than the bound here.
+    again = "a second chat from ann at three-unstamped, for the client of the old-version node"
+    for_client = ann.message_to(stranger, again)
+    at_unstamped, at_old = len(unstamped.lines), len(old.lines)
+    took = sa.ask("/propagation/upload", upload(for_client, pn_stamp(for_client, exactly=8)))
+    handed = logs(unstamped, f"messages to peer {RNS.prettyhexrep(to_old)} completed", at_unstamped, Peer.LXMF_BOUND)
+    stored = logs(old, f"0 bad-stamp, from peer {lxmf_address(unstamped).hex()}", at_old, NETWORK_BOUND)
+    came = fetched_by(client, again)
+    held_off = [line for node in (old, unstamped, stamped) for line in node.log_lines("throttled")]
+    c.check("8", "and no peer is held off: the old-version node takes three-unstamped's next transfer, a chat ann uploads for "
+                 "its client, at LXMF's next sync, and the client fetches it. No node logs a hold-off in the whole run",
+            same(took, [True]) and handed and stored and came[1] is True and not held_off,
+            [took, handed, stored, came, tails(held_off[-2:])])
+
+    # A stock LXMF 1.3.2 client on Reticulum 1.6.2 can use the old-version node as its propagation node
+    # only if its Reticulum takes in the node's announce, which carries no network stamp
+    # (tests/outsider.py, --takes-unstamped). Its LXMF stamps in the newer form, at the node's 8, and
+    # the old-version node hands the chat to three-unstamped's LXMF, which takes a stamp worth 8 or more.
+    direct = Outsider(rig, None, "three-old-stock", port=old.listens, takes_unstamped=True)
+    cleanup(direct.stop)
+    c.check("node", "the second client of the old-version node is a stock LXMF client on Reticulum 1.6.2 and LXMF 1.3.2, whose "
+                    "Reticulum takes in announces without a network stamp",
+            direct.versions == ["1.6.2", "1.3.2"] and direct.takes_unstamped is True, [direct.versions, direct.takes_unstamped])
+    heard_old = None
+    try:
+        heard_old = direct.heard(to_old, Outsider.STOCK_BOUND)[2]
+    except TestFailure as failure:
+        heard_old = str(failure)[:200]
+    direct.ask("use_node", address=to_old.hex())
+    for_ann = "a chat from the stock LXMF 1.3.2 client of the old-version node, for ann at three-unstamped"
+    at_old = len(old.lines)
+    direct_id = None
+    try:
+        direct_id = direct.wait_sent(direct.send(ann.address, for_ann, key=ann.identity.get_public_key()))
+    except TestFailure as failure:
+        direct_id = str(failure)[:200]
+    logs(old, "bad-stamp, from", at_old, NETWORK_BOUND)
+    taken = [line for line in old.log_lines("bad-stamp, from", at_old) if "1 stored" in line and "0 bad-stamp" in line]
+    kept = kept_at_old(direct_id) if isinstance(direct_id, bytes) else None
+    reached = pushed_reading(sa, ann, for_ann, Peer.LXMF_BOUND)
+    c.check("8", "a stock LXMF 1.3.2 client that uses the old-version node as its propagation node, its stamp in LXMF 1.3's newer "
+                 "form at the node's 8, has its chat taken there: LXMF says it was propagated, and the node stores it under the more "
+                 "of the stamp's worth in its two forms. The node's LXMF hands it on to three-unstamped's, which takes a stamp worth "
+                 "8 or more, and three-unstamped pushes it on ann's link with /lxmf/delivery",
+            isinstance(direct_id, bytes) and len(taken) == 1 and kept is not None and kept[0] >= 8 and kept[2] == max(kept[:2])
+            and reached,
+            [heard_old, direct_id.hex() if isinstance(direct_id, bytes) else direct_id, tails(taken), kept, reached])
     the_end(unstamped, c, sa)
     the_end(stamped, c, sb)
 

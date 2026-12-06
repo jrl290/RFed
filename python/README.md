@@ -420,9 +420,17 @@ none of the second node's announces or answers, which a tap sees pass on
 their way to it. A message for a Distro and a chat cross each way between a
 device at either node of this standard, and a chat crosses each way between
 a device at the second node and the old-version node's client, by LXMF's
-peering between the two nodes. The run also starts the node on a Reticulum
+peering between the two nodes. The stock Reticulum's LXMF client, on LXMF
+1.3.2, sends a chat through the first node with its stamp in LXMF 1.3's
+newer form. It reaches the old-version node through the second node, the
+old-version node takes it, and its client fetches it; no node holds a peer
+off. A second stock client of Reticulum 1.6.2 and LXMF 1.3.2 joins the
+old-version node and uses it as its propagation node. A stock Reticulum
+1.6.2 drops that node's announces, which carry no stamp, so this client runs
+with `--takes-unstamped` (`outsider.py`). Its chat, stamped in the newer
+form, is taken there and reaches a device at the second node. The run also starts the node on a Reticulum
 or an LXMF that lacks one of the attributes the node sets, and the node
-stops. It takes about three minutes on the M1.
+stops. It takes about four and a half minutes on the M1.
 
 `tests/bridges.py` holds the checks of today's two push bridges, the Rust
 programs `apns-bridge` and `fcm-bridge` of RFed-rust, which take section 6.4

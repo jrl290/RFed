@@ -7573,3 +7573,112 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
      Not shown here: the iPad driven by hand or by its UI, LoRa, and the
      updated apps. Nothing was pushed, built for the NAS or deployed, and
      production was not touched.
+
+309. **The old-version node takes LXMF 1.3's newer form of the
+     propagation stamp.** The old-version node weighed a propagation stamp
+     in the 1000-round form alone. LXMF 1.3 stamps over the message's hash
+     itself, so the old-version node refused its messages, but for the one
+     in 32 whose stamp happened to be worth its 5 in the other form too.
+     Point 308's probe showed what follows: the old-version node turns
+     away the transfers of the peer that hands such a message over for 3
+     minutes, which holds up everything else that peer has for it, and
+     the message is lost, since the peer counts the transfer as done.
+     LXMF 1.3 clients already send stamps in the newer form to
+     today's node. LXMF 1.1.1 refuses them there; on LXMF 1.3.2 today's
+     node takes them and hands them on to the old-version node.
+
+     `d5940a0` on `old-node/announce-implementation` gives the
+     old-version node LXMF 1.3.2's check (`rust/rfed/src/propagation_stamp.rs`):
+     a stamp is taken when it is worth the cost in either form, and it is
+     worth the more of its two forms, as this branch's node weighs it
+     (`rfed/stamps.py`). The message is stored under that worth, and the
+     old-version node compares it with a peer's cost when it chooses what
+     to offer that peer. A stamp in the 1000-round form, the form the apps
+     make, is checked as before. `cargo test -p rfed` passed 375 of 375.
+     Six of them are new. Four use three stamps for one message that LXMF
+     1.3.2 packed for propagation:
+     - one made by LXMF 1.3.2's `LXMessage.get_propagation_stamp` at 8,
+       worth 12 in the newer form and 0 in the other, is taken, where the
+       1000-round check alone refuses it;
+     - one made by LXMF 1.1.1's `LXStamper.generate_stamp` at 8, worth 8
+       and 0, is taken with the worth the old check gives it;
+     - one worth 4 in both forms is refused at the old-version node's 5,
+       its cost of 8 less its flexibility of 3.
+
+     The other two refuse a message too short to be LXMF's at any cost,
+     and check that a batch keeps its order, whether it is checked on one
+     core or, past 256 messages, split across the cores.
+
+     The three-node run (point 307) has three new checks:
+     - The stock LXMF client of the stock Reticulum 1.6.2 sends a chat
+       through three-stamped, its stamp in the newer form at 16. LXMF hands
+       it from three-stamped to three-unstamped and on to the old-version
+       node, which stores it under the more of its two worths, and the
+       old-version node's LXMF 1.1 client fetches it.
+     - ann then uploads a chat at three-unstamped for that client, and
+       three-unstamped hands it to the old-version node at LXMF's next
+       sync; no node logs a hold-off ("throttled") in the whole run.
+     - A second stock client of Reticulum 1.6.2 and LXMF 1.3.2 joins the
+       old-version node and uses it as its propagation node. A stock
+       Reticulum 1.6.2 drops the old-version node's announces, which carry
+       no stamp, so it never learns that node's key: this client runs with
+       `--takes-unstamped` (`tests/outsider.py`), which switches off
+       Reticulum's check as the node's own `--take-unstamped` does.
+       Reticulum's config has no setting for it. Its LXMF stamps the chat
+       in the newer form at the old-version node's 8; the old-version node
+       takes it, and hands it to three-unstamped, whose LXMF takes a stamp
+       worth 8 or more, and ann gets it on her link.
+
+     With the old-version node built from `d5940a0`, the run passed 25 of
+     25 in 4.5 minutes (`rfed-20261206-013757`):
+     - The chat through three-stamped had a stamp worth 20 in the newer
+       form and 3 in the 1000-round form. three-stamped and
+       three-unstamped each handed it on ("Syncing 1 messages to peer <…>
+       completed"), the old-version node stored it under 20 ("[lxmf.prop]
+       processed 1 msgs: 1 stored, 0 streamed, 0 notified, 0 bad-stamp,
+       from peer <…>"), and its client fetched it.
+     - ann's next chat for that client was stored at three-unstamped's
+       next sync, and no node logged "throttled" in the run.
+     - The stock client at the old-version node took its announce, and
+       its chat's stamp was worth 8 in the newer form and 2 in the other.
+       The old-version node stored it under 8 ("processed 1 msgs: 1
+       stored, 0 streamed, 0 notified, 0 bad-stamp, from a sender with no
+       identity (handled as a client's)"), offered it to three-unstamped's
+       LXMF a second later ("[lxmf.prop] offering 1 message(s) to peer
+       <…>"), and three-unstamped pushed it on ann's link.
+
+     In the 1000-round form both stamps were worth less than 5, the
+     old-version node's cost, and the build before, `5448240`, weighs
+     that form alone. With that build the same run passed 22 of 25
+     (`rfed-20261206-014238`), and the three new checks failed:
+     - three-stamped and three-unstamped each handed the chat through
+       three-stamped on and counted it as done. The old-version node
+       refused it and turned away three-unstamped's transfers
+       ("[lxmf.prop] processed 1 msgs: 0 stored, 0 streamed, 0 notified,
+       1 bad-stamp, from peer <…>", "[lxmf.prop] propagation transfer
+       from peer <…> contained 1 message with invalid stamps, throttled
+       for 180s"). Its client never got the chat.
+     - ann's next chat for that client waited at three-unstamped. Its
+       offer at the next sync was turned away ("[lxmf.prop] propagation
+       offer from node <…> rejected, throttled for 132s more"), and
+       three-unstamped's LXMF put off its next sync for 5 minutes
+       ("Remote indicated that we're throttled, postponing sync for 5m").
+       After a hold-off LXMF 1.3.2 waits its own `PN_STAMP_THROTTLE` of
+       300 seconds; LXMF 1.1.1 and the old-version node wait 180.
+     - The stock client at the old-version node counted its chat as
+       sent, since the link proved the upload, and the old-version node
+       dropped it ("[lxmf.prop] 1 message(s) from a sender with no
+       identity (handled as a client's) dropped, after the link proved the
+       upload: 1 with an invalid stamp (cost 5 required): <…>"). ann
+       never got it.
+
+     Neither sender was told: three-unstamped and the stock client both
+     counted the chat as handed over.
+
+     What else changes: the old-version node now hands messages stamped
+     in the newer form on to its LXMF peers. A peer on LXMF 1.1.1 refuses
+     them and holds the old-version node off for 3 minutes, as it does any
+     node on LXMF 1.3 (point 305); the nodes of this branch take them. The
+     apps stamp in the 1000-round form, which is checked as before, so
+     nothing they do changes and no device run was made. Nothing was
+     pushed, built for the NAS or deployed.

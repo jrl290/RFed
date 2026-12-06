@@ -1659,19 +1659,22 @@ class Outsider:
     """A third Reticulum instance, in a process of its own, joined to the node and to nothing else.
     It hears what the node sends into the network, and holds a stock LXMF client (tests/outsider.py).
     With `port`, it is joined to whatever listens there instead (a `Peer`); with `ports`, to each of
-    them. With `python`, it runs on that Python's Reticulum and LXMF rather than the rig's."""
+    them. With `python`, it runs on that Python's Reticulum and LXMF rather than the rig's. With
+    `takes_unstamped`, its Reticulum takes in announces that carry no network stamp."""
 
     STOCK_BOUND = 90.0      # LXMF's client works in rounds of 4 seconds and makes its stamps itself: not a network wait
 
-    def __init__(self, rig, node, name, port=None, ports=None, python=None):
+    def __init__(self, rig, node, name, port=None, ports=None, python=None, takes_unstamped=False):
         self.name = name
         ports = ports or [port or node.outside]
         self.child = harness.Child(rig.log, [python or sys.executable, "-u", os.path.join(harness.HERE, "outsider.py"), "--name",
-                                             name, "--rundir", rig.log.rundir, "--port"] + [str(each) for each in ports], name)
+                                             name, "--rundir", rig.log.rundir] + (["--takes-unstamped"] if takes_unstamped else [])
+                                   + ["--port"] + [str(each) for each in ports], name)
         ready = self.child.wait_event("ready", START_BOUND)
         self.address = bytes.fromhex(ready["address"])      # the client's own lxmf.delivery address
         self.key = bytes.fromhex(ready["key"])
         self.versions = ready["versions"]                   # of the Reticulum and LXMF it runs on
+        self.takes_unstamped = ready.get("takes_unstamped")
         self.sent = 0
 
     def stop(self):
