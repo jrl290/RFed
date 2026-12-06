@@ -1,0 +1,22 @@
+# The settings of the RFed node in container rfed-new on the NAS:
+# /volume1/docker/rfed-new/data/config (deploy/NAS.md). Its announces carry a network
+# stamp, for devices on Reticulum 1.6.2 and later. A setting left out is at its default
+# (README.md, "Running a node").
+
+[node]
+name = rfed
+
+# A channel post's stamp, as the other two nodes ask it: a cost of 8 with a flexibility of 3.
+[policy.default]
+stamp_cost = 8
+stamp_flexibility = 3
+
+# The node in container rfed-python, by its rfed.link address, for node peer sync.
+[peering]
+static_peers = e3d936c4f00edadcff4e7c6a7eb5c82c
+
+# LXMF: the node in container rfed-python as a static peer, by its lxmf.propagation
+# address, and the old-version node's peering cost of 18, as rfed-python has it.
+[propagation]
+static_peers = 5eccac3c443d98390f76ae830d071e47
+peering_cost = 18

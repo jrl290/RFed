@@ -1,23 +1,29 @@
-# The settings of the RFed node in Python on the NAS: /volume1/docker/rfed-python/data/config
-# (deploy/NAS.md). A setting left out is at its default (README.md, "Running a node"):
-# among them `backup = yes`, so the node takes backup registrations (RFed.md section 7).
+# The settings of the RFed node in container rfed-python on the NAS:
+# /volume1/docker/rfed-python/data/config (deploy/NAS.md). A setting left out is at its
+# default (README.md, "Running a node"): among them `backup = yes`, so the node takes
+# backup registrations (RFed.md section 7).
 
 [node]
 name = rfed
 
-# The stamp of a channel post, as today's node asks it: a cost of 8 with a flexibility of 3.
+# The stamp of a channel post, as the old-version node asks it: a cost of 8 with a
+# flexibility of 3.
 [policy.default]
 stamp_cost = 8
 stamp_flexibility = 3
 
-# Today's node, by its old address `rfed.node`, for the rounds of RFed.md section 11.2.
+# The old-version node (container rfed) by its old address `rfed.node`, for the rounds of
+# RFed.md section 11.2, and the node in container rfed-new by its `rfed.link` address.
 [peering]
-static_peers = 8772cfeaee0489ba496c4b229e849472
+static_peers = 8772cfeaee0489ba496c4b229e849472, cd49c888f668866c897147c7343b301b
 
-# LXMF's own settings: only today's node is set, by its lxmf.propagation address, as a
-# static peer, so the two nodes pass each other their messages whatever other peers each
-# has (LXMF takes at most 20, and both had 20). The cost and flexibility stay as they
-# were: LXMF asks its own cost of 16, and the node sets LXMF's flexibility to 8, so a
-# stamp worth 8 or more is taken (RFed.md section 8).
+# LXMF's own settings. The other two nodes are static peers, by their lxmf.propagation
+# addresses, so the nodes pass each other their messages whatever other peers each has
+# (LXMF takes at most 20 from announces, and this node and the old-version node hold 20).
+# LXMF asks its own cost of 16, and the node sets LXMF's flexibility to 8, so a stamp worth
+# 8 or more is taken (RFed.md section 8). The peering cost is the old-version node's, 18:
+# a peer makes its key for this node at this node's cost, so at 18 the key the old-version
+# node holds for it stays good, where LXMF 1.3's own cost of 23.2 would ask a new one.
 [propagation]
-static_peers = 0f75ac15961b7d2b1577a57bdb1fda3c
+static_peers = 0f75ac15961b7d2b1577a57bdb1fda3c, 47bcf4e7502732af61259211b63c75f9
+peering_cost = 18
