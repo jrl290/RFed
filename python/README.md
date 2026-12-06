@@ -2,7 +2,8 @@
 
 The node of the RFed standard (`../spec/RFed.md`), written in Python on
 stock Reticulum (`RNS`) and LXMF. It imports both as they are published and
-changes or copies nothing of either.
+changes or copies nothing of either. The package also holds a device's client
+for a node: [The device client](#the-device-client).
 
 It was built in five stages, and all five are here:
 
@@ -136,6 +137,58 @@ Each part of the standard is in one place, and each rule names its section.
 | `rfed/peers.py` | Section 9: the peers and what is still to offer each, the rounds and their waits, the offer and the hand-over with their limits, and taking items in. Section 7.2: `/backup`, the peer the node names as a device's backup node |
 | `rfed/old.py` | Section 11: the address `rfed.node`, the two old requests in both directions, the round with an old-version node, and the ids old-version nodes give |
 | `rfed/__main__.py` | The program: `python -m rfed` |
+
+## The device client
+
+`rfed/client.py` and the three modules beside it are a device's side of
+sections 2 to 4 and 10: what an application uses to reach a node. They are a
+port of our Rust device code (`src/rfed.rs` and `src/rfed_app.rs` in
+app-links, `src/channel.rs` in LXMF-rust) to Python on stock RNS and LXMF,
+written with AI assistance, and they import none of the node's modules.
+
+| File | What it holds |
+|---|---|
+| `rfed/constants.py` | The standard's names and numbers that a device uses: the request paths, the refusals, the prelude of a post, the limits |
+| `rfed/channel.py` | `../spec/Channel.md`: a channel's identity and hash from its name, LXMF posts and raw posts, the check that a post's key produces its source address, the Channel Display Name, and the post stamp of section 4.2 |
+| `rfed/client.py` | `RFedClient`, one device's session with one node: the link and Reticulum's identify on it, the hello, subscribing, posting with the stamp the node asks, pulling, forget me, and what the node pushes on the link |
+| `rfed/blob.py` | `wrap_raw_channel_message`: a raw post, under the name rfed 0.2.0 gave it |
+
+```python
+import RNS
+from rfed.client import RFedClient
+
+RNS.Reticulum()
+client = RFedClient(RNS.Identity.from_file("device_identity"))
+client.on_message = lambda post: print(post.display_name, post.message.content_as_string())
+client.connect(bytes.fromhex("<the node's rfed.link address>"))
+client.hello()
+client.subscribe("team.news")
+client.publish("team.news", "Hello", display_name="Ann")
+page = client.pull("team.news")
+```
+
+Each call blocks its thread until Reticulum reports the answer, or reports
+that none will come: the client sets no timer of its own and sends nothing a
+second time. A refusal raises `NotAccepted` with the node's reason, and no
+answer raises `NotAnswered`. `on_message` is handed each post the node
+pushes on the link. When it returns False or raises, or when no handler is
+set, the push is answered `[false, "failed"]` and the node keeps the post
+queued for a pull. A post is stamped at the cost in the node's announce, or
+at a VIP's own cost from the hello's answer.
+
+The names rfed 0.2.0 used for some of these (`RFedRefused`, `PullPage` and
+`Page.posts`, `MAGIC_RTID`, `node_hash`, `node_name()`, `node_backup()`,
+`wrap_raw_channel_message`) still work, each with a DeprecationWarning, until
+the next major version.
+
+`tests/client.py` checks the client. Without a network: the derivations,
+posts and their key binding, display names, stamps (weighed by the client,
+by the node with LXMF's stamper, and from the definition), and the forms of
+the node's answers. Then clients of the check's own process against the node
+running on 127.0.0.1 with Reticulum 1.6, from the link and the hello to a
+node that stops under a client.
+
+    python tests/client.py [--base-port N] [--only units node]
 
 ## Running a node
 
