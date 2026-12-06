@@ -74,6 +74,7 @@ use lxmf_rust::distro::{decode_sync_extension, verify_sync_claim, SyncClaim, Syn
 
 use crate::config::NodeConfig;
 use crate::distro::DistroTable;
+use crate::propagation_stamp;
 use crate::handoff::Wake;
 use crate::notify::rns::{LiveStack, RelayStack};
 use crate::notify::NotifyRegistry;
@@ -2198,10 +2199,11 @@ impl LxmfPropagationNode {
     /// The reference has no per-message size limit on what it receives: the
     /// per-transfer limit it announces is applied by the SENDER
     /// (`LXMPeer.sync`, rfed's `plan_offer`). Its one per-message check on
-    /// receipt is `LXStamper.validate_pn_stamp`'s — a message no longer than
-    /// LXMF_OVERHEAD + STAMP_SIZE, or with a stamp under the cost, is dropped —
-    /// which rfed applies with the same code (`lx_stamper::validate_pn_stamps`
-    /// in `ingest_propagation_batch`), and counts in its per-batch
+    /// receipt is `LXStamper.validate_pn_stamp`'s: a message no longer than
+    /// LXMF_OVERHEAD + STAMP_SIZE, or with a stamp under the cost, is dropped.
+    /// rfed makes the same check, taking a stamp in either of the forms LXMF
+    /// 1.3 takes (`propagation_stamp::validate_pn_stamps` in
+    /// `ingest_propagation_batch`), and counts what it drops in its per-batch
     /// "bad-stamp" figure.
     ///
     /// The two share the identity the sender proved on the link, which says
@@ -2610,8 +2612,9 @@ impl LxmfPropagationNode {
             return Ingested::NotAnUpload;
         }
 
-        // Validate PN (Propagation Node) stamps on all messages. Stamps below
-        // `min_cost` are rejected; only validated messages proceed.
+        // Check each message's propagation stamp. One worth less than
+        // `min_cost` in both of LXMF's forms is refused; the rest go on, each
+        // with what its stamp is worth (`propagation_stamp`).
         let validated = {
             let _validating = match (upload.resource_link_id(), sender) {
                 (Some(link_id), Some(identity)) => {
@@ -2619,7 +2622,7 @@ impl LxmfPropagationNode {
                 }
                 _ => None,
             };
-            lx_stamper::validate_pn_stamps(&messages, min_cost)
+            propagation_stamp::validate_pn_stamps(&messages, min_cost)
         };
         let mut sync_claims = BatchClaims::of(claims, from_peer.is_some());
 
