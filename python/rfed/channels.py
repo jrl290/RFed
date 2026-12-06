@@ -52,7 +52,7 @@ def stamp_value(hash, stamp):
         workblock = 16 rounds over SHA-256(material), as LXMF's stamper makes one
         value     = the leading zero bits of SHA-256(workblock | stamp)
 
-    stamps.py writes the workblock out.
+    stamps.py calls LXMF's stamper for both.
     """
     return post_worth(hash, stamp)
 

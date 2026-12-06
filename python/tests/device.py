@@ -790,9 +790,10 @@ def channel(name):
 
 
 def workblock(hash, rounds):
-    """An LXMF workblock, written from its definition (RFed.md section 4.2) and not from the node's
-    rfed/stamps.py: `rounds` blocks of 256 bytes of HKDF-SHA256 (RFC 5869), block n made from
-    `hash` with the salt SHA-256(hash | msgpack(n)). LXMF 1.1 and today's apps make it so."""
+    """An LXMF workblock, written from its definition (RFed.md section 4.2) and not made with LXMF's
+    stamper, which the node calls, so the checks hold the node's weighing to the definition:
+    `rounds` blocks of 256 bytes of HKDF-SHA256 (RFC 5869), block n made from `hash` with the
+    salt SHA-256(hash | msgpack(n)). LXMF 1.1 and today's apps make it so."""
     blocks = b""
     for n in range(rounds):
         salt = hashlib.sha256(hash + umsgpack.packb(n)).digest()

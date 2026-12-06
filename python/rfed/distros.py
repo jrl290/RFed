@@ -206,9 +206,10 @@ class Distros:
         with self.store as store:
             if not store.is_distro(distro):
                 return None
-        # What the stamp is worth, as stamps.py weighs it, and not as LXMF's check
-        # reported it. It takes a workblock of 256,000 bytes, so it is worked out
-        # outside the store's lock, and only for a Distro's message.
+        # What the stamp is worth: the more of its two forms (stamps.py), not the
+        # worth LXMF's check reported, which can be the lesser form's. It takes a
+        # workblock of 256,000 bytes, so it is worked out outside the store's
+        # lock, and only for a Distro's message.
         if worth is None:
             worth = propagation_worth(message, stamp) or 0
         now = time.time()

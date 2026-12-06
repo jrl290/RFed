@@ -6714,6 +6714,10 @@ MANY = 2000             # the posts of the hand-over that breaks: 2.1 MB, which 
 SLOW = 2400             # the Distro messages of the hand-over that is slow to check: under a megabyte
 ANSWER_BOUND = 11.5     # stock Reticulum gives a request up when it has had no answer for 11.3 s (tests/stock.py)
 LINK_BOUND = 60.0       # how long a check gives Reticulum to give up a link whose line is dead
+# How long a check gives the node offered to check the stamps of the slow hand-over: its own work,
+# 2,401 workblocks of 1000 rounds from LXMF's stamper. On the M1, whose Python runs under Rosetta,
+# it took 62.7 and 67.3 s with LXMF 1.3.2 and 76.5 s with LXMF 1.1.1 (REPORT.md point 304).
+CHECK_BOUND = 120.0
 
 
 def handover_run(rig, c, cleanup):
@@ -6870,7 +6874,7 @@ def handover_run(rig, c, cleanup):
     sl = leaver.hello(taker)[0]
     left = sl.ask("/distro/unregister", leaving.address)
     sl.close()
-    taken = taker.wait_lines(handed_over, 1, taker_mark, 60.0)      # the node's own work, and no wait for the network
+    taken = taker.wait_lines(handed_over, 1, taker_mark, CHECK_BOUND)      # the node's own work, and no wait for the network
     taken_at = taker.when(handed_over, taker_mark)
     checked_for = taken_at[0] - worked_at[0] if taken_at and worked_at else 0.0
     begun = giver.log_lines(with_taker + "begins", mark)

@@ -71,11 +71,11 @@ The node of sections 2 to 11 of the standard: everything the standard asks
 of a node. It runs as `python -m rfed`, on RNS 1.5.2 and LXMF 1.1.1 as they
 are installed in the workspace `.venv`, and on RNS 1.6.2 and LXMF 1.3.2
 (section 16). It imports both and changes or copies nothing of either.
-What a stamp is worth it works out itself, with Python's `hashlib` and
-`hmac` (`rfed/stamps.py`, section 16). Nothing was translated from `RFed-rust/` or from
-the Rust ports. For stage 5 the old node's own sync code was read for how
-today's sync behaves, as the brief allows, and the Python was written from
-that behaviour. For the rebuild of node peer sync LXMF's own peer sync was
+LXMF's stamper weighs every stamp (`rfed/stamps.py`, section 16, point
+304). Nothing was translated from `RFed-rust/` or from the Rust ports. For
+stage 5 the old node's own sync code was read for how today's sync
+behaves, as the brief allows, and the Python was written from that
+behaviour. For the rebuild of node peer sync LXMF's own peer sync was
 read the same way, for how it behaves. Section 3 lists each thing taken from
 either (stage 5, point 1).
 
@@ -6845,24 +6845,23 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
        number (section 9.2). And `validate_pn_stamp` tries the new form
        first and reports its worth when it passes: two stamps today's
        devices made, worth 5 and 10, come back as 0.20 and 0.50 when asked
-       at a cost of 0. The node now weighs stamps itself, in
-       `rfed/stamps.py`, with Python's `hashlib` and `hmac`: a post's as
-       before, and a propagation stamp as the more of its two forms. It
-       calls nothing of LXMF's stamper, so no version of LXMF or
-       Reticulum can change what a stamp is worth to it. Two checks of the
-       `pieces` run hold it to fixed stamps: the three posts at 0, 7 and
-       14, and two propagation stamps of the old form at 5 and 10 and one
-       LXMF 1.3.2 made in its own form at 15.
+       at a cost of 0. The node now keeps the whole part of what
+       `stamp_value` gives, and weighs a propagation stamp in both forms
+       and keeps the more, in `rfed/stamps.py` (point 304). Two checks of
+       the `pieces` run hold it to fixed stamps: the three posts at 0, 7
+       and 14, and two propagation stamps of the old form at 5 and 10 and
+       one LXMF 1.3.2 made in its own form at 15.
      - Its speed. A propagation stamp of the old form needs a workblock of
-       1000 rounds, 256,000 bytes. The first version of `stamps.py` made
-       one in 34 ms, and in the `handover` run the node offered 2,401
-       Distro messages did not finish checking them in the 60 s the check
-       waits (four checks failed). It now keeps HMAC's padded key states
-       and copies them for each 32 bytes: 21.0 ms, against 24.9 ms for
-       Reticulum 1.6.2's own and 28.8 ms for LXMF 1.1.1's (the best of
-       three passes over 30 hashes, all on the M1). A Distro message
-       uploaded on the device's link is weighed once: its worth goes with
-       it through LXMF's router to the Distro's catch.
+       1000 rounds, 256,000 bytes. `stamps.py` first made its own, in 34
+       ms, and in the `handover` run the node offered 2,401 Distro
+       messages did not finish checking them in the 60 s the check waits
+       (four checks failed). A second version, which kept HMAC's padded
+       key states and copied them for each 32 bytes, took 21.0 ms, against
+       24.9 ms for Reticulum 1.6.2's own and 28.8 ms for LXMF 1.1.1's (the
+       best of three passes over 30 hashes, all on the M1). Point 304 has
+       the times with LXMF's stamper. A Distro message uploaded on the
+       device's link is weighed once: its worth goes with it through
+       LXMF's router to the Distro's catch.
      - In the checks: `Transport.PATHFINDER_E` is gone (the path's
        lifetime, point 301); Reticulum writes what an announce's stamp is
        worth into its path line ("Destination <…> (v:25) is now 1 hops
@@ -6873,7 +6872,7 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
        now.
 296. **What the node still takes from either that they do not document.**
      The code marks each place UNDOCUMENTED, with the reason: 17 for
-     Reticulum and 4 for LXMF. Each name is still there in 1.6.2 and
+     Reticulum and 5 for LXMF. Each name is still there in 1.6.2 and
      1.3.2, and the suite passes. From Reticulum: `Transport.interfaces`;
      an interface's `OUT`, `online` and `mode`, and the TCP interfaces'
      `name`, `target_ip`, `target_port`, `bind_ip` and `bind_port`; the
@@ -6885,12 +6884,15 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
      `Transport.PATH_REQUEST_TIMEOUT`, `PacketReceipt.timeout` and
      `Reticulum.drop_path`. From LXMF: the router's `lxmf_propagation`,
      extended, `message_get_request`, `get_propagation_node_app_data` and
-     `client_propagation_messages_received`. The three stamper calls are
-     gone. One of them means less now: Reticulum 1.6 reports a request
-     that left in one packet and was not answered through
-     `failed_callback` itself, from the packet receipt's timeout callback,
-     which the node sets for the same purpose since Reticulum 1.5 never
-     reported it (`rfed/link.py`, `rfed/peers.py`). The node's callback
+     `client_propagation_messages_received`; and in `rfed/stamps.py` the
+     stamper's `stamp_workblock` and `stamp_value`, with `STAMP_SIZE` and
+     `LXMessage.LXMF_OVERHEAD` (point 304). Main's three calls of
+     `validate_pn_stamp` are gone. `RequestReceipt.packet_receipt` means
+     less now: Reticulum 1.6 reports a request that left in one packet and
+     was not answered through `failed_callback` itself, from the packet
+     receipt's timeout callback, which the node sets for the same purpose
+     since Reticulum 1.5 never reported it (`rfed/link.py`,
+     `rfed/peers.py`). The node's callback
      takes the place of Reticulum's, and the push or round is settled once
      either way. With 1.6 as the least version that branch can go.
      `tests/stock.py`, the checks of stock Reticulum behaviour the node
@@ -7058,3 +7060,48 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
 303. **What touched, or could have touched, production:** nothing. Every
      program ran on the M1, on 127.0.0.1, with folders of its own;
      nothing used AutoInterface; the main RFed checkout was not touched.
+304. **The node weighs stamps with LXMF's stamper.** The node takes LXMF
+     as a dependency and re-implements none of it, so `rfed/stamps.py`
+     no longer hashes for itself: LXMF's `stamp_workblock` makes each
+     workblock and `stamp_value` weighs each stamp. Two things stay the
+     node's own, as the standard defines them: a worth is the whole part
+     of what `stamp_value` gives, and a propagation stamp is worth the
+     more of its two forms, the 1000-round one and the newer one whose
+     workblock is the hash itself. The hash is passed as it is, since
+     LXMF 1.1.1 has no `no_expand` and makes an empty workblock for 0
+     rounds. The worth `validate_pn_stamp` reports is still not used
+     (point 295). The checks' own workblock (`workblock` in
+     `tests/device.py`) is still written from its definition, so that
+     the checks hold the node's weighing to it.
+     - The same worth. On both pairs LXMF's workblocks of 16 and 1000
+       rounds are byte for byte the ones the node made, and over 2,000
+       post stamps and 300 propagation stamps of random bytes the new
+       `stamps.py` and the one it replaces gave the same worth every
+       time, both forms included. Reticulum 1.6.2's `stamp_value` lies
+       between the leading zero bits and 255/256 above them (its table of
+       256 steps begins at 2^33, the least mantissa it can be given), so
+       its whole part is the leading zero bits; LXMF 1.1.1's is the
+       leading zero bits.
+     - Its speed. A propagation stamp takes 25.5 ms on LXMF 1.3.2 and
+       29.4 ms on LXMF 1.1.1, against 22.0 ms for the code it replaces
+       (the best of three passes over 30 stamps, on the M1, whose Python
+       runs under Rosetta). The node offered in `handover` checks 2,401
+       of them: 62.7 and 67.3 s with LXMF 1.3.2 and 76.5 s with LXMF
+       1.1.1, against 54.7 s for the code it replaces (point 302).
+     - The wait in `handover`. The check gave the node offered a fixed 60
+       s to say it had checked them; on the M5 that took 16.2 to 16.6 s
+       (point 174). On the M1 the first run with LXMF's stamper failed
+       four checks of `handover` (`rfed-20261205-190123`). The wait is
+       now `CHECK_BOUND` in `tests/run.py`, 120 s. It ends when the node
+       says it is done, so a run that passes waits no longer; `handover`
+       then passed 13 of 13 (`rfed-20261205-191108`).
+     - The whole suite on 1.6.2 and 1.3.2: 909 of 910 in 32.7 minutes
+       (`rfed-20261205-192002`). The one failure is `real`, which stops at
+       its first wait as in point 302; with stamp checks off in every
+       Python program of the rig, as there, it passed 25 of 25
+       (`rfed-20261205-195243`). On 1.5.2 and 1.1.1: 928 of 932 in 34.2
+       minutes (`rfed-20261205-195446`). One failure is `shared`'s exit
+       code 255 (point 256). The other three are the `chat` run, where
+       LXMF 1.1.1 at chat-b refused the chat for an invalid stamp: the
+       checks had made a stamp worth 8 in the newer form alone (point
+       305).
