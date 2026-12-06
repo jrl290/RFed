@@ -34,7 +34,8 @@
 //! Standard LXMF propagation announce:
 //! ```text
 //! [false, timestamp, is_active, transfer_limit_kb, sync_limit_kb,
-//!  [stamp_cost, flexibility, peering_cost], {PN_META_NAME: name}]
+//!  [stamp_cost, flexibility, peering_cost],
+//!  {PN_META_IMPL_NAME: "rfed", PN_META_VERSION: version, PN_META_NAME: name}]
 //! ```
 //! The limits are kilobytes of 1000 bytes, as the reference announces them.
 //!
@@ -189,6 +190,10 @@ pub const GET_PATH: &str = "/get";
 pub const MAX_PEERS: usize = 20;
 /// LXMF propagation node metadata key for name.
 pub const PN_META_NAME: u8 = 0x01;
+/// LXMF propagation node metadata key for the implementation's name.
+pub const PN_META_IMPL_NAME: u8 = 0xFE;
+/// LXMF propagation node metadata key for the implementation's version.
+pub const PN_META_VERSION: u8 = 0x00;
 /// Path request grace period.
 const PATH_REQUEST_GRACE_SECS: f64 = 7.5;
 
@@ -1635,10 +1640,15 @@ impl LxmfPropagationNode {
             Value::Integer((self.stamp_flexibility as i64).into()),
             Value::Integer((self.peering_cost as i64).into()),
         ]);
-        let metadata = Value::Map(vec![(
-            Value::Integer((PN_META_NAME as i64).into()),
-            Value::Binary(self.node_name.as_bytes().to_vec()),
-        )]);
+        // LXMF 1.3 takes another propagation node for its peer, and its clients learn their stamp
+        // cost, only from an announce whose metadata holds an implementation name and a version
+        // (LXMF.py, pn_announce_data_is_valid). LXMF only shows the two. They are this program's
+        // own, as Cargo names it.
+        let metadata = Value::Map(vec![
+            (Value::Integer((PN_META_IMPL_NAME as i64).into()), Value::String(env!("CARGO_PKG_NAME").into())),
+            (Value::Integer((PN_META_VERSION as i64).into()), Value::String(env!("CARGO_PKG_VERSION").into())),
+            (Value::Integer((PN_META_NAME as i64).into()), Value::Binary(self.node_name.as_bytes().to_vec())),
+        ]);
         // [3] and [4] are kilobytes of 1000 bytes, as LXMF 1.1.1 announces
         // them and as every reader — LXMPeer.sync, and rfed's own
         // `plan_offer` — multiplies them back. Until 2026-09-28 rfed divided
@@ -11585,6 +11595,29 @@ mod tests {
             assert_eq!(propagation_limits_kb(None, None), (256.0, 10240.0));
             assert_eq!(propagation_limits_kb(Some(100 * 1024 * 1024), Some(1000 * 1024 * 1024)), (104857.6, 1048576.0));
             assert_eq!(propagation_limits_kb(Some(2 * 1024 * 1024), Some(1024 * 1024)), (2097.152, 2097.152));
+        }
+
+        /// LXMF 1.3 takes a propagation node for its peer, and a client takes its stamp cost,
+        /// only from an announce whose metadata holds an implementation name (0xFE) and a
+        /// version (0x00) (LXMF.py, pn_announce_data_is_valid). rfed names itself and its
+        /// version there, and keeps the node's name under 0x01.
+        #[test]
+        fn rfed_announces_its_implementation_and_version_for_lxmf_1_3() {
+            let h = Harness::new("impl_version");
+            let g = h.node.lock().unwrap();
+            let app_data = g.build_app_data();
+            assert!(lxmf_rust::lxmf::pn_announce_data_is_valid(&app_data));
+            let metadata = match read_value(&mut Cursor::new(&app_data)).expect("announce msgpack") {
+                Value::Array(items) => match &items[6] {
+                    Value::Map(entries) => entries.clone(),
+                    other => panic!("metadata not a map: {other:?}"),
+                },
+                other => panic!("announce not an array: {other:?}"),
+            };
+            let get = |key: u8| metadata.iter().find(|(k, _)| k.as_u64() == Some(key as u64)).map(|(_, v)| v.clone());
+            assert_eq!(get(PN_META_IMPL_NAME), Some(Value::String("rfed".into())));
+            assert_eq!(get(PN_META_VERSION), Some(Value::String(env!("CARGO_PKG_VERSION").into())));
+            assert_eq!(get(PN_META_NAME), Some(Value::Binary(g.node_name.as_bytes().to_vec())));
         }
     }
 }
