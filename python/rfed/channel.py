@@ -32,14 +32,13 @@ poster's address.
 from __future__ import annotations
 
 import hashlib
-import hmac
-import itertools
-import os
+import math
 from dataclasses import dataclass
 from typing import Optional
 
 import LXMF
 import RNS
+from LXMF import LXStamper
 from RNS.vendor import umsgpack
 
 from .constants import (HASH_LENGTH, MAGIC_LENGTH, POST_ROUNDS, PRELUDE_LENGTH, PRELUDE_MAGIC,
@@ -105,64 +104,39 @@ def post_id(channel, post):
 
 
 def _workblock(hash):
-    """The workblock of a post's stamp: block n is 256 bytes of HKDF-SHA256 (RFC 5869) of
-    `hash`, with the salt SHA-256(hash | n written as a msgpack uint) and no info."""
-    blocks = []
-    for n in range(POST_ROUNDS):
-        salt = hashlib.sha256(hash + umsgpack.packb(n)).digest()
-        key = hmac.new(salt, hash, hashlib.sha256).digest()                   # HKDF's extract
-        block = b""
-        for counter in range(1, 256 // 32 + 1):                             # and its expand
-            block = hmac.new(key, block + bytes([counter]), hashlib.sha256).digest()
-            blocks.append(block)
-    return b"".join(blocks)
-
-
-def _leading_zeros(digest):
-    return 256 - int.from_bytes(digest, "big").bit_length()
-
-
-def _stamp_worth(workblock, stamp):
-    """The leading zero bits of SHA-256(workblock | stamp); 0 when there is no stamp."""
-    if stamp is None:
-        return 0
-    return _leading_zeros(hashlib.sha256(workblock + bytes(stamp)).digest())
+    """The workblock of a post's stamp: 16 blocks, made by LXMF's stamper as LXMF 1.1 made
+    its own (section 4.2)."""
+    return LXStamper.stamp_workblock(hash, expand_rounds=POST_ROUNDS)
 
 
 def generate_channel_stamp(channel, post, cost):
     """A stamp for the post worth at least `cost`, and what it is worth: (stamp, worth).
 
-    (None, 0) when `cost` is 0 or less: the post then goes with no stamp. The
-    search takes about 2**cost tries of one SHA-256 each, on the calling thread.
+    (None, 0) when `cost` is 0 or less: the post then goes with no stamp. LXMF's
+    stamper does the search, about 2**cost tries: on Linux it spreads a cost of 14
+    or more over worker processes, and otherwise it searches on the calling thread.
     """
     cost = int(cost)
     if cost <= 0:
         return None, 0
-    if cost > 256:
-        raise ValueError(f"no stamp is worth {cost}: a stamp is worth at most 256")
-    workblock = hashlib.sha256(_workblock(post_hash(channel, post)))
-    below = 1 << (256 - cost)       # a digest below this starts with at least `cost` zero bits
-    start = os.urandom(STAMP_LENGTH - 8)
-    for count in itertools.count():
-        stamp = start + count.to_bytes(8, "big")
-        trial = workblock.copy()
-        trial.update(stamp)
-        digest = trial.digest()
-        if int.from_bytes(digest, "big") < below:
-            return stamp, _leading_zeros(digest)
+    stamp, value = LXStamper.generate_stamp(post_hash(channel, post), cost, expand_rounds=POST_ROUNDS)
+    if stamp is None:
+        raise RuntimeError(f"LXMF's stamper stopped before it found a stamp worth {cost}")
+    return stamp, math.floor(value)
 
 
 def validate_channel_stamp(channel, post, stamp, cost):
     """Whether `stamp` is worth `cost` or more for the post. A missing stamp (None) is worth 0.
 
-    A node takes a stamp worth its cost less its flexibility (section 4.2): to check
-    as a node does, pass that difference as `cost`.
+    A stamp's worth is the whole part of what LXMF's stamper gives: its leading zero
+    bits. A node takes a stamp worth its cost less its flexibility (section 4.2): to
+    check as a node does, pass that difference as `cost`.
     """
     if stamp is not None and len(stamp) != STAMP_LENGTH:
         return False
     if stamp is None:
         return int(cost) <= 0
-    return _stamp_worth(_workblock(post_hash(channel, post)), stamp) >= int(cost)
+    return math.floor(LXStamper.stamp_value(_workblock(post_hash(channel, post)), bytes(stamp))) >= int(cost)
 
 
 # ── The Channel Display Name ────────────────────────────────────────────────
