@@ -64,6 +64,7 @@ mod ini_config;
 mod destinations;
 mod link_session;
 mod lxmf_propagation;
+mod propagation_stamp;
 mod stream_registry;
 pub mod notify;
 #[cfg(test)]
