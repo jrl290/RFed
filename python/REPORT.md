@@ -7105,3 +7105,23 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
        LXMF 1.1.1 at chat-b refused the chat for an invalid stamp: the
        checks had made a stamp worth 8 in the newer form alone (point
        305).
+305. **The checks' propagation stamps.** Since point 295, `pn_stamp` in
+     `tests/device.py` took the first random stamp whose larger form was
+     worth what a check asked, so about half of its stamps were worth
+     that in the newer form alone. The node and LXMF 1.3.2 take either
+     form; LXMF 1.1.1 weighs the 1000-round form alone. In the `chat` run
+     on 1.5.2 (point 304) chat-a took such a chat in, since the node
+     weighs both forms, and LXMF there handed it to chat-b, whose LXMF
+     said the transfer "contained 1 message with invalid stamps, throttled
+     for 3m". Read back from chat-a's store, the chat's stamp was worth 0
+     in the 1000-round form and 8 in the newer one. The run on 1.5.2 of
+     point 302 passed `chat` by that half chance. `pn_stamp` now makes a
+     stamp whose 1000-round form is the one worth it, as today's apps
+     make one. Thirty such stamps all passed LXMF 1.1.1's own
+     `validate_pn_stamp` at 8, and the ones made to be worth exactly 8
+     were worth exactly 8 to the node. `peers`, `chat` and `shared` on
+     1.5.2 then passed 39 of 39 (`rfed-20261205-203009`). On the old pair
+     a node of this branch takes a stamp worth enough in the newer form
+     alone, and its LXMF then hands that message to LXMF 1.1.1 peers,
+     which refuse it in the same way. On 1.6.2 and 1.3.2 no LXMF 1.1.1
+     takes the node's sync (point 300).

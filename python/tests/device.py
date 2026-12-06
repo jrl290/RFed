@@ -859,18 +859,21 @@ MARK = b"rfed.distro.sync"      # the 16 ASCII bytes in front of a Distro Sync m
 
 
 def pn_stamp(data, exactly=None, at_least=None):
-    """An LXMF propagation stamp for `data`, worth `exactly` so much, or `at_least` so much, made as
-    today's apps make one. `data` is a message without its stamp, or for Distro Sync the mark and
-    the message together.
+    """An LXMF propagation stamp for `data` in the form today's apps make, worth `exactly` so much, or
+    `at_least` so much. `data` is a message without its stamp, or for Distro Sync the mark and the
+    message together.
 
         workblock = 1000 rounds over SHA-256(data), LXMF 1.1's form
-    """
+
+    The stamp is worth the more of its two forms, as the node weighs it (pn_stamp_value), and the
+    1000-round form is the one worth that: LXMF 1.1.1 weighs that form alone, and refuses a peer's
+    message whose stamp only the newer form makes worth enough."""
     hash = RNS.Identity.full_hash(data)
     block = workblock(hash, 1000)
     while True:
         candidate = os.urandom(32)
-        worth = max(zeros(block, candidate), zeros(hash, candidate))
-        if worth == exactly or (at_least is not None and worth >= at_least):
+        worth = zeros(block, candidate)
+        if worth >= zeros(hash, candidate) and (worth == exactly or (at_least is not None and worth >= at_least)):
             return candidate
 
 
