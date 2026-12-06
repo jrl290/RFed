@@ -9,7 +9,7 @@ This repository holds the standard and both nodes that speak it.
 
 | Folder | What it holds |
 |---|---|
-| [`spec/`](spec/) | [`RFed.md`](spec/RFed.md), the standard of the new-version node. `Link.md`, `Channel.md`, `Notify.md`, `LXMFProp.md` and `Group.md` are the record of the old-version node. |
+| [`spec/`](spec/) | [`RFed.md`](spec/RFed.md), the standard of the new-version node, and [`Channel.md`](spec/Channel.md), the rules clients keep between them for channels. `Link.md`, `Notify.md`, `LXMFProp.md` and `Group.md` are the record of the old-version node. |
 | [`python/`](python/) | The new-version node, in Python on Reticulum (`RNS`) and LXMF as they are published. It imports both, and changes and copies nothing of either. See [`python/README.md`](python/README.md). |
 | [`rust/`](rust/) | The old-version node (`rfed`) and the two push bridges (`apns-bridge`, `fcm-bridge`), on the Rust ports of Reticulum and LXMF. See [`rust/README.md`](rust/README.md). |
 

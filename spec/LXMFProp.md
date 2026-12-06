@@ -466,7 +466,7 @@ Diagnosing a propagation ratchet failure:
 RFed = LXMF Propagation + the deltas below. Any RFed component whose wire
 behavior is *not* listed here MUST behave exactly as canon LXMF prop above.
 
-### 10.1 Channel destinations (see [Channel.md](Channel.md))
+### 10.1 Channel destinations (see [Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md))
 
 - A *channel* is a deterministic LXMF identity:
   `Identity::from_seed(sha256(channel_name))` → SINGLE destination at
@@ -637,5 +637,5 @@ implemented in RFed-rust the same day.
 
 - Canon: LXMF's `LXMF/LXMRouter.py`, `LXMessage.py`, `LXStamper.py`,
   `LXMPeer.py`, `Handlers.py` and `LXMF.py`.
-- RFed deltas: [`Channel.md`](Channel.md), [`Group.md`](Group.md),
+- RFed deltas: [`Channel.md`](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md), [`Group.md`](Group.md),
   [`Notify.md`](Notify.md).

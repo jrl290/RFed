@@ -128,11 +128,11 @@ normative description of each payload.
 | `/node/get` | `rfed.node` `/rfed/get` | peer sync fetch |
 | `/node/backup/push` | `rfed.node` `/rfed/backup/push` | backup handoff |
 | `/node/capabilities` | `rfed.node` `/rfed/capabilities` | capability map |
-| `/channel/subscribe` | `rfed.channel.subscribe` `/rfed/subscribe` | [Channel.md](Channel.md#rfedsubscribe) |
-| `/channel/unsubscribe` | `rfed.channel.unsubscribe` `/rfed/unsubscribe` | [Channel.md](Channel.md#rfedunsubscribe) |
-| `/channel/publish` | `rfed.channel.publish` DATA packet | [Channel.md](Channel.md#wire-format-channel-message), plus a response, see below |
-| `/channel/pull` | `rfed.channel.pull` `/rfed/pull` | [Channel.md](Channel.md#rfedpull) |
-| `/channel/stream/open` | `rfed.channel.stream` `/rfed/channel/stream/open` | [Channel.md](Channel.md#rfedchannelstreamopen) |
+| `/channel/subscribe` | `rfed.channel.subscribe` `/rfed/subscribe` | [Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#rfedsubscribe) |
+| `/channel/unsubscribe` | `rfed.channel.unsubscribe` `/rfed/unsubscribe` | [Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#rfedunsubscribe) |
+| `/channel/publish` | `rfed.channel.publish` DATA packet | [Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#wire-format-channel-message), plus a response, see below |
+| `/channel/pull` | `rfed.channel.pull` `/rfed/pull` | [Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#rfedpull) |
+| `/channel/stream/open` | `rfed.channel.stream` `/rfed/channel/stream/open` | [Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#rfedchannelstreamopen) |
 | `/propagation/stream/open` | `rfed.propagation.stream` `/rfed/propagation/stream/open` | [LXMFProp.md](LXMFProp.md) |
 | `/propagation/upload` | `lxmf.propagation` link DATA packet or Resource | [LXMFProp.md §5.2](LXMFProp.md#52-upload-client--pn), plus a response, see [below](#lxmf-propagation-on-rfedlink) |
 | `/propagation/get` | `lxmf.propagation` `/get` | [LXMFProp.md §5.3](LXMFProp.md#53-download-get-message_get_path) |
@@ -183,7 +183,7 @@ As a request, publish gets an answer:
 ```
 
 The stamp contract itself is unchanged; see
-[Channel.md](Channel.md#stamp-contract). `stamp_legacy` reports the case that
+[Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#stamp-contract). `stamp_legacy` reports the case that
 used to be a log line only.
 
 **Size**: a publish larger than the link MDU (431 B) is still a request. RNS
@@ -376,7 +376,7 @@ does not guess whether a push landed.
   deferred: the message stays in the messagestore for propagation sync.
 
 Clients dedupe by `(sender_hash_hex, timestamp_ms)` as they already do
-([Channel.md](Channel.md#security-requirements)), so a blob that was both
+([Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#security-requirements)), so a blob that was both
 pushed and deferred is harmless.
 
 **Size**: a push is a request, so a blob larger than the link MDU goes as a
@@ -402,7 +402,7 @@ to it. The two existing signed stream-open requests do exactly that, and on
 
 A client that wants both sends both, on one link. Neither is a new payload:
 both are the signed `[value, pubkey, signature]` envelopes already specified in
-[Channel.md](Channel.md#rfedchannelstreamopen) and [LXMFProp.md](LXMFProp.md).
+[Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#rfedchannelstreamopen) and [LXMFProp.md](LXMFProp.md).
 The one addition is the fourth element a version-2 node takes on
 `/channel/stream/open` ([`/channel/delivery`, and the deprecated `/delivery`](#channeldelivery-and-the-deprecated-delivery)).
 
@@ -426,7 +426,7 @@ kept every link a device had ever bound for ~12 minutes and pushed each blob
 to all of them, waiting a request timeout on every dead one (2026-09-22).
 The rule is also why each device binds, subscribes and pulls with its own
 key even when it posts as its distro: bound under one shared hash, the
-devices would replace each other's links ([Channel.md](Channel.md#distro-holders-who-posts-who-subscribes)).
+devices would replace each other's links ([Channel.md](https://github.com/jrl290/RFed/blob/v1.0.0/spec/Channel.md#distro-holders-who-posts-who-subscribes)).
 
 `rfed.link` sessions are consulted **before** legacy `rfed.channel.stream`
 sessions on fanout, so a client that has migrated stops receiving duplicate

@@ -1,12 +1,14 @@
 # RFed: what a node, a device and a push bridge say to each other
 
-**The standard of the new-version node, first drafted 2026-11-19 and revised since to the decisions of Appendix B. Sections 2 to 11 are built at the node (`python/` in this repository). Of sections 6 and 7 that is the node's side. The node has run in production since 2026-11-27, beside today's node, and the two are LXMF peers. The two push bridges in `rust/` take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), and have run in production since 2026-11-27. The Retichat apps speak this standard from Android 0.1.20 and iOS 1.38. Where Appendix B says a part is unmerged or not yet built, that was so when it was written.**
+**The standard of the new-version node, first drafted 2026-11-19 and revised since to the decisions of Appendix B. Sections 2 to 11 are built at the node (`python/` in this repository). Of sections 6 and 7 that is the node's side. A device's side of sections 2 to 4 is built in the client beside the node (`python/rfed/client.py`). The node has run in production since 2026-11-27, beside today's node, and the two are LXMF peers. The two push bridges in `rust/` take the new form of §6.4, prove each wake, and prove an app's old removal (§11.4), and have run in production since 2026-11-27. The Retichat apps speak this standard from Android 0.1.20 and iOS 1.38. Where Appendix B says a part is unmerged or not yet built, that was so when it was written.**
 
 This one file is the whole protocol of the new-version RFed node, a
-simplification of today's (the table below). The other files in this folder
-(`Link.md`, `Channel.md`, `Notify.md`, `LXMFProp.md`, `Group.md`) and
-`rust/SPEC.md` stay as the record of the old-version node. "Today"
-below means that node (the Rust node in `rust/`, as of e20c938).
+simplification of today's (the table below). [`Channel.md`](Channel.md)
+beside it holds the rules clients keep between them for channels, which a
+node never reads (§1). The other files in this folder (`Link.md`,
+`Notify.md`, `LXMFProp.md`, `Group.md`) and `rust/SPEC.md` stay as the
+record of the old-version node. "Today" below means that node (the Rust
+node in `rust/`, as of e20c938).
 
 Appendix B records the decisions behind this standard, each as its rule
 and the reason for it: the first draft's ten open points, and those that
@@ -54,6 +56,7 @@ Outside this standard:
   keys come from its name, what a post or a Distro Sync message contains,
   the Distro List and Distro Devices, groups, offline use of a Distro,
   identity transfer, display names. They belong in documents of their own.
+  [`Channel.md`](Channel.md) holds those of channels.
 - Implementation records: log lines, file layouts, tests, which commit
   implements which rule.
 
