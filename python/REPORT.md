@@ -7684,3 +7684,20 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
      apps stamp in the 1000-round form, which is checked as before, so
      nothing they do changes and no device run was made. Nothing was
      pushed, built for the NAS or deployed.
+
+310. **`real` turns the rig's stamp checks off itself.** On Reticulum
+     1.6.2 the run stopped at its first wait every time (points 302,
+     304, 306 and 307): the rig's Reticulum checks network stamps, and
+     the real old-version nodes make none, so it took in none of their
+     announces. It passed only with the checks switched off from
+     outside the repository. In production the old-version node makes
+     no stamp either, and the node of this standard takes in traffic
+     without one (`--take-unstamped`, its default). So `real` now turns
+     off the rig's two checks, `RNS.Transport.STAMPS_ENFORCED` and
+     `LR_STAMPS_ENFORCED`, for its own run and puts them back after it,
+     and its listener at real-1 runs with `--takes-unstamped`. The rig
+     still stamps what it sends, and takes a stamp off an announce's
+     app_data, so it reads the node's stamped announces as before.
+
+     On 1.6.2 and 1.3.2, with the old-version node built from
+     `b6d5ae5`'s tree: 25 of 25 (`rfed-20261206-030146`).

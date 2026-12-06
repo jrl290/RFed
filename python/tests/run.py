@@ -8184,6 +8184,20 @@ def real_run(rig, c, cleanup):
     c.check("11", f"the old-version node is built on this machine, at {RealOldNode.PROGRAM}", built is not None, built)
     if built is None:
         return
+    # The real nodes make no network stamp, as the old-version node in production makes none, and the
+    # node of this standard takes in what has none (--take-unstamped, its default), as production's
+    # nodes do. So in this run the rig's Reticulum checks no stamp either: it would drop every announce
+    # of the real nodes. It still stamps what it sends, and takes a stamp off an announce's app_data.
+    # UNDOCUMENTED: class attributes of RNS.Transport, which Reticulum 1.5 does not have.
+    checks = {name: getattr(RNS.Transport, name) for name in ("STAMPS_ENFORCED", "LR_STAMPS_ENFORCED")
+              if hasattr(RNS.Transport, name)}
+
+    def checks_as_saved():
+        for name, value in checks.items():
+            setattr(RNS.Transport, name, value)
+    cleanup(checks_as_saved)
+    for name in checks:
+        setattr(RNS.Transport, name, False)
     X = channel("real/x")
     real, real2 = RealOldNode(rig, "real-old-1", listens=0), RealOldNode(rig, "real-old-2", listens=1)
     fresh = Node(rig, "real-fresh", joins=[real, real2], loglevel=7).make_identity()
@@ -8191,9 +8205,9 @@ def real_run(rig, c, cleanup):
     for node in (real, real2):
         cleanup(node.stop)
         node.start("--announce-interval", "0.1")        # it announces every 6 seconds
-    # A third Reticulum instance joins real-1 and hears what it announces: to one that has just
-    # joined, a real node sends the announce of each of its addresses again, one a second.
-    listener = Outsider(rig, None, "a listener at real-1", port=real.listens)
+    # A third Reticulum instance joins real-1 and hears what it announces, unstamped as it is: to one
+    # that has just joined, a real node sends the announce of each of its addresses again, one a second.
+    listener = Outsider(rig, None, "a listener at real-1", port=real.listens, takes_unstamped=True)
     cleanup(listener.stop)
     fresh.write_settings(SYNC.format(name="fresh", node="", more=listing(real.old)))
     cleanup(fresh.stop)
