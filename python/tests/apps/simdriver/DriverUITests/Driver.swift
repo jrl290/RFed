@@ -1,14 +1,19 @@
 import XCTest
 
-/// Drives the Retichat app in a simulator with no hand on it: runs the actions in
-/// cmds.json against the app (already running, started by simctl so that its console
-/// is kept) and writes what it saw to out.txt. The folder with those two files is
-/// named by DRIVER_DIR, which drive.sh hands over.
+/// Drives the Retichat app in a simulator or on a device with no hand on it: runs the
+/// actions against the app (already running, started so that its console is kept) and
+/// prints what it saw between DRIVER-OUT-BEGIN and DRIVER-OUT-END.
+///
+/// In a simulator the actions are in cmds.json and what it saw also goes to out.txt, in
+/// the folder DRIVER_DIR names, which drive.sh hands over. A test runner on a device
+/// cannot read a folder of the test computer, so ipad.sh hands the actions over in
+/// DRIVER_CMDS instead, and a `shot` is kept in the test's result bundle.
 ///
 /// It is the driver of test-harnesses/staging/simdriver, with the folder taken from
 /// the environment and four more actions: alert, count, texts, back.
 final class Driver: XCTestCase {
     static let dir = ProcessInfo.processInfo.environment["DRIVER_DIR"] ?? ""
+    static let given = ProcessInfo.processInfo.environment["DRIVER_CMDS"]
     var out = ""
     func say(_ s: String) { out += s + "\n" }
 
@@ -44,15 +49,17 @@ final class Driver: XCTestCase {
 
     func testRun() throws {
         print("DRIVER-START")
-        guard let data = FileManager.default.contents(atPath: Self.dir + "/cmds.json") else {
-            XCTFail("DRIVER cannot read \(Self.dir)/cmds.json (DRIVER_DIR is handed over by drive.sh)"); return
+        guard let data = Self.given.map({ Data($0.utf8) }) ?? FileManager.default.contents(atPath: Self.dir + "/cmds.json") else {
+            XCTFail("DRIVER has no actions: DRIVER_CMDS, or cmds.json in DRIVER_DIR (drive.sh and ipad.sh hand them over)"); return
         }
         let cmds = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
         let app = XCUIApplication(bundleIdentifier: "com.newendian.Retichat")
         app.activate()
         defer {
-            do { try out.write(toFile: Self.dir + "/out.txt", atomically: true, encoding: .utf8) }
-            catch { print("DRIVER-WRITE-FAILED \(error)") }
+            if Self.given == nil {
+                do { try out.write(toFile: Self.dir + "/out.txt", atomically: true, encoding: .utf8) }
+                catch { print("DRIVER-WRITE-FAILED \(error)") }
+            }
             print("DRIVER-OUT-BEGIN\n" + out + "\nDRIVER-OUT-END")
         }
         for (i, c) in cmds.enumerated() {
@@ -119,8 +126,15 @@ final class Driver: XCTestCase {
             case "dump":
                 say("#\(i) dump:\n" + app.debugDescription)
             case "shot":
-                let png = XCUIScreen.main.screenshot().pngRepresentation
-                try png.write(to: URL(fileURLWithPath: Self.dir + "/" + (c["name"] as? String ?? "shot") + ".png"))
+                let name = c["name"] as? String ?? "shot"
+                if Self.given != nil {
+                    let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                    shot.name = name
+                    shot.lifetime = .keepAlways
+                    add(shot)
+                } else {
+                    try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: Self.dir + "/" + name + ".png"))
+                }
                 say("#\(i) shot ok")
             default:
                 say("#\(i) unknown op \(op)")

@@ -538,3 +538,42 @@ points it, `DEVICE=<serial> LOG=<file> android.sh start` runs it over the
 USB cable, and `back` puts the package, the data and the radios back as
 they were and compares every file. Read the store versions of the two
 builds first, as `phone.sh` says.
+
+### The released apps with the three nodes (`tests/apps/rig.sh`)
+
+A run with real devices: apps that have not been updated, with the nodes on
+Reticulum 1.6.2 and LXMF 1.3.2. `REPORT.md`, point 308, tells what it
+showed. `tests/apps/rig.sh` starts the rig on one Mac as production has it:
+Reticulum-rust's `rnsd` as the gateway, then the old-version node
+(`OLD_NODE`), today's node with `--no-stamp-announces --old-peering-keys`,
+the new node, and `push_stand_in.py` in a push bridge's place. The stand-in
+holds no push keys and pushes nothing; it logs each token and each wake as a
+bridge gets it. `stock_device.py` is a device on stock Reticulum and LXMF,
+driven through a control port on 127.0.0.1. `lan_relay.py` lets a tablet on
+the house network reach the gateway's listener for devices.
+
+```
+tests/apps/rig.sh start                                      # the gateway first; `rig.sh status` gives the nodes' addresses
+tests/apps/phone.sh before; tests/apps/phone.sh point <today's node's identity> 47330
+DEVICE=<serial> LOG=<file> tests/apps/android.sh start
+IPAD=<id> tests/apps/ipad.sh before
+IPAD=<id> tests/apps/ipad.sh point <the old-version node's identity> <this Mac's address> 47332
+IPAD=<id> tests/apps/ipad.sh start
+../.venv/bin/python tests/apps/stock_device.py serve --folder <F> --gateway 47330 --propagation-node <the new node's lxmf.propagation>
+...
+IPAD=<id> tests/apps/ipad.sh stop; IPAD=<id> tests/apps/ipad.sh back; tests/apps/phone.sh back
+tests/apps/rig.sh stop
+```
+
+`IPAD` is devicectl's identifier for the iPad. `ipad.sh` reaches the app's
+two folders only for a build installed by Xcode or devicectl, on an iPad
+with no passcode. It puts files back by copying over what is there, never
+with devicectl's `--remove-existing-content`, which empties the folder
+that holds the destination; a file the app made during the run therefore
+stays, and `back` lists it.
+
+Android freezes an app that is in the background with the screen off. A
+broadcast to the app's debug receiver thaws it, and the released app then
+drops its TCP interface for 5 seconds (point 308). Before a send that
+should go direct, send `--es op status`, wait for "transitioned online" in
+the app's log, and then send.

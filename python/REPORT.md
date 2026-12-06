@@ -7444,3 +7444,132 @@ branch `node/rns-1.6.2`; nothing was pushed or deployed.
 
      Every program ran on the M1, on 127.0.0.1, with folders of its own.
      Nothing was pushed, built for the NAS or deployed.
+
+308. **The released apps with the three nodes, on real devices.** The
+     rig of point 307 ran on the M5, laid out as production is
+     (`tests/apps/rig.sh`, README.md): Reticulum-rust's `rnsd` as the
+     gateway, started first; the old-version node built from `5448240`,
+     with LXMF's settings from `rust/rfed-nas.config`; today's node with
+     `--no-stamp-announces --old-peering-keys`, `peering_cost` 18 and
+     production's `[peering]`, with the old-version node in
+     `static_peers`; the new node, stamping its announces, with
+     `peering_cost` 18; and a stand-in for the Google push bridge
+     (`push_stand_in.py`), which holds no push keys and pushes nothing.
+     Three devices joined the gateway:
+     - an iPad on Retichat 1.34 (35), which predates the version-3
+       protocol, on the old-version node;
+     - a Pixel 5 on Retichat for Android 0.1.21, a debug build of its
+       release tag, on today's node;
+     - a stock device on Reticulum 1.6.2 and LXMF 1.3.2
+       (`stock_device.py`), on the new node.
+
+     The iPad's own sends could not be driven. Its UI test runner builds
+     and signs, and Xcode 26.6 then stops on iPadOS 27.2.1: "Root install
+     style is not supported on this device". So the iPad's sends came from
+     a simulator running 1.36 (37), whose commit only raises the version
+     over 1.34's. Everything the iPad received, it received itself.
+
+     What each check showed:
+     - The iPad on the old-version node. It took the node's
+       `lxmf.propagation` announce with the implementation name and
+       version ("Announce VALID dest=<…>"), joined by the old protocol
+       ("[RfedPropagation] 50184974: LXMF propagation on rfed.link
+       (protocol version 2)"; at the node, "[rfed] notify/register stored
+       lxmf subscriber=<…> delivery=<…> relay=<…>" and "[rfed]
+       /propagation/stream/open linked delivery=<…>"), and at its next
+       start fetched a message left for it while it was off
+       ("[LXMF-DELIVERY] enter data_len=144 method=Some(3)").
+     - Today's node and its static peer. At its first start Reticulum did
+       not know the old-version node, and LXMF logged "Could not recall
+       identity for LXMF propagation peer <…>, will retry identity
+       resolution on next sync". Restarted once the node was known, it
+       logged "Loaded 8 known destinations from storage" and "Rebuilt peer
+       <…> with 0 unhandled messages", synced with it ("Initiating LXMF
+       Propagation Node sync with peer <…>"), and the old-version node
+       stored what it was handed ("[lxmf.prop] processed 1 msgs: 1 stored,
+       0 streamed, 0 notified, 0 bad-stamp, from peer <…>"). Point 307
+       read this case from the code; this is it run.
+     - The Pixel on today's node. Its hello was answered. It sent the
+       token's old-form removal to the bridge's `fcm.unregister`, and once
+       Reticulum proved it, registered the token in the new form ("the
+       bridge proved the token's old-form removal: registering it in the
+       new form", "RfedNotify: relay via <…> at <…>: registered"). A
+       message for it while it was stopped brought a wake, which the
+       bridge proved in 5 ms. The stand-in pushes nothing, so the wake
+       reached the app through its debug receiver (`--es op wake`), here
+       and below, and the app then fetched the message.
+       It made a Distro, which today's node registered and announced, and
+       the Distro Sync message of a chat sent as the Distro was taken
+       ("Request /distro/sync from <…> on link <…>: answered 0.025 s after
+       it arrived"). The node shows as heard with LXMF's terms known: the
+       app logs "LXMF propagation on rfed.link, stamped at 8" only for a
+       node whose announce it holds, with LXMF's stamp cost read from it.
+     - The Pixel and the iPad. Online, both ways went direct. Offline,
+       both ways crossed both nodes' peering: the Pixel's chat went to
+       today's node, which synced it to the old-version node, and the iPad
+       fetched it at its start; a chat from the iPad's code went to the
+       old-version node, which synced it to today's node, which woke the
+       Pixel through the bridge, and the Pixel fetched it.
+     - The stock device and the Pixel. The Pixel took the stock device's
+       stamped announce from a path response ("Announce VALID dest=<…>")
+       and named the contact from it. Its chats reached the stock device,
+       online and offline, through the nodes only: Reticulum 1.6.2 takes a
+       link request only with a key ground to the destination's link cost
+       (`Link.validate_request`), which the app does not grind, so after
+       5 s the app handed each chat to today's node, which passed it on to
+       the new node, and the stock device fetched it ("received from <…>:
+       'check4-online_pixel-to-stock_0055' (signature checked: False,
+       method 3)"). The signature was not checked because the stock device
+       has no key for the Pixel. The other way, nothing left the stock
+       device. Reticulum 1.6.2 drops an announce without a network stamp
+       before it takes the key (`Identity.validate_announce`), path
+       responses too (point 293). After a path request for the Pixel one
+       announce came and was dropped, and LXMF had no key to encrypt to
+       ("not sent to <…>: its key is not known (no announce of it was
+       taken)"). So a device on stock Reticulum 1.6.2 cannot send to
+       anyone on the released apps, whichever node each uses.
+     - The stock device and the iPad, offline. Nothing left the stock
+       device, for the same reason. As a probe, the stock device was given
+       the iPad's key by hand, which no stock device does. The new node
+       took the chat, today's node offered it to the old-version node, and
+       the old-version node refused its stamp and stopped taking today's
+       node's transfers for 3 minutes ("[lxmf.prop] processed 1 msgs: 0
+       stored, 0 streamed, 0 notified, 1 bad-stamp, from peer <…>",
+       "[lxmf.prop] propagation transfer from peer <…> contained 1 message
+       with invalid stamps, throttled for 180s"). Today's node counted the
+       hand-over as done ("Syncing 1 messages to peer <…> completed") and
+       did not offer the chat again. Given the Pixel's key the same way,
+       the stock device's chat reached the Pixel through the new node,
+       today's node and a wake.
+
+     Also seen:
+     - Android froze the Pixel's app in the background with the screen
+       off (`dumpsys activity processes`: `isFrozen=true`). A broadcast to
+       its debug receiver thaws it, and the thaw interrupted its TCP read,
+       which the app takes for a socket error ("TCP read loop: socket
+       error on fd=90: Interrupted system call (os error 4)", then
+       "Interface Staging RPi transitioned offline"); the interface came
+       back 5 s later. It happened at 7 broadcasts, and not at the three
+       that came 7 to 9 s after another. A chat sent in those 5 s went by
+       propagation, and a first chat to an address whose key the app did
+       not have yet stayed unsent ("Could not resolve destination for
+       <…>: Destination public key not found in known destinations"); the
+       app did not try it again when the key came 6 s later. The later
+       sends thawed the app first.
+     - Two Distro Sync messages the Pixel owed from before the run, for a
+       Distro it no longer held, were refused `not_registered` each time
+       its link came up, as section 5.5 has it.
+
+     Both devices ended as backed up. The iPad: Retichat 1.34 (35), all 70
+     files of its two folders as backed up by md5, the same files and
+     folders, and the same apps. The Pixel: the package that was there
+     (0.1.18, version code 20), all 108 files of its data folder as backed
+     up by md5, its settings file as backed up, and its radios as they
+     were. The first `ipad.sh back` used devicectl's
+     `--remove-existing-content`, which empties the folder that holds the
+     destination, and it left 5 of the 70 files; the backup was then
+     copied back over them. `ipad.sh` now never uses that option.
+
+     Not shown here: the iPad driven by hand or by its UI, LoRa, and the
+     updated apps. Nothing was pushed, built for the NAS or deployed, and
+     production was not touched.
