@@ -39,6 +39,10 @@ client, `rfed.client`. `publish-rfed-python.yml`, run by hand from a version tag
 that the wheel installs and that the node and the client import, and uploads it to PyPI by trusted
 publishing, so no token is kept here. The tag is the package's version: `v1.0.1` is 1.0.1.
 
+Thanks to Henri Bergius, who published the first `rfed` package on PyPI (0.1.0 to 0.2.0) and handed
+the name over to this repository. Several of the client's names come from his package: `RFedClient`,
+`derive_channel`, `generate_channel_stamp`, `publish_post` and `pull_all` among them.
+
 ## Licenses
 
 - `python/` is under the MIT License ([`python/LICENSE`](python/LICENSE)). It imports Reticulum and
