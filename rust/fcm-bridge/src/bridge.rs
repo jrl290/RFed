@@ -29,6 +29,7 @@ use rmpv::Value;
 use reticulum_rust::destination::{Destination, DestinationType, ALLOW_ALL, PROVE_ALL};
 use reticulum_rust::identity::Identity;
 use reticulum_rust::link::LinkHandle;
+use reticulum_rust::network_stamps::{set_stamping, Stamping};
 use reticulum_rust::packet::Packet;
 use reticulum_rust::reticulum::Reticulum;
 use reticulum_rust::transport::Transport;
@@ -45,8 +46,13 @@ const REGISTER_ASPECT: &str = "register";
 const UNREGISTER_APP: &str = "fcm";
 const UNREGISTER_ASPECT: &str = "unregister";
 
-// Six hours, the reference cadence (lxmd announce_interval = 360 min).
-// Every 10 minutes tripped the backbones' announce_rate_target (2026-09-23).
+// How often rfed.push is announced. A Reticulum 1.6 node forgets a path that
+// nobody has used for 105 minutes, and counts an announce less than an hour
+// after the last one against the address.
+const PUSH_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(65 * 60);
+
+// The same for the older addresses. Only programs without network stamps use
+// them, and those reach nothing through a Reticulum 1.6 node.
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 struct BridgeState {
@@ -86,6 +92,9 @@ fn wire_bridge_destination(
 }
 
 pub fn run(cfg: &BridgeConfig, db: TokenDB, fcm: FcmSender) -> Result<(), String> {
+    // A Reticulum 1.6 node passes on only an announce or a path request with a
+    // network stamp, and opens only a link that has one.
+    set_stamping(Stamping::All);
     let _rns_dir = init_reticulum(cfg)?;
 
     let identity = load_or_create_identity(&cfg.identity_path)?;
@@ -236,11 +245,6 @@ pub fn run(cfg: &BridgeConfig, db: TokenDB, fcm: FcmSender) -> Result<(), String
 
     Transport::register_destination(push_dest.clone());
 
-    let _ = relay_dest.announce(None, false, None, None, true);
-    let _ = register_dest.announce(None, false, None, None, true);
-    let _ = unregister_dest.announce(None, false, None, None, true);
-    let _ = push_dest.announce(None, false, None, None, true);
-
     let reg_count = state.db.lock().unwrap_or_else(|e| e.into_inner()).count().unwrap_or(0);
     let push_reg_count = state.db.lock().unwrap_or_else(|e| e.into_inner()).push_count().unwrap_or(0);
     info!("rfed.push: {} tokens registered in the new form", push_reg_count);
@@ -249,12 +253,12 @@ pub fn run(cfg: &BridgeConfig, db: TokenDB, fcm: FcmSender) -> Result<(), String
     // Hand the destinations to Transport's announce daemon: it announces them
     // on every interface up-edge (the LAN link to the gateway coming back
     // after a gateway restart — on 2026-09-23 a manual 6-hour loop left the
-    // bridges unannounced for the rest of the period) and every
-    // ANNOUNCE_INTERVAL after that, paced per interface.
+    // bridges unannounced for the rest of the period) and at their interval
+    // after that, paced per interface.
     Transport::publish_destination(relay_dest.hash.clone(), Some(ANNOUNCE_INTERVAL), None);
     Transport::publish_destination(register_dest.hash.clone(), Some(ANNOUNCE_INTERVAL), None);
     Transport::publish_destination(unregister_dest.hash.clone(), Some(ANNOUNCE_INTERVAL), None);
-    Transport::publish_destination(push_dest.hash.clone(), Some(ANNOUNCE_INTERVAL), None);
+    Transport::publish_destination(push_dest.hash.clone(), Some(PUSH_ANNOUNCE_INTERVAL), None);
     loop {
         thread::park();
     }
