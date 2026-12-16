@@ -95,12 +95,16 @@ class Propagation:
         """Announce `lxmf.propagation` again, as LXMF's own daemon does at its announce interval."""
         self.router.announce_propagation_node()
 
+    def announcement(self):
+        """The address `lxmf.propagation` and the app_data of its announce, as LXMF makes it."""
+        return self.router.propagation_destination, self.router.get_propagation_node_app_data()
+
     def announced(self):
         """(cost, flexibility, limit): what the node's `lxmf.propagation` announce says of a
         propagation stamp's cost and its flexibility, and of the largest message, in kilobytes."""
         # UNDOCUMENTED method `LXMRouter.get_propagation_node_app_data`: LXMF documents no way
         # to ask what it announces, and a device reads the costs here.
-        said = umsgpack.unpackb(self.router.get_propagation_node_app_data())
+        said = umsgpack.unpackb(self.announcement()[1])
         # 5: [stamp cost, its flexibility, the peering cost], rounded up to whole numbers by
         # LXMF 1.3, which are exact here: the node's settings take whole numbers only.
         # 3: the limit for one message, in kilobytes.

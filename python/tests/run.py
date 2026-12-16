@@ -42,6 +42,9 @@ node or more of its own:
                this standard, and a chat each way between the device at the
                unstamped node and a stock LXMF 1.1 client of the old-version
                node (RFED_OLD_PYTHON)
+    both-forms  a node with --unstamped-too: what the apps of Reticulum 1.5
+               and a stock Reticulum 1.6.2 with its checks on take in of its
+               announces, at its first start and at the next
     wakes      section 6: relays, the table of 6.1 in every state, the wake
                straight to a device and through a stand-in for a push bridge
                (tests/bridge.py), no path, and a relay's year
@@ -139,6 +142,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # the node's own package, `rfed`
+import LXMF
 import RNS
 from RNS.vendor import umsgpack
 
@@ -2492,6 +2496,62 @@ def pushed_reading(session, device, text, bound):
 def lxmf_address(node):
     """The lxmf.propagation address of a node given its identity before its start (Node.make_identity)."""
     return RNS.Destination.hash(RNS.Identity.from_file(os.path.join(node.folder, "identity")), "lxmf", "propagation")
+
+
+def both_forms_run(rig, c, cleanup):
+    """A node with --unstamped-too. The rig's own Reticulum stands for the apps of Reticulum 1.5, as in
+    three-nodes: it makes no stamp and checks none, and reads an announce's app_data whole. A stock
+    Reticulum 1.6.2 with its checks on (tests/outsider.py) joins the node as well."""
+    saved = {name: getattr(RNS.Transport, name) for name in NO_STAMPS}
+    for name in NO_STAMPS:
+        setattr(RNS.Transport, name, False)
+    cleanup(lambda: [setattr(RNS.Transport, name, value) for name, value in saved.items()])
+    done = subprocess.run([sys.executable, "-m", "rfed", "--unstamped-too", "--no-stamp-announces"], cwd=harness.REPO,
+                          capture_output=True, text=True, timeout=START_BOUND)
+    c.check("node", "--unstamped-too with --no-stamp-announces is refused", done.returncode == 2 and "--unstamped-too" in done.stderr,
+            [done.returncode, done.stderr.strip()[-200:]])
+
+    node = Node(rig, "both-forms", listens=0, options=["--unstamped-too"]).make_identity()
+    cleanup(node.stop)
+    node.start()
+    addresses = {"rfed.link": node.hash, "lxmf.propagation": propagation_address(node)}
+    # LXMF announces 20 seconds after it is asked to, and the node asks it once its own second announce is out.
+    bound = 30 + LXMF.LXMRouter.NODE_ANNOUNCE_DELAY + NETWORK_BOUND
+
+    def left_over(name):
+        """Of each announce of the address the rig has taken in, the bytes after its one msgpack value."""
+        return [one_value(data)[1] for _, address, _, data in rig.heard + rig.heard_else if address == addresses[name]]
+
+    def announced(count):
+        """`left_over` of both addresses, once the rig has `count` announces of each."""
+        rig.wait_other(addresses["lxmf.propagation"], count, bound, "the node's lxmf.propagation announce")
+        return [left_over("rfed.link"), left_over("lxmf.propagation")]
+    first = announced(3)
+    # A stamp at 8 bits takes a millisecond, so the rfed.link's second announce comes within the same second as its
+    # first, and Reticulum takes an announce in only if it was made in a later one.
+    c.check("2", "at its first start the node has no stamps. It announces its rfed.link without one, and then, its stamps made, both its "
+                 "addresses with 18 bytes after the msgpack value and once more without them. LXMF's own first announce, 20 seconds "
+                 "after its start, has none either", first[0] in ([0, 18, 0], [0, 0]) and first[1] == [18, 0, 0], first)
+    stock = Outsider(rig, None, "both-forms-stock", ports=[node.listens])
+    cleanup(stock.stop)
+    missed = [stock.finds(address) for address in addresses.values()]
+    c.check("node", "a stock Reticulum 1.6.2 with its checks on that joins later, and asks for the paths, gets none: the node answers "
+                    "without a stamp", not any(missed), missed)
+
+    node.stop()
+    node.write_settings("[node]\n  announce_interval_minutes = 0.5\n")
+    node.start()
+    heard = []
+    for address in addresses.values():
+        try:
+            heard.append(bool(stock.heard(address, 60 + bound)))
+        except TestFailure:
+            heard.append(False)
+    found = [stock.finds(address) for address in addresses.values()]
+    c.check("node", "it hears the next announces of both addresses, and holds a path to each", all(heard) and all(found), [heard, found])
+    then = [left[len(before):] for left, before in zip(announced(len(first[1]) + 2), first)]
+    c.check("2", "the node's later starts find the stamps Reticulum kept: each announce with one comes first and one without it after",
+            all(left[:2] == [18, 0] for left in then), then)
 
 
 def three_nodes_run(rig, c, cleanup):
@@ -8494,7 +8554,7 @@ def real_run(rig, c, cleanup):
 
 
 RUNS = {"defaults": defaults, "main": main_run, "no-cost": no_cost, "small": small, "closed": closed, "settings": settings,
-        "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "three-nodes": three_nodes_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
+        "distros": distros_run, "limits": limits, "peers": peers_run, "chat": chat_run, "three-nodes": three_nodes_run, "both-forms": both_forms_run, "wakes": wakes_run, "bounds": bounds_run, "tries": tries_run, "shared": shared_run,
         "two-wakes": two_wakes_run,
         "backup": backup_run, "backup-ask": backup_ask_run, "requests": requests_run, "vip": vip_run, "sync": sync_run, "step": step_run, "forms": forms_run, "costs": costs_run, "allowance": allowance_run, "handover": handover_run,
         "backup-sync": backup_sync_run, "old": old_run, "pieces": pieces_run, "real": real_run}

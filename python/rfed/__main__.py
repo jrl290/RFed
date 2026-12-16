@@ -1,5 +1,5 @@
 """Run a node:  python -m rfed [--config FOLDER] [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
-                              [--no-stamp-announces] [--no-take-unstamped] [--old-peering-keys]"""
+                              [--no-stamp-announces | --unstamped-too] [--no-take-unstamped] [--old-peering-keys]"""
 
 import argparse
 import os
@@ -26,6 +26,9 @@ def main():
     parser.add_argument("--stamp-announces", action=argparse.BooleanOptionalAction, default=True,
                         help="stamp the node's announces, as Reticulum 1.6 does; apps on Reticulum 1.5 read a "
                              "stamped announce's app_data with the stamp in it (default: yes)")
+    parser.add_argument("--unstamped-too", action="store_true",
+                        help="announce the node a second time, 30 seconds later, without a stamp, for apps on Reticulum "
+                             "1.5; Reticulum 1.6 drops that one and keeps the first")
     parser.add_argument("--take-unstamped", action=argparse.BooleanOptionalAction, default=True,
                         help="take in an announce, a path request or a link request that comes without a stamp, as "
                              "apps on Reticulum 1.5 send them; Reticulum 1.6 drops them (default: yes)")
@@ -36,11 +39,13 @@ def main():
     parser.add_argument("-q", "--quiet", action="count", default=0, help="log less")
     parser.add_argument("--version", action="version", version=f"rfed {__version__}")
     args = parser.parse_args()
+    if args.unstamped_too and not args.stamp_announces:
+        parser.error("--unstamped-too announces with a stamp first, and --no-stamp-announces says not to")
 
     try:
         node = Node(os.path.expanduser(args.config), args.rnsconfig, verbosity=args.verbose - args.quiet, logfile=args.logfile,
                     stamp_announces=args.stamp_announces, take_unstamped=args.take_unstamped,
-                    old_peering_keys=args.old_peering_keys)
+                    old_peering_keys=args.old_peering_keys, unstamped_too=args.unstamped_too)
     except (SettingsError, StoreError) as error:
         if args.logfile is not None:
             # The reason goes to the log file too, where the node's lines are looked for.

@@ -85,10 +85,16 @@ Outside this standard:
 
 | Who | Address | Reached by | Announced |
 |---|---|---|---|
-| Node | `rfed.link`, under the node's identity | links | at start, then every 6 hours |
+| Node | `rfed.link`, under the node's identity | links | at start, then every 65 minutes |
 | Node | `lxmf.propagation`, as stock LXMF has it | as LXMF | as LXMF |
 | Device | `rfed.notify`, under the device's alias (§6.2) | single packets | only by a device that hosts it (§6.5) |
-| Push bridge | `rfed.push`, under the bridge's identity | single packets, and links | at start, then every 6 hours |
+| Push bridge | `rfed.push`, under the bridge's identity | single packets, and links | at start, then every 65 minutes |
+
+65 minutes is for Reticulum 1.6. A node on it forgets a path that nobody has
+used for 105 minutes, and counts an announce that comes less than an hour after
+the last one against the address. Over an interface slower than 25 kbit/s it
+keeps the path ten times as long, so a node that only sends over LoRa can
+announce every 6 hours (`announce_interval_minutes`, §10).
 
 A node has one RFed address, for links: "heavy link for heavy use". A
 device has one RFed address, for wakes: "light weight notify for light
@@ -1508,7 +1514,7 @@ to the devices a second time.
 | Setting | Default | What it sets |
 |---|---|---|
 | `name` | `rfed` | the display name in the announce |
-| `announce_interval_minutes`, `announce_at_start` | 360, yes | when the link address is announced |
+| `announce_interval_minutes`, `announce_at_start` | 65, yes | when the link address is announced |
 | `limit_mb` | 2000 | storage for posts and Distro messages, counted by the items' own bytes in megabytes of 1,000,000. An item the store drops while it still waits in the queue is kept for the queue, outside this limit (§3.5). The ids a node remembers are outside it too |
 | `channel_transfer_limit_mb`, `channel_sync_limit_mb` | 100, 1000 | the two sync limits |
 | `static_peers`, `from_static_only` | none, no | the listed peers, each by its address in 32 hex digits with commas between them (§9.1), and whether only they are peers |

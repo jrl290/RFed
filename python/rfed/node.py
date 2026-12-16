@@ -73,6 +73,13 @@ STAMP_SWITCHES = ("STAMPS_ENABLED", "STAMPS_ENFORCED", "LR_STAMPS_ENFORCED", "ST
 PEERING_ROUNDS = ("WORKBLOCK_EXPAND_ROUNDS_PEERING", "WORKBLOCK_EXPAND_ROUNDS_PEERING_LEGACY")
 
 
+# With --unstamped-too, how long after its stamped announce an address is announced without a stamp. A node on
+# Reticulum 1.5 passes both on and keeps the one that was made last, which is the one its apps can read. Each
+# of those nodes waits up to half a second before it passes an announce on, so after ten of them the second is
+# still behind the first.
+UNSTAMPED_AFTER = 30
+
+
 def set_stamps(stamp_announces, take_unstamped, old_peering_keys):
     """Decide what Reticulum does with network stamps in this program: whether the node's announces
     carry one (--stamp-announces), and whether an announce, a path request or a link request that
@@ -126,7 +133,7 @@ def set_stamps(stamp_announces, take_unstamped, old_peering_keys):
 
 class Node:
     def __init__(self, folder, rnsconfig=None, verbosity=0, logfile=None, stamp_announces=True, take_unstamped=True,
-                 old_peering_keys=False):
+                 old_peering_keys=False, unstamped_too=False):
         # In the order each part needs the one before it, each made only once the
         # one it needs is ready: settings, Reticulum and its interfaces, what
         # Reticulum does with stamps, the identity, what the node kept, the parts
@@ -166,6 +173,14 @@ class Node:
         # (section 8), and devices are answered once LXMF can be asked.
         self.propagation.start()
         self.destination = RNS.Destination(self.identity, RNS.Destination.IN, RNS.Destination.SINGLE, "rfed", "link")
+        self.unstamped_too = unstamped_too
+        if unstamped_too:
+            # Reticulum has read the two addresses' stamps from its storage, if it made them in an earlier run. From
+            # here on it stamps no announce of its own, and neither does LXMF: an answer to a path request goes
+            # without one, since the apps on Reticulum 1.5 can ask for nothing else. `_announce_stamped` sends the
+            # others.
+            RNS.Transport.STAMP_DESTINATIONS = False
+            RNS.log(f"Each announce of the node goes out again without a stamp after {UNSTAMPED_AFTER} seconds", RNS.LOG_NOTICE)
         # Every announce of the address tells the same, one that answers a path
         # request too: Reticulum makes that one itself, with this app_data.
         self.destination.set_default_app_data(self.announce_data)
@@ -230,17 +245,52 @@ class Node:
 
     def announce(self):
         """Announce the link address, send every Distro's announce the node keeps again (section
-        5.2), and announce the old address (section 11)."""
+        5.2), and announce the old address (section 11). With --unstamped-too the link address and
+        `lxmf.propagation` are announced with a stamp first."""
+        if self.unstamped_too and self._announce_stamped() and self.stopping.wait(UNSTAMPED_AFTER):
+            return
         self.destination.announce()
         RNS.log(f"Announced {RNS.prettyhexrep(self.destination.hash)}", RNS.LOG_VERBOSE)
         self.distros.announce_all()
         self.old.announce()
+
+    def _announce_stamped(self):
+        """Announce `rfed.link` and `lxmf.propagation` with their stamps (--unstamped-too). False
+        while they have none: `_make_stamps` makes them at the node's first start."""
+        addresses = ((self.destination, self.announce_data()), self.propagation.announcement())
+        # UNDOCUMENTED: `Destination.stamp`.
+        if any(destination.stamp is None for destination, _ in addresses):
+            return False
+        for destination, app_data in addresses:
+            # Reticulum reads the switch as it makes the announce. Another that it makes in the same millisecond, to
+            # answer a path request, would carry a stamp too, and an app on Reticulum 1.5 then asks again later.
+            RNS.Transport.STAMP_DESTINATIONS = True
+            try:
+                announce = destination.announce(app_data=app_data, send=False)
+            finally:
+                RNS.Transport.STAMP_DESTINATIONS = False
+            announce.send()
+        RNS.log("Announced with stamps", RNS.LOG_VERBOSE)
+        return True
+
+    def _make_stamps(self):
+        """Make the stamps of `rfed.link` and `lxmf.propagation`, minutes of work that Reticulum
+        keeps in its storage, and announce the two with them."""
+        for destination, _ in ((self.destination, None), self.propagation.announcement()):
+            # UNDOCUMENTED: `Destination._await_stamp`, with which Reticulum makes an address's stamp before its
+            # first announce.
+            destination._await_stamp()
+        if not self.stopping.is_set():
+            self.announce()
+            self.propagation.announce()
 
     def run(self):
         """Announce at the start, then at every announce interval, until `stop`."""
         RNS.log(f"RFed node {RNS.prettyhexrep(self.destination.hash)} is up", RNS.LOG_NOTICE)
         if self.settings.announce_at_start:
             self.announce()
+        if self.unstamped_too and None in (self.destination.stamp, self.propagation.announcement()[0].stamp):
+            threading.Thread(target=self._make_stamps, daemon=True).start()
         # Rounds with the peers start once the node has announced itself: a peer
         # that does not list this node answers it only once it has heard that
         # announce (section 9.2).

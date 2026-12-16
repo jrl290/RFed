@@ -7,7 +7,7 @@ old-version node:
 
     [node]
     name = rfed
-    announce_interval_minutes = 360
+    announce_interval_minutes = 65
     announce_at_start = yes
     backup = yes
 
@@ -134,7 +134,9 @@ class Tier:
 @dataclass
 class Settings:
     name: str = "rfed"                        # the display name in the announce
-    announce_interval_minutes: float = 360    # when the link address is announced
+    # When the link address is announced. A Reticulum 1.6 node forgets a path that nobody has used for 105 minutes,
+    # and counts an announce less than an hour after the last one against the address.
+    announce_interval_minutes: float = 65
     announce_at_start: bool = True
     backup: bool = True                       # whether the node takes backup registrations (section 7.1)
     limit_mb: float = 2000                    # storage for posts and Distro messages

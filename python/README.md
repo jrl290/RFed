@@ -209,7 +209,8 @@ node that stops under a client.
 ## Running a node
 
     python -m rfed --config FOLDER [--rnsconfig FOLDER] [--logfile FILE] [-v] [-q]
-                   [--no-stamp-announces] [--no-take-unstamped] [--old-peering-keys]
+                   [--no-stamp-announces | --unstamped-too] [--no-take-unstamped]
+                   [--old-peering-keys]
 
 Installed with pip, the same program is also `rfed`. `--config` is the node's own folder (default `~/.rfed-python`). The node keeps
 four things in it: its settings (the file `config`), its identity
@@ -229,15 +230,23 @@ Reticulum 1.6.2 stamps the announces, path requests and link requests it
 sends, and drops those that come without a stamp. Apps on Reticulum 1.5, which
 has no stamps, or on a port of it, send theirs without one, and read a stamped
 announce's app_data with the stamp in it: 18 bytes after the one msgpack
-value. Two options decide what the node's Reticulum does with them. With
-`--no-stamp-announces` the node's announces carry no stamp, so that those apps
-can read them, and Reticulum 1.6 drops them. With `--no-take-unstamped` the
-node drops what comes without a stamp, as Reticulum 1.6 does; by default it
-takes it in, so that those apps reach it. So a node that those apps use runs
-with `--no-stamp-announces`, and a second node, listed as its peer, stamps its
-announces for devices on Reticulum 1.6. The node's path requests and link
-requests are stamped either way: Reticulum 1.5 reads a path request up to the
-stamp and no further, and a link request's stamp is its key.
+value. Three options decide what the node's Reticulum does with them.
+
+- `--unstamped-too`, for a node that those apps use: it announces
+  `rfed.link` and `lxmf.propagation` with a stamp, and each again without one
+  30 seconds later. Reticulum 1.6 passes on the first and drops the second.
+  Reticulum 1.5 passes on both, and what stays in the end is the one made
+  last, which those apps can read. The two stamps are made at the node's first
+  start, in minutes of work, and until then the node is announced without one.
+  The node answers a path request without a stamp.
+- `--no-stamp-announces`: the node's announces carry no stamp at all, and
+  nothing on Reticulum 1.6 hears them.
+- `--no-take-unstamped`: the node drops what comes without a stamp, as
+  Reticulum 1.6 does. By default it takes it in, so that those apps reach it.
+
+The node's path requests and link requests are stamped in every case:
+Reticulum 1.5 reads a path request up to the stamp and no further, and a link
+request's stamp is its key.
 
 The node sets these in Reticulum after Reticulum has read its config, whose
 section `[stamps]` can only switch them on, and says at its start what they
@@ -246,9 +255,9 @@ document, and the node stops at its start where one is missing. They hold in
 the node's program alone. A shared instance (`rnsd`) checks each announce and
 path request it passes on by its own settings, and `rnsd` on Reticulum 1.6.2,
 whose config can only switch its checks on, drops those without a stamp, the
-node's own announces too. So a node with `--no-stamp-announces`, or one that
-must take in what comes without a stamp, runs a Reticulum instance of its own
-rather than joining `rnsd`. Link requests to the node's addresses are the
+node's own announces too. So a node with `--no-stamp-announces` or
+`--unstamped-too`, or one that must take in what comes without a stamp, runs a
+Reticulum instance of its own rather than joining `rnsd`. Link requests to the node's addresses are the
 node's to check, on a shared instance too.
 
 LXMF 1.3 makes the peering key it offers another propagation node in a new
@@ -312,7 +321,7 @@ left out; these are the defaults:
 
     [node]
     name = rfed
-    announce_interval_minutes = 360
+    announce_interval_minutes = 65
     announce_at_start = yes
     backup = yes
 
@@ -469,7 +478,11 @@ other; LXMF carries it there by its own sync, and hands it to no node that
 sets LXMF's flexibility to LXMF's own 3, which then asks 13. It takes about
 two minutes, nearly all of them LXMF's own rounds of 24 seconds.
 
-`python tests/run.py --only three-nodes` is the run of the node's three
+`python tests/run.py --only both-forms` is the run of `--unstamped-too`: what
+a Reticulum without stamps and a stock Reticulum 1.6.2 take in of the node's
+announces. It takes two minutes.
+
+`python tests/run.py --only three-nodes` is the run of the node's three other
 options, with three nodes. One node of this standard runs with none of them:
 it stamps its announces, and its LXMF makes peering keys in LXMF 1.3's form.
 A second runs with `--no-stamp-announces` and `--old-peering-keys`, and lists
