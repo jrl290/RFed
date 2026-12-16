@@ -2,9 +2,10 @@
 
     python tests/nas_dry_run.py --old-node PATH --commit SHA [--base-port N]
 
-It runs the node of this checkout as the image's entrypoint does,
+It runs the node of this checkout as the image's entrypoint does, with the options that container
+rfed-python has,
 
-    python -m rfed --config DATA --rnsconfig DATA/reticulum --logfile DATA/rfed.log
+    python -m rfed --config DATA --rnsconfig DATA/reticulum --logfile DATA/rfed.log --unstamped-too --old-peering-keys
 
 with RFED_PYTHON_COMMIT set to SHA, as the image sets it, and with DATA a copy of deploy/nas/ under
 the run's folder, changed in two places and no other:
@@ -13,7 +14,11 @@ the run's folder, changed in two places and no other:
       127.0.0.1 (tests/hub.py), in the place of the house gateway at 192.168.2.1:4243;
     - `static_peers` names the `rfed.node` address of a stand-in for today's node: the program
       RFed-rust builds, from PATH, with the rig's settings for an old-version node, joined to the
-      rig, as every real old-version node of the checks is, and to that same hub.
+      rig, as every real old-version node of the checks is, and to that same hub. The other static
+      peers are left as they are: no node here has their addresses.
+
+The stand-in makes no network stamps, so the hub and the rig take announces without one, as the
+gateway does.
 
 The hub joins the rig's own Reticulum, so scripted devices reach the node through it, as phones
 reach today's node through the gateway. Nothing here downloads or installs anything, and nothing
@@ -47,6 +52,11 @@ DRY = "dry run"         # the section the checks are filed under: the NAS, not a
 # each with a way through the hub: the bound for an item to cross.
 CROSSING = 60.0
 LXMF_ANNOUNCE = 20 + START_BOUND    # LXMF's announce of lxmf.propagation leaves 20 s after the start
+# Reticulum 1.6 searches for the stamps of the node's two addresses, each worth 25, on one core of a Mac:
+# 80 million tries on average for both, at 200,000 a second.
+STAMPS_MADE = 1800.0
+OPTIONS = ["--unstamped-too", "--old-peering-keys"]         # as container rfed-python has them (deploy/NAS.md)
+PEERS = "static_peers = 8772cfeaee0489ba496c4b229e849472, cd49c888f668866c897147c7343b301b"
 
 
 class StandIn(RealOldNode):
@@ -63,13 +73,13 @@ class StandIn(RealOldNode):
         self.gateway = gateway
         super().__init__(rig, name, listens=0)
 
-    def settings(self, node="", peering=""):
+    def settings(self, node="", peering="", policy=RealOldNode.POLICY):
         self.write_settings(self.SETTINGS.format(listens=self.listens, rig=self.rig.port, gateway=self.gateway, name=self.name,
-                                                 node=node, peering=peering))
+                                                 node=node, peering=peering, policy=policy))
 
 
 class ImageNode(Node):
-    """The node as the image runs it: `python -m rfed` from this checkout, with its folder `data`,
+    """The node as the image runs it: `python -m rfed` from this checkout with OPTIONS, its folder `data`,
     Reticulum's folder `data`/reticulum and its log `data`/rfed.log, and RFED_PYTHON_COMMIT set. What
     it writes to its own output, which Docker would keep, goes to a file beside `data`. The waits read
     the log file as it grows (`tail -F`), across a restart and a move to rfed.log.1."""
@@ -87,7 +97,7 @@ class ImageNode(Node):
 
     def command(self):
         return [sys.executable, "-m", "rfed", "--config", self.folder, "--rnsconfig", os.path.join(self.folder, "reticulum"),
-                "--logfile", self.logfile]
+                "--logfile", self.logfile, *OPTIONS]
 
     def start(self):
         if self.tail is None:
@@ -152,10 +162,12 @@ def body(args):
     def run_body(log, c, cleanup):
         base = args.base_port
         rig = Rig(log, base)
+        run.take_unstamped(cleanup)
         gateway = base + 5
         harness.check_ports_free([gateway])
         hub = harness.Child(log, [sys.executable, "-u", os.path.join(harness.HERE, "hub.py"), "--name", "gateway", "--config",
-                                  os.path.join(log.rundir, "gateway", "rns"), "--apps", str(gateway), "--node", str(base)], "gateway")
+                                  os.path.join(log.rundir, "gateway", "rns"), "--apps", str(gateway), "--node", str(base),
+                                  "--takes-unstamped"], "gateway")
         cleanup(lambda: f"gateway {hub.stop()}")
         hub.wait_event("ready", START_BOUND)
 
@@ -174,13 +186,14 @@ def body(args):
         shutil.copytree(DEPLOY, data)
         swap(os.path.join(data, "reticulum", "config"), "    target_host = 192.168.2.1\n    target_port = 4243\n",
              f"    target_host = 127.0.0.1\n    target_port = {gateway}\n")
-        swap(os.path.join(data, "config"), "static_peers = 8772cfeaee0489ba496c4b229e849472", f"static_peers = {old.old.hex()}")
+        peers = PEERS.replace("8772cfeaee0489ba496c4b229e849472", old.old.hex())
+        swap(os.path.join(data, "config"), PEERS, peers)
         changed = differences(DEPLOY, data)
         c.note(DRY, "the stand-in for today's node was built from", built)
         c.check(DRY, "DATA is deploy/nas/ with two changes and no other: the gateway interface goes to the private hub on "
                      f"127.0.0.1:{gateway} in the place of 192.168.2.1:4243, and static_peers names the stand-in's rfed.node in the "
-                     "place of today's node's",
-                changed == ["< static_peers = 8772cfeaee0489ba496c4b229e849472", f"> static_peers = {old.old.hex()}",
+                     "place of the old-version node's",
+                changed == ["< " + PEERS, "> " + peers,
                             "<     target_host = 192.168.2.1", "<     target_port = 4243",
                             "> " + "    target_host = 127.0.0.1", f">     target_port = {gateway}"], changed)
 
@@ -265,6 +278,12 @@ def body(args):
 
         # ---- 8. a restart, with the log past 5 MB
         kept = md5(os.path.join(data, "identity"))
+        stamps = os.path.join(data, "reticulum", "storage", "stamps")
+        ends = time.time() + STAMPS_MADE
+        while len(os.listdir(stamps)) < 2 and time.time() < ends:       # a stop waits for a stamp that is being made
+            time.sleep(0.5)
+        c.check(DRY, "Reticulum keeps the stamps of the node's two addresses, one file each, in DATA/reticulum/storage/stamps",
+                len(os.listdir(stamps)) == 2, os.listdir(stamps))
         how = node.stop()
         with open(node.logfile, "a", encoding="utf-8") as f:
             line = "[filler written by tests/nas_dry_run.py, to take the log past 5 MB]\n"

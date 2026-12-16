@@ -76,6 +76,7 @@ def main():
     p.add_argument("--apps", type=int, required=True, help="the port on 127.0.0.1 that the apps join")
     p.add_argument("--node", type=int, required=True, help="the port on 127.0.0.1 where today's node listens")
     p.add_argument("--loglevel", type=int, default=5)
+    p.add_argument("--takes-unstamped", action="store_true", help="pass on announces without a network stamp, as the house gateway does")
     args = p.parse_args()
 
     os.makedirs(args.config, exist_ok=True)
@@ -85,6 +86,10 @@ def main():
     reticulum = RNS.Reticulum(configdir=args.config)
     if not RNS.Reticulum.transport_enabled():
         raise SystemExit("this Reticulum did not come up with its transport on")
+    if args.takes_unstamped:
+        # Set once Reticulum has read its config, as the node sets it (rfed/node.py, set_stamps).
+        # UNDOCUMENTED: a class attribute of RNS.Transport, which Reticulum 1.5 does not have.
+        RNS.Transport.STAMPS_ENFORCED = False
     events.emit("ready")
     harness.serve_commands(events, {"told": lambda: told(reticulum)})
     os._exit(0)

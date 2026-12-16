@@ -2458,6 +2458,23 @@ peering_cost = 18
 # of Reticulum 1.5 do. UNDOCUMENTED: class attributes of RNS.Transport.
 NO_STAMPS = ("STAMPS_ENABLED", "STAMPS_ENFORCED", "LR_STAMPS_ENFORCED", "STAMP_DESTINATIONS", "STAMP_PRS", "STAMP_LRS")
 
+
+
+def take_unstamped(cleanup):
+    """Until the run ends, the rig's Reticulum checks no network stamp: it would drop every announce of
+    a program that makes none. It still stamps what it sends, and takes a stamp off an announce's
+    app_data. UNDOCUMENTED: class attributes of RNS.Transport, which Reticulum 1.5 does not have."""
+    checks = {name: getattr(RNS.Transport, name) for name in ("STAMPS_ENFORCED", "LR_STAMPS_ENFORCED")
+              if hasattr(RNS.Transport, name)}
+
+    def checks_as_saved():
+        for name, value in checks.items():
+            setattr(RNS.Transport, name, value)
+    cleanup(checks_as_saved)
+    for name in checks:
+        setattr(RNS.Transport, name, False)
+
+
 # A Python with Reticulum 1.5 and LXMF 1.1: the stock LXMF client of the old-version node runs on it.
 OLD_PYTHON = os.environ.get("RFED_OLD_PYTHON")
 
@@ -8250,18 +8267,8 @@ def real_run(rig, c, cleanup):
         return
     # The real nodes make no network stamp, as the old-version node in production makes none, and the
     # node of this standard takes in what has none (--take-unstamped, its default), as production's
-    # nodes do. So in this run the rig's Reticulum checks no stamp either: it would drop every announce
-    # of the real nodes. It still stamps what it sends, and takes a stamp off an announce's app_data.
-    # UNDOCUMENTED: class attributes of RNS.Transport, which Reticulum 1.5 does not have.
-    checks = {name: getattr(RNS.Transport, name) for name in ("STAMPS_ENFORCED", "LR_STAMPS_ENFORCED")
-              if hasattr(RNS.Transport, name)}
-
-    def checks_as_saved():
-        for name, value in checks.items():
-            setattr(RNS.Transport, name, value)
-    cleanup(checks_as_saved)
-    for name in checks:
-        setattr(RNS.Transport, name, False)
+    # nodes do. So in this run the rig's Reticulum checks no stamp either.
+    take_unstamped(cleanup)
     X = channel("real/x")
     real, real2 = RealOldNode(rig, "real-old-1", listens=0), RealOldNode(rig, "real-old-2", listens=1)
     fresh = Node(rig, "real-fresh", joins=[real, real2], loglevel=7).make_identity()

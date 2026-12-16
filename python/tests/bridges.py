@@ -65,8 +65,9 @@ ADDRESSES = {"apple": ["apns.relay", "apns.register", "rfed.apns", "apns.unregis
 OLD_WAKES = {"apple": "apns.relay", "google": "rfed.notify"}        # where each bridge takes an old wake
 REMOVALS = {"apple": "apns.unregister", "google": "fcm.unregister"}  # each bridge's old removal address, which proves all (section 11)
 # The port of Reticulum under the bridges sends a program's own announces one at a time on a connection,
-# ten seconds apart (its Transport: OWN_ANNOUNCE_SPACING_SECS). The last of five leaves 40 s after the start.
-ANNOUNCES_BOUND = 75.0
+# ten seconds apart (its Transport: OWN_ANNOUNCE_SPACING_SECS). At most two leave for each of five addresses.
+ANNOUNCES_BOUND = 120.0
+STAMP = 18          # bytes that Reticulum 1.6 adds to the end of an announce's app_data: the address's network stamp
 
 
 def apple_line(bridge, host, token, rfed, collapse=None):
@@ -589,15 +590,24 @@ def late_bridge(rig, c, node, kind, cleanup):
         a path request, whether it has a ratchet, bytes of app_data, seconds after the bridge's start]."""
         return [[names.get(bytes(address), bytes(address).hex()), answer, ratchet, app_data, round(when - late.started, 1)]
                 for packet, when in line.packets(0, times=True) for address, answer, ratchet, app_data in announces_in([packet])]
+    def stamped(announces):
+        return [name for name, _, _, app_data, _ in announces if app_data == STAMP]
     ends = time.time() + ANNOUNCES_BOUND
-    while len(said()) < len(late.addresses) and time.time() < ends:
+    while len(stamped(said())) < len(late.addresses) and time.time() < ends:
         time.sleep(0.1)
     line.idle()         # and nothing comes behind them
     left = said()
-    c.check("6.4", f"({late.label}) the bridge announces rfed.push like its other addresses, at its start and after them: one announce of "
-                   f"each of its {len(late.addresses)} addresses leaves it, in the order {', '.join(late.addresses)}, each with no "
-                   f"app_data and no ratchet (read from the bridge's own connection, on a line that passed none of it on)",
-            [each[:4] for each in left] == [[name, False, False, 0] for name in late.addresses] and list(late.addresses) == ADDRESSES[kind],
+    # An address announced before its stamp was made is announced once more with it.
+    early = [name for name, _, _, app_data, _ in left if app_data == 0]
+    firsts = list(dict.fromkeys(name for name, *_ in left))
+    c.check("6.4", f"({late.label}) the bridge announces rfed.push like its other addresses, at its start and after them, in the order "
+                   f"{', '.join(late.addresses)}. One announce of each of its {len(late.addresses)} addresses leaves it with the address's "
+                   f"network stamp, and before it at most one without, made while the stamp was not ready. None has app_data of its own "
+                   f"or a ratchet (read from the bridge's own connection, on a line that passed none of it on)",
+            list(late.addresses) == ADDRESSES[kind] and firsts == ADDRESSES[kind] and sorted(stamped(left)) == sorted(ADDRESSES[kind])
+            and len(early) == len(set(early)) and len(left) == len(early) + len(late.addresses)
+            and not any(answer or ratchet for _, answer, ratchet, _, _ in left)
+            and all(left.index(a) < left.index(b) for a in left for b in left if a[0] == b[0] and a[3] < b[3]),
             left)
     c.note("6.4", f"when each of those announces left {late.label}, in seconds after its start (the port of Reticulum under it sends a "
                   f"program's own announces one at a time on a connection)", [[each[0], each[4]] for each in left])
@@ -1032,6 +1042,7 @@ def database_run(kind):
         if was is None or built is None:
             return
         c.note(OLD, f"the unchanged {label.removeprefix('the ')} was built from", was)
+        run.take_unstamped(cleanup)
         bridge = RustBridge(rig, None, kind, f"{kind}-db")
         cleanup(bridge.stop)
         apple = kind == "apple"
@@ -1119,6 +1130,7 @@ def real_run(kind):
         if built is None or old is None:
             return
         c.note(OLD, "the old-version node was built from", old)
+        run.take_unstamped(cleanup)
         real = RealOldNode(rig, f"{kind}-real-old", listens=0)
         cleanup(real.stop)
         real.start()
@@ -1150,19 +1162,21 @@ def real_run(kind):
         # ---- the node's own wake
         time.sleep(QUIET)       # the node asked the network for the bridge as it filed the relay: it has the answer by now
         before, mark, at_bridge = len(bridge.pushed()), len(real.lines), len(bridge.lines)
-        sent = publisher.publish(real, X, b"a post for a device that sleeps")
+        post = b"a post for a device that sleeps"
+        sent = publisher.publish(real, X, post)
         pushed = bool(bridge.wait_lines(f"pushed    receiver={receiver.hex()}" + (" env=production" if apple else ""), 1, at_bridge))
         time.sleep(QUIET)
         lines = bridge.pushed()[before:]
-        rfed = {"receiver": receiver.hex(), "channel": X.hex()}
-        expected = [apple_line(bridge, bridge.PRODUCTION, token, rfed)] if apple else [google_line(bridge, token, rfed)]
+        message = RNS.Identity.full_hash(X + post).hex()        # the network message's hash, which the wake names
+        rfed = {"receiver": receiver.hex(), "channel": X.hex(), "message": message}
+        expected = [apple_line(bridge, bridge.PRODUCTION, token, rfed, message)] if apple else [google_line(bridge, token, rfed)]
         handed = real.log_lines("[handoff] ", mark) + real.log_lines("[notify", mark)
         c.check(OLD, f"the real old-version node's own wake gives today's push at the bridge with the new form. A post is published at "
                      f"the node for the channel; the node cannot reach the sleeping device, queues the post and sends its wake, one "
-                     f"packet {{receiver, channel}}, to the bridge's {OLD_WAKES[kind]}. The bridge writes one push for the device's "
-                     f"token: " + ("to Apple's production host, aps as the settings have it, under rfed the receiver and the channel "
-                                   "as hex, and no apns-collapse-id, since this build of the node names no message in its wake"
-                                   if apple else "today's data message with the receiver and the channel as hex, and today's android block")
+                     f"packet {{receiver, channel, message}}, to the bridge's {OLD_WAKES[kind]}. The bridge writes one push for the "
+                     f"device's token: " + ("to Apple's production host, aps as the settings have it, under rfed the three as hex, and "
+                                            "the message's hash as the apns-collapse-id" if apple else
+                                            "today's data message with the three as hex, and today's android block")
                      + ". Nothing in this run but the node sent the bridge a wake",
                 sent and pushed and lines == expected, [sent, pushed, run.tails(handed), lines])
         woken = real.log_lines("woken via 1 of 1 notify registration(s)", mark)

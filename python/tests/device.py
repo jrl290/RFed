@@ -1340,13 +1340,14 @@ class Tap:
         listens), passed on or not; with `times`, each as (the packet, when its last byte came).
         Reticulum puts each packet on a TCP connection between two FLAG bytes, and writes a FLAG or
         an ESC inside it as ESC and that byte with one bit turned (its manual, "Wire Format" and
-        the TCP interfaces; RNS.Interfaces.TCPInterface.HDLC)."""
+        the TCP interfaces; RNS.Interfaces.TCPInterface.HDLC). Two FLAG bytes with nothing between
+        them are no packet: the port of Reticulum sends them once a minute, to notice a dead line."""
         with self.lock:
             pieces, marks = bytes(self.kept[direction]).split(bytes([self.FLAG])), list(self.marks[direction])
         found, behind = [], 0           # behind: the place behind the FLAG that ends the piece looked at
         for index, piece in enumerate(pieces[:-1]):
             behind += len(piece) + 1
-            if index % 2:
+            if index % 2 and piece:
                 packet = piece.replace(b"\x7d\x5e", b"\x7e").replace(b"\x7d\x5d", b"\x7d")
                 found.append((packet, [came for begins, came in marks if begins < behind][-1]) if times else packet)
         return found
@@ -1962,6 +1963,7 @@ class RustBridge(PushBridge, Node):
         self.proc = None
         self.ended = None
         self.starts = 0
+        self.stamped = False            # it has made the stamps of its addresses, which it keeps
         self.lines = []
         self.times = []
         self.wrote = threading.Condition()
@@ -2004,7 +2006,7 @@ class RustBridge(PushBridge, Node):
     def start(self, unchanged=False):
         """Start the bridge and wait until it says it runs; the rig then asks the network for each
         address the bridge named, and so learns its identity. With `unchanged` it is the program as
-        it was before it had `write_pushes_to`."""
+        it was before it had `write_pushes_to`, which makes no network stamps (run.take_unstamped)."""
         if self.proc is not None:
             # The rig's Reticulum still has its paths to the bridge that stopped: through a connection
             # that is gone. It drops them at its next look at its tables, and until then it would not
@@ -2030,6 +2032,11 @@ class RustBridge(PushBridge, Node):
             named = re.findall(r"\] (\S+)(?: \(legacy\))? +hash: ([0-9a-f]{32})\s", "".join(self.lines[mark:]))
         self.addresses = {name: bytes.fromhex(hash) for name, hash in named}
         self.address = self.addresses.get("rfed.push")
+        if not unchanged and not self.stamped:
+            ends = time.time() + START_BOUND
+            for address in self.addresses.values():
+                self.wait_log(f"Announce stamp of {address.hex()} made", ends - time.time(), mark)
+            self.stamped = True
         for name, address in self.addresses.items():
             self.identity = self.rig.finds(address, f"{self.name}'s {name}")
         self.outs = {}
