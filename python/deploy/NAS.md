@@ -86,6 +86,15 @@ being made waits the full minute of `-t 60`, and then Docker kills the node.
 With `--unstamped-too` the node announces itself without a stamp at once, and makes its two
 stamps while it serves.
 
+Reticulum makes every stamp on one thread, those of the node's own path requests too. Until
+the announce stamps are done, the node can't look up a push bridge it has no path to, and the
+wakes for it are not delivered. Eight wakes failed that way on the NAS within 14 minutes.
+
+The stamps can be made beforehand on a faster computer, from the node's public key and the
+name of each address: `generate_stamp` and `store_destination_stamp` in `RNS/Stamps.py` write
+one file per address. Copy the files into `reticulum/storage/stamps/` while the node is
+stopped. A MacBook Air with an M5 took 23 s and 78 s for the main node's two.
+
 ### Static peers and restarts
 
 LXMF never syncs with a static peer whose identity Reticulum didn't know when LXMF
