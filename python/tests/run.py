@@ -1961,6 +1961,45 @@ def forgetting_distros(node, c):
     o.close()
 
 
+def handed_in_often(node, c):
+    """Section 5.2, at the node's own times: which of the announces that a Distro's devices hand in
+    the node sends at once. Returns the Distro and its devices, the announce the node keeps of it at
+    the end, and the line the node writes when it sends one."""
+    crowd = Distro(node.rig, "crowd")
+    devices = [Device(f"crowd {number}") for number in (1, 2, 3)]
+    first, second, third = [register(device, node, crowd, stay=True) for device in devices]
+    sent_line = f"Sent the announce of Distro {pretty(crowd.address)}"
+    mark = len(node.lines)
+
+    def hand_in(session, name, stamped=True):
+        """Hand in a new announce with the Distro's name. Returns it, the answer, and how many the node has sent since `mark`."""
+        switch = RNS.Transport.STAMP_DESTINATIONS       # UNDOCUMENTED: whether Reticulum stamps the announces it makes
+        RNS.Transport.STAMP_DESTINATIONS = stamped
+        try:
+            announce, ratchet = crowd.announce(lxmf_app_data(name))
+        finally:
+            RNS.Transport.STAMP_DESTINATIONS = switch
+        before = len(node.log_lines(sent_line, mark))
+        answer = session.ask("/distro/announce", [announce, ratchet])
+        return announce, answer, len(node.wait_lines(sent_line, before + 1, mark, 1.0))
+
+    same_name = [hand_in(session, "A crowd") for session in (first, second, third)]
+    c.equal("5.2", "each of a Distro's three devices hands in an announce that tells the same: the node answers each [true] and sends "
+                   "the first at once, and the others wait for the repeat", [each[1:] for each in same_name], [([True], 1)] * 3)
+    c.equal("5.2", "so does one that tells the same without a network stamp, as a device on Reticulum 1.5 makes it",
+            hand_in(second, "A crowd", stamped=False)[1:], ([True], 1))
+    renamed = [hand_in(first, f"A crowd of {number}") for number in range(2, 7)]
+    c.equal("5.2", "one with another name goes out at once, up to the sixth announce of the Distro in a row",
+            [each[1:] for each in renamed], [([True], number) for number in range(2, 7)])
+    kept, *seventh = hand_in(first, "A crowd of 7")
+    c.equal("5.2", "the seventh is accepted and waits for the repeat: Reticulum 1.6 would refuse it", seventh, [[True], 6])
+    c.equal("5.2", "and one without a stamp that tells the same as the seventh is accepted too",
+            hand_in(third, "A crowd of 7", stamped=False)[1:], ([True], 6))
+    for session in (first, second, third):
+        session.close()
+    return crowd, devices, kept, sent_line
+
+
 def distro_lifetimes(rig, node, c, later):
     Q, Y, Z, S, F = [Distro(rig, name) for name in ("life/queue", "life/year", "life/alone", "life/stored", "life/flight")]
     quin, yan, hal, zoe, sam, wim, fay = [Device(name) for name in ("quin", "yan", "hal", "zoe", "sam", "wim", "fay")]
@@ -2023,13 +2062,22 @@ def distro_lifetimes(rig, node, c, later):
     session, answer = fay.hello(node)
     c.equal("3.4", "a push of a Distro message in flight when the node was killed was never confirmed: the message is found queued at "
                    "the next start", [answer[4], session.pull()], [[[F.address, 1]], ([True, [in_flight], False], True)])
+    crowd, its_devices, crowd_kept, crowd_sent = handed_in_often(node, c)
     session, answer = quin.hello(node)
     c.equal("10", "a queue entry lives 7 days: after 6 days and 23 hours the Distro message still waits", answer[4], [[Q.address, 1]])
     the_end(node, c, session)
+    c.equal("5.2", "and of that Distro the node kept the stamped announce accepted last, not the one without a stamp that came after it "
+                   "and told the same", node.rows("SELECT announce FROM announces WHERE distro = ?", (crowd.address,)), [(crowd_kept,)])
 
     # ---- 7 days and 1 hour
     node.age(2 * HOUR)
+    mark = len(node.lines)
     node.start()
+    c.check("5.2", "started again, the node sends the announce that had to wait", logs(node, crowd_sent, mark))
+    for device in its_devices:      # the Distro has no part in what follows
+        session, _ = device.hello(node)
+        session.ask("/distro/unregister", crowd.address)
+        session.close()
     session, answer = quin.hello(node)
     c.equal("10", "after 7 days and 1 hour it is gone, and the device's registration is as it was",
             [answer[4], session.pull(), answer[2]], [[], (NOTHING, False), [[Q.address, False]]])

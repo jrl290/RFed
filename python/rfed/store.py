@@ -388,6 +388,11 @@ class Store:
                         "ON CONFLICT (distro) DO UPDATE SET announce = excluded.announce, ratchet = excluded.ratchet",
                         (distro, announce, int(ratchet)))
 
+    def announce(self, distro):
+        """The Distro's announce the node keeps, as (announce, ratchet), or None."""
+        row = self.db.execute("SELECT announce, ratchet FROM announces WHERE distro = ?", (distro,)).fetchone()
+        return (row[0], bool(row[1])) if row else None
+
     def announces(self):
         """Every Distro's announce the node keeps, as (Distro Address, announce, ratchet)."""
         return [(distro, announce, bool(ratchet)) for distro, announce, ratchet in

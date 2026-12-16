@@ -29,6 +29,7 @@ At a node a hash is a channel or a Distro Address, never both. The refusals
 
 import time
 import traceback
+from typing import NamedTuple
 
 import RNS
 
@@ -44,6 +45,14 @@ KEY, NAME_HASH, RANDOM_HASH, RATCHET, SIGNATURE = 64, 10, 10, 32, 64
 # How long after its last sending a Distro's announce is sent again, in seconds. A transport node on Reticulum 1.6
 # forgets a path that nobody has used for 105 minutes, and only then takes a repeat in.
 REPEAT_AFTER = 106 * 60
+
+# Reticulum 1.6 takes in six announces of an address that come less than an hour apart, and refuses the next. Once an
+# hour has passed since the last one it took in, it drops its count within five minutes more, here in seconds.
+IN_A_ROW, ROW_ENDS_AFTER = 6, 65 * 60
+
+# What Reticulum 1.6 adds to the end of the app_data of an announce with a network stamp: how long it is, and its first
+# byte, which begins no msgpack value. UNDOCUMENTED: constants of `RNS.Identity`.
+EXTENSION, MARKER = RNS.Identity.EXTPAYLOADLENGTH, RNS.Identity.EXTPAYLOADMARKER
 
 # The name hash every announce of an `lxmf.delivery` address carries.
 LXMF_DELIVERY = RNS.Identity.full_hash(RNS.Destination.expand_name(None, "lxmf", "delivery").encode("utf-8"))[:NAME_HASH]
@@ -67,13 +76,30 @@ def address_of(identity):
     return RNS.Destination.hash(identity, "lxmf", "delivery")
 
 
+def told(announce, ratchet):
+    """What a Distro's announce tells the network, its ratchet and its app_data without the network
+    stamp, and whether it has a network stamp."""
+    rest = announce[KEY + NAME_HASH + RANDOM_HASH:]
+    own_ratchet, app_data = (rest[:RATCHET], rest[RATCHET + SIGNATURE:]) if ratchet else (b"", rest[SIGNATURE:])
+    stamped = len(app_data) >= EXTENSION and app_data[-EXTENSION] == MARKER
+    return (own_ratchet, app_data[:-EXTENSION] if stamped else app_data), stamped
+
+
+class Sent(NamedTuple):
+    """The last sending of a Distro's announce. The node keeps this in memory, and none of it from run to run."""
+    at: float               # when, by `time.monotonic`
+    row: int = 0            # how many have gone out, each less than ROW_ENDS_AFTER after the one before
+    what: tuple = None      # what it told
+    stamped: bool = False   # whether it had a network stamp
+
+
 class Distros:
     def __init__(self, links, store, settings, propagation):
         self.links = links
         self.store = store
         self.settings = settings
         self.propagation = propagation
-        self.sent = {}                      # when each Distro's announce was last sent, by its address
+        self.sent = {}                      # the last sending (`Sent`) of each Distro's announce, by its address
         self.started = time.monotonic()
         propagation.catch = self.catch
         links.serve("/distro/register", self._register)
@@ -118,7 +144,8 @@ class Distros:
     # ---- 5.2 The Distro's announce --------------------------------------------
 
     def _announce(self, caller, data):
-        """[announce, ratchet]: keep the Distro's announce, and send it into the network.
+        """[announce, ratchet]: keep the Distro's announce, and send it into the network at once when it
+        tells something new. Every other goes out with the next repeat.
 
         `announce` is the data of a Reticulum announce of the Distro Address:
 
@@ -145,10 +172,27 @@ class Distros:
                 return refuse("not_registered")
             if not valid:
                 return refuse("bad_signature")
-            store.keep_announce(address, announce, ratchet)     # one for a Distro: the last one accepted
-            self.sent[address] = time.monotonic()
-        self.send_on(address, announce, ratchet)                # at once
+            what, stamped = told(announce, ratchet)
+            # One for a Distro: the last one accepted. But a device on Reticulum 1.5 makes announces without a stamp,
+            # which Reticulum 1.6 drops. So one of those does not take the place of a stamped one that tells the same.
+            kept = store.announce(address)
+            if stamped or kept is None or told(*kept) != (what, True):
+                store.keep_announce(address, announce, ratchet)
+            last = self.sent.get(address, Sent(self.started))
+            new = what != last.what or stamped and not last.stamped
+            sending = self._next(last, what, stamped)
+            at_once = new and sending.row <= IN_A_ROW
+            if at_once:
+                self.sent[address] = sending
+        if at_once:
+            self.send_on(address, announce, ratchet)
         return OK
+
+    @staticmethod
+    def _next(last, what, stamped):
+        """The `Sent` of an announce that is sent now, after `last`."""
+        now = time.monotonic()
+        return Sent(now, last.row + 1 if now - last.at < ROW_ENDS_AFTER else 1, what, stamped)
 
     def repeat(self, every=False):
         """Send again each kept announce that was last sent REPEAT_AFTER ago, or an announce interval
@@ -165,9 +209,10 @@ class Distros:
             store.expire(time.time(), self.links.holds_link)    # an announce lives while a device is registered under its Distro
             kept = store.announces()
             now = time.monotonic()
-            due = [row for row in kept if every or now - self.sent.get(row[0], self.started) >= after]
-            self.sent = {address: self.sent.get(address, self.started) for address, _, _ in kept} | {row[0]: now for row in due}
-            next_due = min(self.sent.values(), default=now) + after
+            last = {address: self.sent.get(address, Sent(self.started)) for address, _, _ in kept}
+            due = [row for row in kept if every or now - last[row[0]].at >= after]
+            self.sent = last | {address: self._next(last[address], *told(announce, ratchet)) for address, announce, ratchet in due}
+            next_due = min((sent.at for sent in self.sent.values()), default=now) + after
         for address, announce, ratchet in due:
             self.send_on(address, announce, ratchet)
         return next_due

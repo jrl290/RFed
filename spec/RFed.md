@@ -458,10 +458,23 @@ registered here under the address the public key gives (`not_registered`),
 that the name hash is that of `lxmf.delivery`, and that the signature is
 valid as Reticulum checks an announce (`bad_signature`). It keeps one
 announce for a Distro, the one accepted last whatever the time inside it,
-and sends it into the network unchanged: at once, when the node starts, and
-again 106 minutes after it last sent it, for as long as a device is
-registered under the Distro. A node that announces itself less often than
-that (§2) repeats it at that interval.
+and sends it into the network unchanged: when the node starts, and again
+106 minutes after it last sent one, for as long as a device is registered
+under the Distro. A node that announces itself less often than that (§2)
+repeats it at that interval.
+
+The node sends an announce at once, too, when it tells the network
+something new: the Distro's first, one with another ratchet or another
+app_data than the last one sent, and the first with a network stamp. Each
+device of a Distro hands in an announce of its own, so most of them tell
+what the last one told, and those wait for the repeat. Reticulum 1.6 takes
+in six announces of an address that come less than an hour apart and
+refuses the next. So once six have gone out, each less than 65 minutes
+after the one before, a new one waits for the repeat as well.
+
+A device on Reticulum 1.5 makes its announces without a network stamp, and
+Reticulum 1.6 drops those. An announce without a stamp does not take the
+place of a stamped one that tells the same.
 
 What the node sends is a new announce packet with that data, on each
 interface Reticulum would announce one of the node's own addresses on. To
