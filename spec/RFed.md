@@ -87,7 +87,7 @@ Outside this standard:
 |---|---|---|---|
 | Node | `rfed.link`, under the node's identity | links | at start, then every 65 minutes |
 | Node | `lxmf.propagation`, as stock LXMF has it | as LXMF | as LXMF |
-| Device | `rfed.notify`, under the device's alias (§6.2) | single packets | only by a device that hosts it (§6.5) |
+| Device | `rfed.notify`, under the device's alias (§6.2) | single packets | only by a device that hosts it (§6.5): as it starts to, then every 65 minutes |
 | Push bridge | `rfed.push`, under the bridge's identity | single packets, and links | at start, then every 65 minutes |
 
 65 minutes is for Reticulum 1.6. A node on it forgets a path that nobody has
@@ -922,12 +922,12 @@ up. Over 1 second is a low data rate connection; 1 second or less is a
 fast one. The 1 second sorts connections. It is not a deadline, and
 nothing waits on it.
 
-Such a device announces the wake address through the radio, or over the
-low data rate connection, when it has not announced it there in the last
-day, and at no other time; a path request for the address Reticulum
-answers by itself (§6.3). A wake then reaches the device as one packet,
-with no bridge and no internet. It may have a relay through a bridge as
-well.
+Such a device announces the wake address as it starts to host it, and
+every 65 minutes after that, as §2 has it for the other addresses: nobody
+uses the path to it between two wakes. A path request for the address
+Reticulum answers by itself (§6.3). A wake then reaches the device as one
+packet, with no bridge and no internet. It may have a relay through a
+bridge as well.
 
 The device sets its wake address to prove all, as a bridge does its own
 (§6.4), so that Reticulum proves each wake that reaches it. On a radio
@@ -2302,8 +2302,8 @@ it was read as follows. Each reading stands until a decision replaces it.
 - Item 5 is read as a radio set up, or a low data rate connection, either
   one. The response time at a start is the round trip Reticulum measures as
   the link comes up, and over 1 second is a low data rate connection, as
-  the apps already count it. The wake address is announced at most once a
-  day over one connection.
+  the apps already count it. The wake address is announced as often as a
+  node's own.
 - *The backup registration* (item 7). Keeping everything is read as holding
   the device's registrations and storing what arrives for them, with
   nothing queued or sent. The app finding its home node down is read as:
