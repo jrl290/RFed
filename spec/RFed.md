@@ -458,9 +458,10 @@ registered here under the address the public key gives (`not_registered`),
 that the name hash is that of `lxmf.delivery`, and that the signature is
 valid as Reticulum checks an announce (`bad_signature`). It keeps one
 announce for a Distro, the one accepted last whatever the time inside it,
-and sends it into the network unchanged: at once, and again each time the
-node announces itself, for as long as a device is registered under the
-Distro.
+and sends it into the network unchanged: at once, when the node starts, and
+again 106 minutes after it last sent it, for as long as a device is
+registered under the Distro. A node that announces itself less often than
+that (§2) repeats it at that interval.
 
 What the node sends is a new announce packet with that data, on each
 interface Reticulum would announce one of the node's own addresses on. To
@@ -476,7 +477,11 @@ sooner: after 12 minutes at an instance that runs no transport and after
 1 3/4 hours at a transport node, ten times that on an interface slower
 than 25,000 bits a second. A path is used when a packet is sent or passed
 on along it. So the node's repeats bring a Distro back where it has been
-forgotten, and change nothing where it is still known. Only a new announce
+forgotten, and change nothing where it is still known. They come a minute
+after a transport node on Reticulum 1.6 has forgotten it. A repeat ends at
+the first transport node that still holds the path: one on Reticulum 1.5
+holds it for the week, and the nodes behind it hear of the Distro again
+only with a device's next new announce. Only a new announce
 is taken in everywhere, and only a device can make one. Reticulum counts
 an announce as new only when the time inside it, in whole seconds, is
 later than that of the last one it took in: of two that a device makes
@@ -1955,7 +1960,7 @@ across two computers, and 19 to 27 after that.
     start at six packets. The trial showed what that costs: the node can
     only repeat the announce it holds, and a repeat is taken in only where
     the Distro has been forgotten. In each week there could then be up to
-    six hours, the time between two of the node's repeats, in which
+    six hours, then the time between two of the node's repeats, in which
     someone new who has only the Distro Address cannot get its key. Today
     that happens only to a Distro whose devices have all been off for a
     week. With a new announce once a day, one start in a day costs eight
@@ -2413,8 +2418,7 @@ listened. From that build:
 - Left as it is: a node sends its repeats one after the other, though a
   neighbour holds such a run back for a short while. A forgotten Distro
   comes back a little later for it, and nothing is lost. Spreading the
-  repeats over the time between two of the node's announces would avoid
-  it.
+  repeats out would avoid it.
 - Written in ahead of the build of §6: a push still unconfirmed on a link
   that the same device's new hello replaces is not woken for, since the
   hello's answer counts it (§3.2).

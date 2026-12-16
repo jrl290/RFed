@@ -244,21 +244,20 @@ class Node:
         with open(os.path.join(self.folder, "config"), "w", encoding="utf-8") as f:
             f.write(settings)
 
-    # With a number here the program runs with its hour that many seconds long: the hour over
-    # which a node's hand-overs are limited (section 9.2). No check can wait a real hour for it
-    # to be over. The rig sets that one number in the program's memory as it starts it, and
-    # changes nothing else: the files of the program are the same.
-    hour = None
+    # Times of the program that a run shortens, in seconds, by their names: {"rfed.peers.HOUR": 15.0}.
+    # No check can wait a real hour for one to be over. The rig sets these numbers in the program's
+    # memory as it starts it, and changes nothing else: the files of the program are the same.
+    shortened = {}
     # Where the program is run from: this checkout. tests/measure.py sets another folder here to
     # measure an earlier state of the program beside this one.
     source = harness.REPO
 
     def command(self):
         arguments = ["--config", self.folder, "--rnsconfig", self.rnsconfig] + self.options
-        if self.hour is None:
+        if not self.shortened:
             return [sys.executable, "-u", "-m", "rfed"] + arguments
-        short = "import sys, rfed.peers, rfed.__main__; rfed.peers.HOUR = float(sys.argv.pop(1)); rfed.__main__.main()"
-        return [sys.executable, "-u", "-c", short, str(self.hour)] + arguments
+        short = "".join(f"{name} = {seconds}; " for name, seconds in self.shortened.items())
+        return [sys.executable, "-u", "-c", f"import rfed.__main__; {short}rfed.__main__.main()"] + arguments
 
     def start(self, announces=True):
         """Start the program and wait until it says it is up and, with `announces`, until its

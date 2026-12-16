@@ -41,6 +41,10 @@ MARK = b"rfed.distro.sync"      # the 16 bytes in front of a Distro Sync message
 # The parts of a Reticulum announce's data, in bytes (section 5.2).
 KEY, NAME_HASH, RANDOM_HASH, RATCHET, SIGNATURE = 64, 10, 10, 32, 64
 
+# How long after its last sending a Distro's announce is sent again, in seconds. A transport node on Reticulum 1.6
+# forgets a path that nobody has used for 105 minutes, and only then takes a repeat in.
+REPEAT_AFTER = 106 * 60
+
 # The name hash every announce of an `lxmf.delivery` address carries.
 LXMF_DELIVERY = RNS.Identity.full_hash(RNS.Destination.expand_name(None, "lxmf", "delivery").encode("utf-8"))[:NAME_HASH]
 
@@ -69,6 +73,8 @@ class Distros:
         self.store = store
         self.settings = settings
         self.propagation = propagation
+        self.sent = {}                      # when each Distro's announce was last sent, by its address
+        self.started = time.monotonic()
         propagation.catch = self.catch
         links.serve("/distro/register", self._register)
         links.serve("/distro/unregister", self._unregister)
@@ -140,22 +146,31 @@ class Distros:
             if not valid:
                 return refuse("bad_signature")
             store.keep_announce(address, announce, ratchet)     # one for a Distro: the last one accepted
+            self.sent[address] = time.monotonic()
         self.send_on(address, announce, ratchet)                # at once
         return OK
 
-    def announce_all(self):
-        """Send every kept announce again. The node calls it each time it announces itself.
+    def repeat(self, every=False):
+        """Send again each kept announce that was last sent REPEAT_AFTER ago, or an announce interval
+        ago where that is longer; with `every`, all of them, as the node does at its start. Returns
+        when the next one is due, by `time.monotonic`.
 
         Reticulum takes in an announce it has heard before only where it no
         longer holds a path to the address. So these repeats bring a Distro
         back where it has been forgotten, and change nothing where it is
         still known.
         """
+        after = max(REPEAT_AFTER, self.settings.announce_interval_minutes * 60)
         with self.store as store:
             store.expire(time.time(), self.links.holds_link)    # an announce lives while a device is registered under its Distro
             kept = store.announces()
-        for address, announce, ratchet in kept:
+            now = time.monotonic()
+            due = [row for row in kept if every or now - self.sent.get(row[0], self.started) >= after]
+            self.sent = {address: self.sent.get(address, self.started) for address, _, _ in kept} | {row[0]: now for row in due}
+            next_due = min(self.sent.values(), default=now) + after
+        for address, announce, ratchet in due:
             self.send_on(address, announce, ratchet)
+        return next_due
 
     def send_on(self, address, announce, ratchet):
         """Send a Distro's announce into the network, unchanged, as an announce of the Distro Address."""

@@ -3,7 +3,7 @@
 # on one Mac, laid out as production is:
 #
 #   devices ─── the gateway ───┬── the old-version node (the program RFed-rust builds)
-#                              ├── today's node (this repository, --no-stamp-announces --old-peering-keys)
+#                              ├── today's node (this repository, --unstamped-too --old-peering-keys)
 #                              ├── the new node (this repository, stamping its announces)
 #                              └── a stand-in push bridge (push_stand_in.py)
 #
@@ -94,7 +94,7 @@ EOF
 # apps and the old-version node, the new one as the program comes.
 start_node() {
   local node=$1 after=$(lines $R/$1/rfed.log) options=()
-  [ $node = today ] && options=(--no-stamp-announces --old-peering-keys)
+  [ $node = today ] && options=(--unstamped-too --old-peering-keys)
   run $R/$node env PYTHONPATH=$REPO $PY -m rfed --config $R/$node --rnsconfig $R/$node/reticulum \
     --logfile $R/$node/rfed.log $options
   wait_for $R/$node/rfed.log "is up" 60 $after

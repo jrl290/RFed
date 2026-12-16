@@ -1389,6 +1389,7 @@ def send_up(session, sender, to, content):
 
 def distros_run(rig, c, cleanup):
     node = Node(rig, "distros", DISTROS, outside=True)
+    node.shortened = {"rfed.distros.REPEAT_AFTER": 2.0}     # so that the node repeats at its announce interval, 3 seconds
     cleanup(node.stop)
     node.start()
     outsider = Outsider(rig, node, "outsider")      # a third Reticulum instance: it hears the node, and holds a stock LXMF client
@@ -1565,8 +1566,8 @@ def the_distro_announce(node, c, outsider):
     mark = len(node.lines)
     untouched = outsider.hears_none(club.address, 7.0)
     repeats = len(node.log_lines(sent_line, mark))
-    c.check("5.2", "the node sends the announce again each time it announces itself (every 3 seconds here), and an instance that holds "
-                   "a path to the address takes in none of the repeats", untouched and repeats >= 2, f"{repeats} repeats in 7 s")
+    c.check("5.2", "the node sends the announce again when its time has come (every 3 seconds here), and an instance that holds "
+                   "a path to the address takes in none of the repeats", untouched and repeats in (2, 3), f"{repeats} repeats in 7 s")
     renamed = lxmf_app_data("The club, renamed")
     c.equal("5.2", "a new announce, made by a device, is accepted in place of the one before",
             session.ask("/distro/announce", club.announce(renamed)), [True])
@@ -2011,10 +2012,14 @@ def distro_lifetimes(rig, node, c, later):
 
     # ---- 6 days and 23 hours later
     node.age(6 * DAY + 23 * HOUR)
+    node.shortened = {}
     mark = len(node.lines)
     node.start()
-    c.check("5.2", "started again, the node sends each announce it keeps as it announces itself",
-            all(logs(node, f"Sent the announce of Distro {pretty(distro.address)}", mark) for distro, _ in later["announces"]))
+    sent = [f"Sent the announce of Distro {pretty(distro.address)}" for distro, _ in later["announces"]]
+    c.check("5.2", "started again, the node sends each announce it keeps", all(logs(node, line, mark) for line in sent))
+    own = len(node.wait_lines(f"Announced {pretty(node.hash)}", 3, mark, 3 * NETWORK_BOUND))
+    c.check("5.2", "and not again with its own announces, of which it makes three meanwhile: a Distro's next is due 106 minutes "
+                   "after its last", own >= 3 and all(len(node.log_lines(line, mark)) == 1 for line in sent), own)
     session, answer = fay.hello(node)
     c.equal("3.4", "a push of a Distro message in flight when the node was killed was never confirmed: the message is found queued at "
                    "the next start", [answer[4], session.pull()], [[[F.address, 1]], ([True, [in_flight], False], True)])
@@ -4816,8 +4821,7 @@ def silent_lifetimes(rig, node, c):
     c.check("7.1", "the state is kept with the device's registration across the node's restart, for a device that holds no link: "
                    "after a restart a post is kept and nothing more for the two silent devices, and queued, with a wake due, for "
                    "the active one", all(states), states)
-    c.check("5.2", "a Distro whose only registrations here are silent has its announce kept, and sent again each time the node "
-                   "announces itself: the restarted node sent it with its announce at its start",
+    c.check("5.2", "a Distro whose only registrations here are silent has its announce kept, and sent again when the node starts",
             logs(node, f"Sent the announce of Distro {pretty(quiet.address)}", mark))
     session, answer = renewer.hello(node, active=False)
     c.equal("7.1", "a silent hello on day 20 finds everything the device registered, and nothing waiting",
@@ -7117,7 +7121,7 @@ def allowance_run(rig, c, cleanup):
     nine = [post_of(A, f"post {number} of the short hour", 800) for number in range(1, 10)]
     fit = ONE_HOUR // each
     small.stop()
-    small.hour = SHORT_HOUR
+    small.shortened = {"rfed.peers.HOUR": SHORT_HOUR}
     mark, requests = len(small.lines), len(listed.requests())
     small.start()
     sd = dev.hello(small)[0]

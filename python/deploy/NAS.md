@@ -5,11 +5,12 @@ folder:
 
 - `rfed`, the old-version node (RFed.md section 11), built from `rust/`. The apps from
   before the version-3 protocol use it.
-- `rfed-python`, a node of this standard whose announces carry no network stamp. Apps on
-  Reticulum 1.5 read only announces without one.
-- `rfed-new`, a node of this standard whose announces carry a network stamp. Reticulum
-  1.6.2 and later drop an announce without one, so this is the node that devices on those
-  versions find.
+- `rfed-python`, a node of this standard that announces itself with a network stamp, and
+  again without one 30 seconds later. Reticulum 1.6.2 and later drop an announce without a
+  stamp, and apps on Reticulum 1.5 can't read one that has it.
+- `rfed-new`, a node of this standard that announces itself with a stamp only, for devices
+  on Reticulum 1.6.2 and later. It answers a path request with a stamped announce, which
+  `rfed-python` does not.
 
 `rfed-python` lists the other two as its peers, and each of them lists `rfed-python`, so
 a message for a device reaches it whichever node the device uses. Each container is on
@@ -57,7 +58,7 @@ AutoInterface.
     /usr/local/bin/docker pull ghcr.io/jrl290/rfed-python:$C
     /usr/local/bin/docker run -d --name rfed-python --restart unless-stopped --network bridge \
         -v /volume1/docker/rfed-python/data:/data ghcr.io/jrl290/rfed-python:$C \
-        --no-stamp-announces --old-peering-keys
+        --unstamped-too --old-peering-keys
     /usr/local/bin/docker run -d --name rfed-new --restart unless-stopped --network bridge \
         -v /volume1/docker/rfed-new/data:/data ghcr.io/jrl290/rfed-python:$C --old-peering-keys
 
@@ -81,6 +82,9 @@ its three stamps, on about 3.5 of the NAS's 4 processor threads, and its connect
 gateway dropped four times meanwhile. Reticulum keeps the stamps, one file per address in
 `reticulum/storage/stamps/`, so a later start announces at once. A stop while a stamp is
 being made waits the full minute of `-t 60`, and then Docker kills the node.
+
+With `--unstamped-too` the node announces itself without a stamp at once, and makes its two
+stamps while it serves.
 
 ### Static peers and restarts
 

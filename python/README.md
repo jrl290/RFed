@@ -635,7 +635,7 @@ A run with real devices: apps that have not been updated, with the nodes on
 Reticulum 1.6.2 and LXMF 1.3.2. `REPORT.md`, point 308, tells what it
 showed. `tests/apps/rig.sh` starts the rig on one Mac as production has it:
 Reticulum-rust's `rnsd` as the gateway, then the old-version node
-(`OLD_NODE`), today's node with `--no-stamp-announces --old-peering-keys`,
+(`OLD_NODE`), today's node with `--unstamped-too --old-peering-keys`,
 the new node, and `push_stand_in.py` in a push bridge's place. The stand-in
 holds no push keys and pushes nothing; it logs each token and each wake as a
 bridge gets it. `stock_device.py` is a device on stock Reticulum and LXMF,

@@ -26,6 +26,7 @@ import json
 import os
 import platform
 import threading
+import time
 
 import LXMF
 import RNS
@@ -244,14 +245,12 @@ class Node:
         return umsgpack.packb([self.settings.name.encode("utf-8"), cost if cost > 0 else None, VERSION, self.takes_backup])
 
     def announce(self):
-        """Announce the link address, send every Distro's announce the node keeps again (section
-        5.2), and announce the old address (section 11). With --unstamped-too the link address and
-        `lxmf.propagation` are announced with a stamp first."""
+        """Announce the link address, and the old address (section 11). With --unstamped-too the
+        link address and `lxmf.propagation` are announced with a stamp first."""
         if self.unstamped_too and self._announce_stamped() and self.stopping.wait(UNSTAMPED_AFTER):
             return
         self.destination.announce()
         RNS.log(f"Announced {RNS.prettyhexrep(self.destination.hash)}", RNS.LOG_VERBOSE)
-        self.distros.announce_all()
         self.old.announce()
 
     def _announce_stamped(self):
@@ -285,10 +284,12 @@ class Node:
             self.propagation.announce()
 
     def run(self):
-        """Announce at the start, then at every announce interval, until `stop`."""
+        """Announce at the start, then at every announce interval, until `stop`. A Distro's
+        announce goes out at the start too, and again when its own time comes (section 5.2)."""
         RNS.log(f"RFed node {RNS.prettyhexrep(self.destination.hash)} is up", RNS.LOG_NOTICE)
         if self.settings.announce_at_start:
             self.announce()
+        repeat = self.distros.repeat(every=self.settings.announce_at_start)
         if self.unstamped_too and None in (self.destination.stamp, self.propagation.announcement()[0].stamp):
             threading.Thread(target=self._make_stamps, daemon=True).start()
         # Rounds with the peers start once the node has announced itself: a peer
@@ -298,9 +299,14 @@ class Node:
         # `lxmf.propagation` is announced as LXMF has it: by LXMF itself when
         # its propagation node goes on, and after that with the node's own
         # announces, as LXMF's daemon repeats it at its interval.
-        while not self.stopping.wait(self.settings.announce_interval_minutes * 60):
-            self.announce()
-            self.propagation.announce()
+        interval = self.settings.announce_interval_minutes * 60
+        due = time.monotonic() + interval
+        while not self.stopping.wait(max(0, min(due, repeat) - time.monotonic())):
+            if time.monotonic() >= due:
+                self.announce()
+                self.propagation.announce()
+                due = time.monotonic() + interval
+            repeat = self.distros.repeat()
 
     def stop(self):
         """Close the devices' links and those of the rounds that run, and end. The store

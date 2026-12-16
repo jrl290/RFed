@@ -15,10 +15,9 @@ Before an Android app of today first registers at `rfed.push`, it sends one pack
 section 11). The bridge proves every packet at that address, and so does this program, which
 writes a line for each and keeps nothing.
 
-Production's bridges run on Reticulum 1.5, as the apps do: their announces carry no network
-stamp, and they take path requests and link requests without one. This program does the same
-on Reticulum 1.6.2, with the switches the node sets for --no-stamp-announces (rfed/node.py,
-set_stamps).
+This program stands for a bridge on Reticulum 1.5: its announces carry no network stamp, and
+it takes path requests and link requests without one. It does so on Reticulum 1.6.2, with the
+switches the node sets for --no-stamp-announces (rfed/node.py, set_stamps).
 
     push_stand_in.py --identity FILE --rnsconfig FOLDER
 """
