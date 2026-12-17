@@ -31,8 +31,8 @@ node or more of its own:
                settings as the node sets them, 16 less 8: a chat a device
                stamps at 8 goes from one to the other by LXMF's own sync, and
                LXMF hands it to no node whose flexibility is LXMF's own 3; a
-               chat stamped at 20 goes to those too, and to a node on LXMF
-               1.3.2's defaults
+               chat stamped at 20 goes to those too, and to a node with
+               the cost (rounded up to 23) and flexibility of LXMF 1.3.2
     three-nodes  the node's three options for Reticulum's network stamps and
                LXMF's peering keys, between two nodes of this standard, one
                that stamps its announces and one that does not

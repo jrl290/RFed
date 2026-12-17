@@ -477,9 +477,10 @@ this standard with LXMF's settings as the node sets them, 16 less 8 (section
 8). A device stamps a chat at 8, as apps before this rule do, at one node for
 a device registered at the other; LXMF carries it there by its own sync, and
 hands it to no node that sets LXMF's flexibility to LXMF's own 3, which then
-asks 13. A chat stamped at 20 it hands to such a node too, and to one on LXMF
-1.3.2's defaults, which asks 19.5. It takes about three minutes, nearly all of
-them LXMF's own rounds of 24 seconds.
+asks 13. A chat stamped at 20 it hands to such a node too, and to one with the
+cost and flexibility of LXMF 1.3.2's defaults, 22.5 and 3, where the cost is
+rounded up to 23 because the setting is a whole number. It takes about six
+minutes, nearly all of them LXMF's own rounds of 24 seconds.
 
 `python tests/run.py --only both-forms` is the run of `--unstamped-too`: what
 a Reticulum without stamps and a stock Reticulum 1.6.2 take in of the node's
