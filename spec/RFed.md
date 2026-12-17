@@ -578,7 +578,7 @@ message addressed and encrypted to the Distro, as LXMF would upload it.
 together, valid at `cost`.
 
 `cost` is what the node's `lxmf.propagation` announce asks, less LXMF's
-flexibility, as for a message a device uploads (§8). The node refuses a
+flexibility (§8). The node refuses a
 stamp that does not pass with `stamp_invalid`. The caller must be
 registered here under that Distro (`not_registered`), and the message
 with its stamp, without the mark, may not be larger than the node's LXMF
@@ -1150,21 +1150,24 @@ LXMF 1.1's own, which any LXMF client stamps for. LXMF 1.3 asks 22.5 by
 default, and at that cost the stamps today's apps make would not pass. The
 node sets LXMF's flexibility to 8 where its operator sets none (§10). LXMF
 then takes a propagation stamp worth 8 or more: from a device on the link,
-from any LXMF client, and from another node in LXMF's own sync. A device
-of this standard stamps at 8, the cost the announce asks less its
-flexibility, as today's apps stamp for today's node; a stamp of 16 is 256
-times that work. The 8 is LXMF's own setting, and not a rule of RFed's,
-because LXMF carries a chat from one node to the next and hands a peer
-only a message whose stamp is worth what that peer takes. Were RFed to
-take a stamp of 8 on the link while LXMF asked 13, 16 less LXMF's own
-flexibility of 3, LXMF would hand that message to no peer asking 13, and
-the chat would stay at the node it was handed to (Appendix B, item 24).
+from any LXMF client, and from another node in LXMF's own sync.
+
+A device stamps a message it uploads at 20 or more, although the node takes
+8. LXMF carries a chat from one node to the next and hands a peer only a
+message whose stamp is worth what that peer takes. A node on the defaults of
+LXMF 1.3 takes 19.5, 22.5 less its flexibility of 3, and one on those of
+LXMF 1.1 takes 13. A chat stamped at 8 goes to RFed nodes alone: a recipient
+who fetches at any other propagation node never gets it, though its sender
+sees it as sent. Where the node itself takes no less than something higher,
+the device stamps at that. Distro Sync is the exception (§5.5): it goes to
+RFed nodes alone and is stamped at what the node takes (Appendix B, item 24).
 
 On the link a device has the same two operations without a second link:
 
-- `/propagation/upload` takes LXMF's upload value with one message, stamped
-  at the cost the node's `lxmf.propagation` announce asks less the
-  flexibility it gives, which a device reads from that announce. The node
+- `/propagation/upload` takes LXMF's upload value with one message. The node
+  takes a stamp worth the cost its `lxmf.propagation` announce asks less the
+  flexibility it gives, which a device reads from that announce, and a device
+  stamps at 20 or more (above). The node
   handles it as LXMF handles a client's upload and answers `[true]`, also
   for a message LXMF already holds. It refuses with `stamp_invalid`, with
   `invalid`, or with `too_large` when the message with its stamp is larger
@@ -1785,7 +1788,7 @@ node once, in the old form, to forget the device (Appendix B, item 21).
 | Today | Now | How, or why |
 |---|---|---|
 | Node: `rfed.link` | kept | The node's one RFed address. Its announce was `[name, channel stamp cost, version, LXMF stamp cost, LXMF limit]`; now `[name, channel stamp cost, 3, backup]`. LXMF's cost and limit are read from LXMF's own announce |
-| Node: `lxmf.propagation` | kept | Stock LXMF, at LXMF's cost of 16, with LXMF's flexibility set to 8: a device stamps at 8, as today's apps do, and the stamps today's apps make still pass (§8, §11.3) |
+| Node: `lxmf.propagation` | kept | Stock LXMF, at LXMF's cost of 16, with LXMF's flexibility set to 8, so that the stamps today's apps make still pass; a device stamps at 20 or more (§8, §11.3) |
 | Node: `rfed.node` | kept for the transition | §11; then gone, sync is on the link |
 | Node: `rfed.channel`, `rfed.delivery`, `rfed.notify`, `rfed.channel.subscribe`, `rfed.channel.unsubscribe`, `rfed.channel.publish`, `rfed.channel.pull`, `rfed.channel.stream`, `rfed.propagation.stream`, `rfed.notify.register`, `rfed.notify.unregister`, `rfed.distro.register`, `rfed.distro.unregister`, `rfed.distro.list` | gone | Every operation is on the link. With them go 14 announces at each refresh and the rules for their order |
 | Device: `rfed.delivery` (its inbox) | gone | Decided 11-19: everything is fetched over the link |
@@ -2106,13 +2109,14 @@ across two computers, and 19 to 27 after that.
     are a wake's alone. So a removal that is not proved is logged and sent
     again at the app's next start, and never on a timer. It is the one
     re-send decided for that send. §11.4.
-24. **The stamp a device of this standard makes for LXMF.** The apps'
-    move found that a device stamping at the cost LXMF announces, 16, does
-    256 times the work of today's 8: one upload took 3 seconds and the
-    next 69 on the computer that ran it. So LXMF's cost is left at LXMF's
-    default, and a device stamps at 8 for its RFed node: Retichat makes
-    heavy use of RFed, and its sends have to stay quick while RFed is
-    being adopted. §3.2, §8, §10, §11.3.
+24. **The stamp a device of this standard makes for LXMF.** At 20 or more,
+    so that nodes on LXMF's defaults take the message from an RFed node. It
+    was 8 before: the stamp search hashed the whole workblock for every try,
+    and one upload at 16 took 3 seconds and the next 69 on the computer that
+    ran it. A message at 8 reached only recipients who fetch at an RFed node.
+    A search that keeps the hash state behind the workblock takes 0.2 seconds
+    on average for a stamp of 23 on a Pixel 5, so the reason for 8 is gone.
+    The node still takes 8, for apps that stamp so. §3.2, §8, §10, §11.3.
 25. **The backup node, named by the home node.** A phone's Reticulum takes
     no announce it did not ask for, so a phone never heard the announces
     from which §7.3 had the app pick its backup node. So the phone asks its
@@ -2169,17 +2173,13 @@ it was read as follows. Each reading stands until a decision replaces it.
   and after the user switched the choice on. After a `nil` it asks again
   at its next start.
 
-- Item 24 is read as two costs: LXMF's cost,
-  which any LXMF app stamps for, at LXMF's default of 16; and the stamp a
-  device of this standard makes at its node, 8. The 8 is LXMF's
-  flexibility, set as in item 19 and now for good rather than for the
-  transition, and a device reads it from LXMF's announce, as it reads the
-  cost of Distro Sync (§5.5). It is not a rule of RFed's, since LXMF
-  carries a chat from node to node and hands a peer only what that peer
-  takes. With LXMF's flexibility at its default of 3, a chat stamped at 8
-  would stay at the node it was handed to: it would reach no device whose
-  node is another, no backup node, and, from today's apps, no device of
-  this standard (item 19).
+- Item 24 is read as three values: LXMF's cost,
+  which any LXMF app stamps for, at 16; what the node takes, 8, set by
+  LXMF's flexibility as in item 19, for apps that stamp so; and the stamp a
+  device of this standard makes, 20 or more. The last follows from LXMF's
+  sync, which carries a chat from node to node and hands a peer only what
+  that peer takes. A chat stamped at 8 goes to nodes whose LXMF takes 8, and
+  those are RFed's.
 
 - The next start of item 23 is read as every start while the removal is
   not yet proved, since the new form waits for its proof: a

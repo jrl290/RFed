@@ -66,11 +66,11 @@ to LXMF, but for three: LXMF's store, where the node takes lxmd's 500 MB, and
 LXMF's cost and flexibility. Where `propagation_stamp_cost_target` is left
 out the node hands LXMF a cost of 16, and where
 `propagation_stamp_cost_flexibility` is left out a flexibility of 8 (section
-8), so LXMF takes a stamp worth 8 or more. A device of this standard stamps
-at 8, the cost less the flexibility. LXMF hands a peer only what that peer
-takes, so the 8 is what lets such a chat go on from one node to the next.
-The 16 is LXMF 1.1's own default; LXMF 1.3 asks 22.5 by default, at which
-the apps' stamps of 8 would not pass. An operator's own value stands.
+8), so LXMF takes a stamp worth 8 or more, which older apps make. LXMF hands
+a peer only what that peer takes, so the 8 is what lets their chats go from
+one RFed node to the next. The 16 is LXMF 1.1's own default; LXMF 1.3 asks
+22.5 by default, at which stamps of 8 would not pass. An operator's own value
+stands.
 """
 
 import configparser

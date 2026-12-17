@@ -30,7 +30,9 @@ node or more of its own:
     chat       section 8 between two nodes of this standard with LXMF's
                settings as the node sets them, 16 less 8: a chat a device
                stamps at 8 goes from one to the other by LXMF's own sync, and
-               LXMF hands it to no node whose flexibility is LXMF's own 3
+               LXMF hands it to no node whose flexibility is LXMF's own 3; a
+               chat stamped at 20 goes to those too, and to a node on LXMF
+               1.3.2's defaults
     three-nodes  the node's three options for Reticulum's network stamps and
                LXMF's peering keys, between two nodes of this standard, one
                that stamps its announces and one that does not
@@ -2410,34 +2412,44 @@ FLEXIBILITY_3 = """
 [propagation]
 propagation_stamp_cost_flexibility = 3
 """
+# The stamp cost and its flexibility of LXMF 1.3.2, 22.5 and 3, the cost rounded up: a setting is a whole number.
+LXMF_1_3 = """
+[propagation]
+propagation_stamp_cost_target = 23
+propagation_stamp_cost_flexibility = 3
+"""
 
 
 def chat_run(rig, c, cleanup):
     """Section 8 between two nodes of this standard with LXMF's settings as the node sets them: each
     asks LXMF's cost of 16, with the node's flexibility of 8. A third node sets LXMF's flexibility to
-    LXMF's own 3 in its [propagation] section, so that its LXMF asks 13 (Appendix B, item 24). The
-    other two join the first, whose LXMF makes both its peers by their announces:
+    LXMF's own 3 in its [propagation] section, so that its LXMF asks 13, and a fourth has both as
+    LXMF 1.3.2 has them, rounded up, so that it asks 20 (Appendix B, item 24). The other three join the first,
+    whose LXMF makes them its peers by their announces:
 
         a device -- chat-a -- chat-b -- a device
-                      |
-                    chat-c
+                    |    |
+               chat-c    chat-d
 
     A device at chat-a uploads a chat stamped at 8 for a device whose node is chat-b. LXMF at chat-a
-    hands it to chat-b by its own sync, and the device there fetches it. LXMF hands it to chat-c not.
+    hands it to chat-b by its own sync, and the device there fetches it. LXMF hands it to chat-c and
+    chat-d not. A chat stamped at 20, as a device of this standard stamps it, goes to all three.
     """
     a = Node(rig, "chat-a", listens=0, loglevel=6)      # log level 6: LXMF says what it hands a peer, and what it drops for one
     b = Node(rig, "chat-b", joins=[a], loglevel=5)      # log level 5: the node says what came for a device it could not give it to
     strict = Node(rig, "chat-c", FLEXIBILITY_3, joins=[a])
-    for node in (a, b, strict):
+    newer = Node(rig, "chat-d", LXMF_1_3, joins=[a])
+    for node in (a, b, strict, newer):
         cleanup(node.stop)
         node.start()
-    to = {node: propagation_address(node) for node in (a, b, strict)}
-    said = [lxmf_says(to[node])[5][:2] for node in (a, b, strict)]
-    peered = [logs(a, f"Peered with {pretty(to[node])}", bound=Peer.LXMF_BOUND) for node in (b, strict)]
+    to = {node: propagation_address(node) for node in (a, b, strict, newer)}
+    said = [lxmf_says(to[node])[5][:2] for node in (a, b, strict, newer)]
+    peered = [logs(a, f"Peered with {pretty(to[node])}", bound=Peer.LXMF_BOUND) for node in (b, strict, newer)]
     c.check("8", "two nodes with LXMF's settings as the node sets them each announce a stamp cost of 16 with a flexibility of 8 at "
-                 "lxmf.propagation, and a third whose [propagation] section sets LXMF's flexibility to 3 announces 16 with 3. LXMF "
-                 "at chat-a makes the other two its peers by their announces, as any two LXMF propagation nodes do",
-            same(said, [[16, 8], [16, 8], [16, 3]]) and all(peered), [said, peered])
+                 "lxmf.propagation, a third whose [propagation] section sets LXMF's flexibility to 3 announces 16 with 3, and a "
+                 "fourth on those of LXMF 1.3.2, rounded up to whole numbers, 23 with 3. LXMF at chat-a makes the "
+                 "other three its peers by their announces, as any two LXMF propagation nodes do",
+            same(said, [[16, 8], [16, 8], [16, 3], [23, 3]]) and all(peered), [said, peered])
 
     # ---- a chat stamped at 8, for a device whose node is chat-b
     sender, receiver = Device("a device at chat-a"), Device("a device whose node is chat-b")
@@ -2463,23 +2475,34 @@ def chat_run(rig, c, cleanup):
                  "Address, and /propagation/get lists it and hands it over, as LXMF's /get does: the chat as the other device made it",
             answer[5] == 1 and same(listed, [id]) and read == text, [answer[5], listed, read])
     later.close()
-    dropped = logs(a, f"Dropping unhandled message {pretty(id)} for peer {pretty(to[strict])} since its stamp value is lower than "
-                      f"peer requirement of 13.", marks[0], bound=Peer.LXMF_BOUND)
-    c.check("8", "to chat-c, whose LXMF asks 13 (16 less its flexibility of 3), LXMF at chat-a does not hand the chat: it drops it "
-                 "from what it holds for that peer, and says so", dropped)
+    dropped = [logs(a, f"Dropping unhandled message {pretty(id)} for peer {pretty(to[node])} since its stamp value is lower than "
+                       f"peer requirement of {asks}", marks[0], bound=Peer.LXMF_BOUND) for node, asks in ((strict, 13), (newer, 20))]
+    c.check("8", "to chat-c, whose LXMF asks 13 (16 less its flexibility of 3), and to chat-d, whose LXMF asks 20, LXMF at chat-a "
+                 "does not hand the chat: it drops it from what it holds for that peer, and says so", all(dropped), dropped)
+
+    # ---- a chat stamped at 20, for anyone on LXMF
+    mark = len(a.lines)
+    wide = sender.message_to(receiver.identity, "a chat stamped at 20, for a device at any propagation node")
+    took = up.ask("/propagation/upload", upload(wide, pn_stamp(wide, at_least=20)))
+    handed = [logs(a, f"Syncing 1 messages to peer {pretty(to[node])} completed", mark, bound=Peer.LXMF_BOUND) for node in (b, strict, newer)]
+    c.check("8", "the same device uploads a chat with a stamp worth 20 or more, as a device of this standard makes it, and LXMF at "
+                 "chat-a hands it to all three: chat-b, which asks 8, chat-c, which asks 13, and chat-d, which asks 20",
+            same(took, [True]) and all(handed), [took, handed])
 
     # ---- the counts LXMF keeps, as LXMF at chat-a saved them when its program ended
     the_end(b, c)
     the_end(strict, c)
+    the_end(newer, c)
     the_end(a, c, up)
     peers = a.lxmf_peers()
     counts = [[peer.get("offered"), peer.get("outgoing"), id in peer.get("handled_ids", []), id in peer.get("unhandled_ids", [])]
-              for peer in (peers.get(to[b], {}), peers.get(to[strict], {}))]
-    kept = [b.lxmf_keeps(id), strict.lxmf_keeps(id)]
-    c.check("8", "the counts LXMF keeps, as LXMF at chat-a saved them at its end: it offered chat-b 1 message and handed it 1, the "
-                 "chat, which it counts among those chat-b has; it offered chat-c none, handed it none, and holds nothing more for "
-                 "it. LXMF's store at chat-b holds the chat, and chat-c's does not",
-            counts == [[1, 1, True, False], [0, 0, False, False]] and kept == [True, False], [counts, kept])
+              for peer in (peers.get(to[node], {}) for node in (b, strict, newer))]
+    kept = [[node.lxmf_keeps(of) for node in (b, strict, newer)] for of in (id, transient_id(wide))]
+    c.check("8", "the counts LXMF keeps, as LXMF at chat-a saved them at its end: it offered chat-b 2 messages and handed it 2, the "
+                 "first chat among those it counts chat-b has; it offered chat-c and chat-d 1 and handed it 1, the second chat, and "
+                 "holds nothing more for them. LXMF's store at chat-b holds both chats, and chat-c's and chat-d's the second alone",
+            counts == [[2, 2, True, False], [1, 1, False, False], [1, 1, False, False]] and kept == [[True, False, False], [True, True, True]],
+            [counts, kept])
 
 
 # ==============================================================================

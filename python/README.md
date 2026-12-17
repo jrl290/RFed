@@ -381,11 +381,12 @@ LXMF's own settings stay LXMF's. They go in a section `[propagation]`, each
 under the name LXMF's own daemon (`lxmd`) reads it by, and one that is left
 out is left to LXMF, but for the store, 500 MB as `lxmd` has it, and the
 stamp cost and its flexibility: left out, they are 16 and 8. LXMF 1.3 asks
-22.5 with a flexibility of 3; 16 is what LXMF 1.1 asked, and what today's
-apps stamp for. So LXMF takes a stamp worth 8 or more: a device of this
-standard stamps at 8, and LXMF hands a peer only what that peer takes, so
-the 8 is what lets such a chat go on from one node to the next (`RFed.md`
-section 8):
+22.5 with a flexibility of 3; 16 is what LXMF 1.1 asked. So LXMF takes a
+stamp worth 8 or more, which is what Android versions up to 0.2.3 and iOS
+versions up to 2.02 make. LXMF hands a peer only what that peer takes, so the
+8 is what lets their chats go from one RFed node to the next. A device stamps
+at 20 or more, which nodes on LXMF's own defaults take too (`RFed.md` section
+8):
 
     [propagation]
     propagation_message_max_accepted_size = 256     # kilobytes
@@ -473,10 +474,12 @@ takes the device's silent hello. It takes a few seconds.
 
 `python tests/run.py --only chat` is the run of a chat between two nodes of
 this standard with LXMF's settings as the node sets them, 16 less 8 (section
-8). A device stamps a chat at 8 at one node for a device registered at the
-other; LXMF carries it there by its own sync, and hands it to no node that
-sets LXMF's flexibility to LXMF's own 3, which then asks 13. It takes about
-two minutes, nearly all of them LXMF's own rounds of 24 seconds.
+8). A device stamps a chat at 8, as apps before this rule do, at one node for
+a device registered at the other; LXMF carries it there by its own sync, and
+hands it to no node that sets LXMF's flexibility to LXMF's own 3, which then
+asks 13. A chat stamped at 20 it hands to such a node too, and to one on LXMF
+1.3.2's defaults, which asks 19.5. It takes about three minutes, nearly all of
+them LXMF's own rounds of 24 seconds.
 
 `python tests/run.py --only both-forms` is the run of `--unstamped-too`: what
 a Reticulum without stamps and a stock Reticulum 1.6.2 take in of the node's
