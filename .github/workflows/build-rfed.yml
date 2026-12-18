@@ -52,7 +52,14 @@ jobs:
         uses: actions/checkout@v4
 
       # The crate path deps resolve to sibling repos outside this workspace.
+      # On this branch the siblings are pinned rather than taken at main: the
+      # versions the running old node was built from, with Reticulum-rust
+      # d38cbbf replaced by d38cbbf plus the closed-link fix.
       - name: Bootstrap sibling dependencies (outside workspace)
+        env:
+          RETICULUM_RUST_REF: a35710b4b90bc913295c2295212b2f903f882da7
+          LXMF_RUST_REF: a2bbad36fe5877a9754b1ccc3758c7c68b6ad9e4
+          APP_LINKS_REF: 3a2b2a26d14fb4b1851f49e58f552b29f414a913
         run: |
           ./scripts/bootstrap-sibling-deps.sh \
             --deps-root "${{ github.workspace }}/.." \
